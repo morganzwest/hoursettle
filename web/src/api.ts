@@ -1,0 +1,87 @@
+import { ref, type Ref } from 'vue'
+
+/** A refusal from the server, with a message written for the reader. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+let signedOut = () => {}
+/** Sets what happens when the server says nobody is signed in. */
+export const onSignedOut = (handler: () => void) => (signedOut = handler)
+
+async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch('/api' + path, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError(0, 'Hoursettle could not be reached. Check your connection, then try again.')
+  }
+  if (res.status === 204) return undefined as T
+  const data = await res.json().catch(() => null)
+  if (res.ok) return data as T
+  if (res.status === 401) signedOut()
+  throw new ApiError(res.status, data?.error ?? 'Something went wrong. Try again.')
+}
+
+export const api = {
+  get: <T>(path: string) => send<T>('GET', path),
+  post: <T = void>(path: string, body?: unknown) => send<T>('POST', path, body),
+  put: <T = void>(path: string, body: unknown) => send<T>('PUT', path, body),
+  delete: (path: string) => send<void>('DELETE', path),
+}
+
+const message = (e: unknown) => {
+  if (e instanceof ApiError) return e.message
+  console.error(e)
+  return 'Something went wrong. Reload the page, then try again.'
+}
+
+/** Runs actions one at a time, keeping the last error to show beside them. */
+export function useAction() {
+  const busy = ref(false)
+  const error = ref('')
+  async function run(action: () => Promise<unknown>): Promise<boolean> {
+    if (busy.value) return false
+    busy.value = true
+    error.value = ''
+    try {
+      await action()
+      return true
+    } catch (e) {
+      error.value = message(e)
+      return false
+    } finally {
+      busy.value = false
+    }
+  }
+  return { busy, error, run }
+}
+
+/** Loads data straight away. If called again, only the latest answer counts. */
+export function useLoad<T>(load: () => Promise<T>) {
+  const data = ref(null) as Ref<T | null>
+  const error = ref('')
+  let latest = 0
+  async function reload() {
+    const mine = ++latest
+    try {
+      const result = await load()
+      if (mine !== latest) return
+      data.value = result
+      error.value = ''
+    } catch (e) {
+      if (mine === latest) error.value = message(e)
+    }
+  }
+  void reload()
+  return { data, error, reload }
+}

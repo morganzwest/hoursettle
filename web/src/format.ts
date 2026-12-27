@@ -1,0 +1,118 @@
+import type { Agreement } from './types'
+
+const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' })
+
+export const money = (pence: number) => pounds.format(pence / 100)
+
+/** Whole minutes as a clock: 90 is 1:30. */
+export function clock(minutes: number): string {
+  const m = Math.abs(minutes)
+  return `${minutes < 0 ? '−' : ''}${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`
+}
+
+/** As few characters as possible, for tables and charts: 600 is 10, 90 is 1:30. */
+export function short(minutes: number): string {
+  return minutes % 60 === 0 ? String(minutes / 60).replace('-', '−') : clock(minutes)
+}
+
+/** With a sign, for differences: 300 is +5. */
+export const signed = (minutes: number) => (minutes > 0 ? '+' : '') + short(minutes)
+
+/** In words: 90 is 1 hour 30 minutes. */
+export function words(minutes: number): string {
+  const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  if (h === 0) return count(m, 'minute')
+  return count(h, 'hour') + (m ? ' ' + count(m, 'minute') : '')
+}
+
+/**
+ * Reads a length of time the way people type it: 1:30, 1.5, 1h 30m, 90m, 2.
+ * Returns whole minutes, or null if it makes no sense.
+ */
+export function parseTime(text: string): number | null {
+  const t = text.trim().toLowerCase().replace(',', '.')
+  let minutes: number
+  let m: RegExpMatchArray | null
+  if ((m = t.match(/^(\d{0,2}):([0-5]\d)$/))) minutes = Number(m[1]) * 60 + Number(m[2])
+  else if ((m = t.match(/^(\d+)\s*m(?:ins?|inutes?)?$/))) minutes = Number(m[1])
+  else if ((m = t.match(/^(\d*\.?\d+)\s*(?:h(?:rs?|ours?)?)?$/))) minutes = Number(m[1]) * 60
+  else if ((m = t.match(/^(\d+)\s*h(?:rs?|ours?)?\s*([0-5]?\d)\s*(?:m(?:ins?|inutes?)?)?$/)))
+    minutes = Number(m[1]) * 60 + Number(m[2])
+  else return null
+  return Math.round(minutes)
+}
+
+/** Reads pounds as typed, with or without £ and commas. Returns pence or null. */
+export function parseMoney(text: string): number | null {
+  const t = text.trim().replace(/[£,\s]/g, '')
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null
+  return Math.round(Number(t) * 100)
+}
+
+// Dates stay as text, and are only ever handled in UTC, so that no time zone
+// can move one to a different day.
+
+const utc = (date: string) => new Date(`${date.length === 7 ? date + '-01' : date}T00:00:00Z`)
+const show = (date: string, options: Intl.DateTimeFormatOptions) =>
+  new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' }).format(utc(date))
+
+export const longDate = (d: string) => show(d, { day: 'numeric', month: 'long', year: 'numeric' })
+export const dayMonth = (d: string) => show(d, { day: 'numeric', month: 'long' })
+export const dayNumber = (d: string) => Number(d.slice(8))
+export const weekday = (d: string) => show(d, { weekday: 'long' })
+export const shortWeekday = (d: string) => show(d, { weekday: 'short' })
+export const longMonth = (m: string) => show(m, { month: 'long', year: 'numeric' })
+export const monthName = (m: string) => show(m, { month: 'long' })
+export const shortMonth = (m: string) => show(m, { month: 'short' })
+
+export function addDays(date: string, n: number): string {
+  const d = utc(date)
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+
+/** The Monday of the week containing a date. */
+export const monday = (date: string) => addDays(date, -((utc(date).getUTCDay() + 6) % 7))
+
+/** Today where the person is, not in UTC. */
+export function today(): string {
+  const d = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
+}
+
+export function weekRange(from: string): string {
+  const to = addDays(from, 6)
+  if (from.slice(0, 7) === to.slice(0, 7)) return `${dayNumber(from)} to ${dayMonth(to)}`
+  return `${dayMonth(from)} to ${dayMonth(to)}`
+}
+
+export const invoiceNumber = (n: number) => String(n).padStart(4, '0')
+
+/** The terms in force on a date. */
+export const termsOn = (a: Agreement, date: string) => a.terms.findLast((t) => t.from <= date) ?? a.terms[0]!
+
+/** An agreement in one line, such as "10 hours a month, averaged over 3 months". */
+export function describe(a: Agreement, on = today()): string {
+  const allowance = `${words(termsOn(a, on).allowanceMinutes)} a month`
+  switch (a.kind) {
+    case 'payg':
+      return 'Pay as you go'
+    case 'retainer':
+      return 'Fixed retainer'
+    case 'monthly':
+      return allowance
+    case 'rollover':
+      return `${allowance}, unused hours carry`
+    case 'averaged':
+      return `${allowance}, averaged over ${a.windowMonths} months`
+    case 'fixed':
+      return 'Fixed price'
+  }
+}
+
+/** Whether the agreement has an allowance to be over or under. */
+export const hasAllowance = (a: Agreement) =>
+  a.kind === 'monthly' || a.kind === 'rollover' || a.kind === 'averaged'

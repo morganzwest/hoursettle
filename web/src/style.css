@@ -1,0 +1,179 @@
+@import 'tailwindcss';
+
+/* Ledger paper, with blue ink for time in hand and red ink for time over. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#eef3ef, #101713);
+  --sheet: light-dark(#ffffff, #18211d);
+  --wash: light-dark(#f6f9f7, #1d2823);
+  --ink: light-dark(#17231d, #e6eee9);
+  --soft: light-dark(#55645c, #9dafa5);
+  --rule: light-dark(#cfdad2, #34423a);
+  --faint: light-dark(#e3eae5, #26322c);
+  --under: light-dark(#2f5bb7, #6d95ea);
+  --over: light-dark(#c8432b, #e2684f);
+  --over-text: light-dark(#b0361f, #ef8570);
+}
+
+@theme inline {
+  --font-sans: 'Archivo Variable', system-ui, sans-serif;
+  --color-paper: var(--paper);
+  --color-sheet: var(--sheet);
+  --color-wash: var(--wash);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-rule: var(--rule);
+  --color-faint: var(--faint);
+  --color-under: var(--under);
+  --color-over: var(--over);
+  --color-over-text: var(--over-text);
+}
+
+@layer base {
+  html {
+    background: var(--paper);
+    color: var(--ink);
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+    scrollbar-gutter: stable;
+  }
+  h1 {
+    font-size: 2.1rem;
+    line-height: 1.1;
+    font-weight: 700;
+    font-stretch: 108%;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  h2 {
+    font-size: 1.05rem;
+    font-weight: 650;
+  }
+  button,
+  select,
+  summary {
+    cursor: pointer;
+  }
+  :disabled {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--under);
+    outline-offset: 2px;
+  }
+  textarea {
+    field-sizing: content;
+    min-height: 4.2em;
+  }
+}
+
+@layer components {
+  .sheet {
+    background: var(--sheet);
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+  }
+  .btn {
+    display: inline-block;
+    border: 1px solid var(--ink);
+    border-radius: 5px;
+    background: var(--ink);
+    color: var(--sheet);
+    padding: 0.5rem 0.9rem;
+    font-weight: 600;
+    white-space: nowrap;
+    text-align: center;
+  }
+  .btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ink) 86%, var(--sheet));
+  }
+  .btn:disabled {
+    opacity: 0.55;
+  }
+  .btn-quiet {
+    background: transparent;
+    border-color: var(--rule);
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .btn-quiet:hover:not(:disabled) {
+    background: var(--faint);
+  }
+  .link {
+    text-decoration: underline;
+    text-decoration-color: var(--rule);
+    text-underline-offset: 3px;
+  }
+  .link:hover {
+    text-decoration-color: currentColor;
+  }
+  .label {
+    display: block;
+    font-size: 0.87rem;
+    color: var(--soft);
+  }
+  .input {
+    display: block;
+    width: 100%;
+    margin-top: 0.2rem;
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    background: var(--sheet);
+    color: var(--ink);
+    padding: 0.48rem 0.6rem;
+    font-size: 1rem;
+  }
+  :is(input, select).input {
+    height: 2.55rem;
+  }
+  .input:focus {
+    border-color: var(--under);
+    outline: 1px solid var(--under);
+  }
+  .note {
+    font-size: 0.87rem;
+    color: var(--soft);
+  }
+  .table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .table th {
+    font-size: 0.87rem;
+    font-weight: 500;
+    color: var(--soft);
+    text-align: left;
+  }
+  .table th,
+  .table td {
+    padding: 0.6rem 0.75rem;
+    vertical-align: top;
+  }
+  .table :is(th, td):first-child {
+    padding-left: 0;
+  }
+  .table :is(th, td):last-child {
+    padding-right: 0;
+  }
+  .table tbody tr {
+    border-top: 1px solid var(--faint);
+  }
+  .table .num {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .table .total {
+    border-top: 1.5px solid var(--ink);
+    font-weight: 700;
+  }
+}
+
+@media print {
+  :root {
+    color-scheme: light;
+    --paper: #fff;
+  }
+  @page {
+    margin: 18mm;
+  }
+}
