@@ -1,6 +1,6 @@
 # Hoursettle: v1 scope
 
-27 December 2026
+27 December 2026. Every stage in the [build order](#build-order) is built.
 
 ## What it is
 
@@ -112,10 +112,12 @@ The API enforces these rules, and it leaves money fields out of responses for me
 
 1. When a month ends, each agreement appears in the manager's review list with its hours, variance and running balance.
 2. The manager corrects any entries and closes the month.
-3. Hoursettle drafts an invoice with the monthly fee and, at the end of a window, any overage.
-4. The manager can waive or reduce the overage, with a reason that is kept.
+3. While closing, the manager can waive some or all of the overage, with a reason that is kept private.
+4. Hoursettle drafts an invoice for that agreement and month, with the monthly fee and, at the end of a window, any overage.
 5. The invoice includes the month-by-month variance table, so the client can see why they are being charged.
-6. The manager downloads it, sends it, and marks it sent and then paid.
+6. The manager issues it, which gives it the next number and fixes its contents, then prints it or saves it as a PDF from the browser, sends it, and later marks it paid.
+
+A mistake can be undone. The latest closed month of an agreement can be reopened, which discards its draft. If the invoice was already issued, it has to be voided first, and its number is never used again.
 
 Nothing goes to a client automatically in v1. Invoices carry one optional tax rate, so VAT works without being required.
 
@@ -136,22 +138,26 @@ Anyone should be able to run this without signing up for a service, so v1 needs 
 ```
 cmd/hoursettle/       starts the server
 internal/billing/     the calculation: no database, no HTTP
-internal/store/       generated queries
+internal/app/         the rules: closing months, invoices, accounts
+internal/store/       SQL queries and the Go generated from them
 internal/httpapi/     routes, login and role checks
+internal/demo/        sample data
 migrations/
 web/                  the Vue app
-compose.yaml
+compose.yaml          real use
+compose.demo.yaml     sample data, nothing kept
 ```
 
 `internal/billing` depends on nothing else, so the test cases above run without a database.
 
 ### Main tables
 
-- `users` (role), `sessions`, `invites`
+- `settings` (company details, tax, payment terms)
+- `users` (role), `sessions`, `links` (invites and password resets)
 - `clients`, `projects`, `project_members`
-- `agreements`, `agreement_terms` (one row per change, with a start date)
+- `agreements`, `agreement_terms` (one row per change, with a start date), `allowance_overrides`
 - `time_entries`
-- `periods` (one per agreement per month: allowed, used, variance, status)
+- `periods` (one per closed month of an agreement: fee, allowed, used, balance)
 - `settlements` (one per window: balance, billed, waived, reason)
 - `invoices`, `invoice_lines`
 

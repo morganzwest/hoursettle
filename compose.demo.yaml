@@ -1,0 +1,18 @@
+# Runs Hoursettle with a made-up consultancy, and forgets everything when it
+# is removed. Nothing here is fit for real use.
+name: hoursettle-demo
+services:
+  app:
+    build: .
+    command: demo
+    depends_on: [db]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      HOURSETTLE_DATABASE_URL: postgres://hoursettle:demo@db:5432/hoursettle
+      TZ: Europe/London
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: hoursettle
+      POSTGRES_PASSWORD: demo
+    tmpfs: ["/var/lib/postgresql"]

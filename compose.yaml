@@ -1,0 +1,20 @@
+# Runs Hoursettle for real use. Copy .env.example to .env and fill it in first.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: [db]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      HOURSETTLE_DATABASE_URL: postgres://hoursettle:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/hoursettle
+      HOURSETTLE_HTTPS: ${HOURSETTLE_HTTPS:-false}
+      TZ: ${TZ:-Europe/London}
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hoursettle
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: ["db:/var/lib/postgresql"]
+volumes:
+  db:
