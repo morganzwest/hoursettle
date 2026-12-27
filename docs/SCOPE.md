@@ -1,0 +1,181 @@
+# Hoursettle: v1 scope
+
+27 December 2026
+
+## What it is
+
+Hoursettle tracks consultants' time against what each client has agreed to pay for, then works out what to invoice.
+
+Plenty of tools track time. The part worth building is the agreement: "Harbour gets 10 hours a month, averaged over the quarter, and pays for anything over." Most small firms work that out by hand in a spreadsheet. v1 is finished when Hoursettle does it correctly and can show the client how it got there.
+
+**v1 is done when** a stranger can clone the repo, start it with one command, and take a sample averaged-hours client through a full quarter to a correct invoice.
+
+## Agreements
+
+An agreement belongs to a client and covers one or more projects. A client can have several.
+
+### One formula
+
+At the end of each settlement window:
+
+```
+balance = hours used - hours allowed - unused hours carried in
+
+balance > 0   bill the balance at the overage rate, then reset to zero
+balance < 0   the unused hours expire or carry forward, as the agreement says
+```
+
+### Worked example: Harbour, 10 hours a month
+
+| | Jan | Feb | Mar | Quarter |
+|---|---|---|---|---|
+| Used | 9 | 15 | 8 | 32 |
+| Allowed | 10 | 10 | 10 | 30 |
+| Variance | -1 | +5 | -2 | **+2** |
+
+The same hours give three different bills, depending on two settings:
+
+| Window | Unused hours | Billed | When |
+|---|---|---|---|
+| 1 month | Expire | 5 hours | February |
+| 1 month | Carry forward | 4 hours | February, with 2 hours carried into April |
+| 3 months | Expire | 2 hours | End of March |
+
+The third row is "billed on average". Both are set on each agreement:
+
+- **Window:** any whole number of months from 1 to 12. New averaged agreements start at 3.
+- **Unused hours:** expire, carry forward up to a cap, or carry forward without a cap. New agreements start at expire.
+
+### Types in v1
+
+Every type except a fixed-price project is a preset over the same settings, so there is one calculation to build and test. A fixed-price project has no monthly sum to work out: its fee is invoiced once.
+
+| Type | Fee | Hours allowed | Window | Overage | Unused hours |
+|---|---|---|---|---|---|
+| Pay as you go | None | 0 | 1 month | Billed | n/a |
+| Fixed retainer | Monthly | No limit | n/a | n/a | n/a |
+| Monthly hours | Monthly | e.g. 10 | 1 month | Billed or absorbed | Expire |
+| Monthly hours with rollover | Monthly | e.g. 10 | 1 month | Billed or absorbed | Carry, cap optional |
+| **Averaged hours** | Monthly | e.g. 10 | 2 to 12 months | Billed or absorbed | Expire or carry, cap optional |
+| Fixed-price project | One-off | Estimate only | n/a | Warning only | n/a |
+
+### Rules
+
+- **Windows are fixed blocks counted from the agreement's first month, not rolling.** In a rolling average, one busy month falls inside several windows and could be billed more than once.
+- **The monthly fee is invoiced every month.** Only the overage waits for the end of the window.
+- **Changes to terms have a start date.** Moving Harbour to 15 hours from April does not alter January to March.
+- **A window's allowance is the sum of its months**, so a change partway through still works.
+- **Part months are pro-rated by day**, and a manager can override the figure.
+- **Overage is charged at the rate in force on the window's last day.**
+- **The window and unused-hours settings last for the whole agreement.** Changing them means starting a new agreement.
+- **Ending an agreement early settles it on the end date.** Unused hours expire, as there is no next window.
+- **Closing a month locks its time entries.** Time added late counts in the next open month and is labelled with its real date. Issued invoices never change.
+- **Only billable time counts** towards the allowance.
+- Time is stored in whole minutes and money in whole pence.
+
+### Test cases for the calculation
+
+All use 10 hours a month, a 3-month window, and unused hours expiring, unless stated.
+
+| Case | Hours used | Expected |
+|---|---|---|
+| Over on average | 9, 15, 8 | Bill 2 |
+| Exactly on average | 9, 15, 6 | Bill 0 |
+| Under on average | 9, 15, 4 | Bill 0, 2 hours expire |
+| Under, unused hours carry | 9, 15, 4 | Bill 0, 2 hours carry into the next window |
+| Under, carry capped at 1 hour | 9, 15, 4 | Bill 0, 1 hour carries, 1 expires |
+| 1-month window, carry | 9, 15, 8 | Bill 4 in Feb, 2 hours carry into April |
+| 1-month window, expire | 9, 15, 8 | Bill 5 in Feb |
+| Allowance rises to 15 from Feb | 9, 15, 8 | Allowed 40, bill 0 |
+| Agreement ends 28 Feb | 9, 15 | Bill 4 |
+| 1 hour for Feb added after March closes | 9, 15, 8 | Q1 still bills 2, the hour counts in April |
+| Starts 16 Jan | n/a | January allows 310 minutes (16 of 31 days) |
+
+## Roles and views
+
+Consultants and employees have the same access, so there are two roles. The first account created is a manager.
+
+| | Member (consultant or employee) | Manager |
+|---|---|---|
+| **Home screen** | My week, plus hours left on my projects | Month end: what needs review, closing or invoicing |
+| Time entries | Own | Everyone's |
+| Clients and projects | Assigned projects and their clients | All |
+| Hours used, left and balance | Yes, on assigned projects | Yes |
+| Fees, rates and invoices | No | Yes |
+| Create or change agreements | No | Yes |
+| Close months, waive overage | No | Yes |
+| Invite people, set roles | No | Yes |
+
+The API enforces these rules, and it leaves money fields out of responses for members. Hiding them on screen is not enough.
+
+## Month end and invoicing
+
+1. When a month ends, each agreement appears in the manager's review list with its hours, variance and running balance.
+2. The manager corrects any entries and closes the month.
+3. Hoursettle drafts an invoice with the monthly fee and, at the end of a window, any overage.
+4. The manager can waive or reduce the overage, with a reason that is kept.
+5. The invoice includes the month-by-month variance table, so the client can see why they are being charged.
+6. The manager downloads it, sends it, and marks it sent and then paid.
+
+Nothing goes to a client automatically in v1. Invoices carry one optional tax rate, so VAT works without being required.
+
+## Architecture
+
+Anyone should be able to run this without signing up for a service, so v1 needs only Postgres.
+
+| Part | Choice | Why |
+|---|---|---|
+| API | Go with chi | chi is small and uses Go's standard HTTP types. |
+| Database | Postgres, with sqlc and pgx | Plain SQL in, typed Go out, with no ORM. |
+| Migrations | goose | The schema lives in the repo. |
+| Login | Email and password, with sessions stored in Postgres | No outside service. Use maintained libraries for password hashing and sessions. |
+| Invites and resets | A manager creates a link and shares it | Works without an email server. |
+| Frontend | Vue 3, Tailwind and Vite | Built to static files that the Go program serves. |
+| Running it | Docker Compose: Postgres and one Go program that also serves the Vue app | One command to try it. |
+
+```
+cmd/hoursettle/       starts the server
+internal/billing/     the calculation: no database, no HTTP
+internal/store/       generated queries
+internal/httpapi/     routes, login and role checks
+migrations/
+web/                  the Vue app
+compose.yaml
+```
+
+`internal/billing` depends on nothing else, so the test cases above run without a database.
+
+### Main tables
+
+- `users` (role), `sessions`, `invites`
+- `clients`, `projects`, `project_members`
+- `agreements`, `agreement_terms` (one row per change, with a start date)
+- `time_entries`
+- `periods` (one per agreement per month: allowed, used, variance, status)
+- `settlements` (one per window: balance, billed, waived, reason)
+- `invoices`, `invoice_lines`
+
+Each installation serves one company, so there is no `accounts` table.
+
+## Build order
+
+| Stage | Delivers | Finished when |
+|---|---|---|
+| 0. New repo | Public repo, licence, automated tests, Go skeleton | A push runs the tests |
+| 1. Calculation | `internal/billing` with tests | Every test case above passes |
+| 2. Core records | Postgres, login, clients, agreements, projects and time, with role checks | Time logged for Harbour moves the balance |
+| 3. Month end | Review, close, settle, draft invoice | A full quarter produces the right invoice |
+| 4. Finish | Both home screens, sample data, Docker Compose, README | Someone else can run it from the README alone |
+
+## Not in v1
+
+| Left out | Why |
+|---|---|
+| Subscriptions, public signup, several companies per installation | It is not being sold as a service |
+| Xero or QuickBooks sync | A good first request for contributors |
+| Prepaid blocks of hours | Has no monthly cycle, so it needs its own rules |
+| Different rates per person | v1 has one rate per agreement |
+| Expenses | A separate workflow with receipts and approvals |
+| Live timer, client login, emailed invoices, online payment | Convenience, not needed to bill correctly |
+| Cost and profit reports | Needs salary data and tighter access rules |
+| Several currencies | GBP only |
