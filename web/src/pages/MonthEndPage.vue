@@ -85,7 +85,7 @@ const close = (i: MonthEndItem) =>
 <template>
   <div class="mt-7 mb-4">
     <h1>{{ data ? longMonth(data.month) : 'Month end' }}</h1>
-    <p v-if="data" class="mt-1 text-soft">
+    <p v-if="data?.items.length" class="mt-1 text-soft">
       {{ waiting ? `${waiting} left to close.` : 'Everything is closed.' }}
     </p>
   </div>
