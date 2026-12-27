@@ -1,37 +1,537 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/alexedwards/scs/v2"
+	"github.com/go-chi/chi/v5"
+
+	"github.com/morganzwest/hoursettle/internal/app"
+	"github.com/morganzwest/hoursettle/internal/testdb"
 )
 
-func TestRoutes(t *testing.T) {
-	api := New(slog.New(slog.DiscardHandler))
-	tests := []struct {
-		method, path string
-		status       int
-		body         string
-	}{
-		{http.MethodGet, "/healthz", http.StatusOK, `{"status":"ok"}`},
-		{http.MethodPost, "/healthz", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`},
-		{http.MethodGet, "/missing", http.StatusNotFound, `{"error":"not found"}`},
+const password = "a long password"
+
+// world is a running server with a clock the test controls.
+type world struct {
+	t      *testing.T
+	now    time.Time
+	server *httptest.Server
+	routes chi.Routes
+}
+
+func newWorld(t *testing.T, today string) *world {
+	t.Helper()
+	t.Parallel()
+	w := &world{t: t}
+	w.travel(today)
+	handler := New(Config{
+		App:      app.New(testdb.New(t), func() time.Time { return w.now }),
+		Sessions: scs.New(),
+		Log:      slog.New(slog.DiscardHandler),
+		Web: fstest.MapFS{
+			"index.html":    {Data: []byte("<title>Hoursettle</title>")},
+			"assets/app.js": {Data: []byte("run()")},
+		},
+	})
+	w.routes = handler.(chi.Routes)
+	w.server = httptest.NewServer(handler)
+	t.Cleanup(w.server.Close)
+	return w
+}
+
+func (w *world) travel(today string) {
+	now, err := time.Parse(time.DateOnly, today)
+	if err != nil {
+		w.t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			api.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
-			if rec.Code != tt.status {
-				t.Errorf("status = %d, want %d", rec.Code, tt.status)
-			}
-			if got := strings.TrimSpace(rec.Body.String()); got != tt.body {
-				t.Errorf("body = %s, want %s", got, tt.body)
-			}
-			if got := rec.Header().Get("Content-Type"); got != "application/json" {
-				t.Errorf("content type = %q", got)
-			}
-		})
+	w.now = now.Add(9 * time.Hour)
+}
+
+// person is a browser with its own cookies.
+type person struct {
+	w    *world
+	http *http.Client
+	id   int64
+}
+
+type obj = map[string]any
+
+func (w *world) visitor() *person {
+	jar, _ := cookiejar.New(nil)
+	return &person{w: w, http: &http.Client{Jar: jar}}
+}
+
+// call sends a request, checks the status and returns the decoded body.
+func (p *person) call(method, path string, body any, want int) any {
+	p.w.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			p.w.t.Fatal(err)
+		}
+		reader = bytes.NewReader(encoded)
 	}
+	req, err := http.NewRequest(method, p.w.server.URL+path, reader)
+	if err != nil {
+		p.w.t.Fatal(err)
+	}
+	res, err := p.http.Do(req)
+	if err != nil {
+		p.w.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	if res.StatusCode != want {
+		p.w.t.Fatalf("%s %s: got %d %s, want %d", method, path, res.StatusCode, raw, want)
+	}
+	var out any
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			p.w.t.Fatalf("%s %s: %v in %s", method, path, err, raw)
+		}
+	}
+	return out
+}
+
+func (p *person) get(path string) any { p.w.t.Helper(); return p.call("GET", path, nil, 200) }
+func (p *person) add(path string, body obj) string {
+	p.w.t.Helper()
+	return str(at(p.call("POST", path, body, 200), "id"))
+}
+
+func str(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+// at digs into a decoded body: at(v, "items", 0, "month").
+func at(v any, path ...any) any {
+	for _, step := range path {
+		switch s := step.(type) {
+		case string:
+			m, _ := v.(obj)
+			v = m[s]
+		case int:
+			list, _ := v.([]any)
+			if s >= len(list) {
+				return nil
+			}
+			v = list[s]
+		}
+	}
+	return v
+}
+
+func (w *world) expect(what string, got, want any) {
+	w.t.Helper()
+	if str(got) != str(want) {
+		w.t.Errorf("%s = %s, want %s", what, str(got), str(want))
+	}
+}
+
+func (w *world) manager() *person {
+	w.t.Helper()
+	p := w.visitor()
+	out := p.call("POST", "/api/setup", obj{"company": "Marlow", "name": "Priya", "email": "priya@example.com", "password": password}, 200)
+	p.id = int64(at(out, "user", "id").(float64))
+	return p
+}
+
+func (w *world) join(manager *person, email, role string) *person {
+	w.t.Helper()
+	secret := at(manager.call("POST", "/api/invites", obj{"email": email, "role": role}, 200), "secret").(string)
+	p := w.visitor()
+	out := p.call("POST", "/api/links/"+secret, obj{"name": "Sam", "password": password}, 200)
+	p.id = int64(at(out, "user", "id").(float64))
+	return p
+}
+
+// harbour sets up the example client, 10 hours a month averaged over 3, with a
+// project the given people are on. It returns the agreement and project ids.
+func harbour(manager *person, changes obj, people ...*person) (agreement, project string) {
+	manager.w.t.Helper()
+	client := manager.add("/api/clients", obj{"name": "Harbour"})
+	in := obj{
+		"clientId": json.RawMessage(client), "name": "Support", "kind": "averaged", "start": "2026-01-01",
+		"windowMonths": 3, "billOverage": true,
+		"terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00},
+	}
+	for k, v := range changes {
+		in[k] = v
+	}
+	agreement = manager.add("/api/agreements", in)
+	ids := []int64{}
+	for _, p := range people {
+		ids = append(ids, p.id)
+	}
+	project = manager.add("/api/projects", obj{
+		"name": "Website", "clientId": json.RawMessage(client), "agreementId": json.RawMessage(agreement), "memberIds": ids,
+	})
+	return agreement, project
+}
+
+func entry(project, day string, minutes int) obj {
+	return obj{"projectId": json.RawMessage(project), "workedOn": day, "minutes": minutes, "description": "Work", "billable": true}
+}
+
+func closing(month string, used, balance int) obj {
+	return obj{"month": month, "usedMinutes": used, "balanceMinutes": balance}
+}
+
+func TestAccounts(t *testing.T) {
+	w := newWorld(t, "2026-04-02")
+	w.expect("needsSetup", at(w.visitor().get("/api/session"), "needsSetup"), true)
+	priya := w.manager()
+	w.visitor().call("POST", "/api/setup", obj{"company": "X", "name": "X", "email": "x@example.com", "password": password}, 409)
+	w.expect("needsSetup", at(w.visitor().get("/api/session"), "needsSetup"), false)
+
+	v := w.visitor()
+	v.call("POST", "/api/login", obj{"email": "priya@example.com", "password": "wrong password"}, 422)
+	v.call("POST", "/api/login", obj{"email": "nobody@example.com", "password": password}, 422)
+	v.call("POST", "/api/login", obj{"email": "PRIYA@example.com", "password": password}, 200)
+	v.get("/api/clients")
+	v.call("POST", "/api/logout", nil, 204)
+	v.call("GET", "/api/clients", nil, 401)
+
+	// An invite works once, and only for a week.
+	secret := at(priya.call("POST", "/api/invites", obj{"email": "sam@example.com", "role": "member"}, 200), "secret").(string)
+	w.expect("invited email", at(v.get("/api/links/"+secret), "email"), "sam@example.com")
+	v.call("POST", "/api/links/"+secret, obj{"name": "Sam", "password": "short"}, 422)
+	sam := w.visitor()
+	samID := str(at(sam.call("POST", "/api/links/"+secret, obj{"name": "Sam", "password": password}, 200), "user", "id"))
+	v.call("POST", "/api/links/"+secret, obj{"name": "Sam", "password": password}, 404)
+	priya.call("POST", "/api/invites", obj{"email": "sam@example.com", "role": "member"}, 409)
+	old := at(priya.call("POST", "/api/invites", obj{"email": "tom@example.com", "role": "member"}, 200), "secret").(string)
+	w.travel("2026-04-10")
+	v.call("GET", "/api/links/"+old, nil, 404)
+
+	// A password reset signs the person out everywhere else.
+	reset := at(priya.call("POST", "/api/team/"+samID+"/reset", nil, 200), "secret").(string)
+	sam.get("/api/projects")
+	again := w.visitor()
+	again.call("POST", "/api/links/"+reset, obj{"name": "", "password": "another password"}, 200)
+	sam.call("GET", "/api/projects", nil, 401)
+	again.get("/api/projects")
+
+	// Turning an account off works at once, but someone must be in charge.
+	priya.call("PUT", "/api/team/"+samID, obj{"role": "member", "active": false}, 204)
+	again.call("GET", "/api/projects", nil, 401)
+	again.call("POST", "/api/login", obj{"email": "sam@example.com", "password": "another password"}, 422)
+	priyaID := str(priya.id)
+	priya.call("PUT", "/api/team/"+priyaID, obj{"role": "member", "active": true}, 409)
+	priya.call("PUT", "/api/team/"+priyaID, obj{"role": "manager", "active": false}, 409)
+	priya.get("/api/team")
+}
+
+// Any route not listed here must refuse members, so a new one is private
+// until someone decides otherwise.
+func TestEveryRouteChecksAccess(t *testing.T) {
+	public := map[string]bool{
+		"GET /api/session": true, "POST /api/logout": true, "POST /api/setup": true, "POST /api/login": true,
+		"GET /api/links/{secret}": true, "POST /api/links/{secret}": true,
+	}
+	members := map[string]bool{
+		"GET /api/projects": true, "GET /api/balances": true, "GET /api/time": true, "POST /api/time": true,
+		"PUT /api/time/{id}": true, "DELETE /api/time/{id}": true,
+	}
+	w := newWorld(t, "2026-04-02")
+	sam := w.join(w.manager(), "sam@example.com", "member")
+	checked := 0
+	err := chi.Walk(w.routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		name := method + " " + route
+		if !strings.HasPrefix(route, "/api/") || public[name] {
+			return nil
+		}
+		checked++
+		path := strings.ReplaceAll(route, "{id}", "1")
+		w.visitor().call(method, path, nil, 401)
+		if !members[name] {
+			sam.call(method, path, nil, 403)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked < 25 {
+		t.Errorf("only %d routes checked", checked)
+	}
+}
+
+func TestMembersNeverSeeMoney(t *testing.T) {
+	w := newWorld(t, "2026-03-10")
+	priya := w.manager()
+	sam := w.join(priya, "sam@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+	sam.add("/api/time", entry(project, "2026-01-05", 540))
+	sam.add("/api/time", entry(project, "2026-02-05", 900))
+
+	for _, path := range []string{"/api/session", "/api/projects", "/api/balances", "/api/time?from=2026-01-01&to=2026-12-31"} {
+		body := strings.ToLower(str(sam.get(path)))
+		for _, word := range []string{"pence", "rate", "fee", "amount", "invoice"} {
+			if strings.Contains(body, word) {
+				t.Errorf("%s mentions %q: %s", path, word, body)
+			}
+		}
+	}
+	balance := at(sam.get("/api/balances"), 0)
+	w.expect("allowed to the end of March", at(balance, "allowedMinutes"), 1800)
+	w.expect("used so far", at(balance, "usedMinutes"), 1440)
+	w.expect("settles", at(balance, "last"), "2026-03")
+}
+
+func TestMembersReachOnlyTheirOwnWork(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.manager()
+	sam, tom := w.join(priya, "sam@example.com", "member"), w.join(priya, "tom@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+
+	id := sam.add("/api/time", entry(project, "2026-01-05", 60))
+	tom.call("POST", "/api/time", entry(project, "2026-01-05", 60), 404)
+	tom.call("PUT", "/api/time/"+id, entry(project, "2026-01-05", 90), 404)
+	tom.call("DELETE", "/api/time/"+id, nil, 404)
+	w.expect("Tom's projects", len(tom.get("/api/projects").([]any)), 0)
+
+	// Asking for someone else's time still returns only your own.
+	everyone := "/api/time?from=2026-01-01&to=2026-01-31"
+	w.expect("Tom's time", len(tom.get(everyone+"&user="+str(sam.id)).([]any)), 0)
+	w.expect("a manager's view", len(priya.get(everyone).([]any)), 1)
+	priya.call("PUT", "/api/time/"+id, entry(project, "2026-01-05", 90), 204)
+	w.expect("corrected time", at(sam.get(everyone), 0, "minutes"), 90)
+}
+
+// The example in the README: 9, 15 and 8 hours against 10 a month.
+func TestAFullQuarter(t *testing.T) {
+	w := newWorld(t, "2026-03-20")
+	priya := w.manager()
+	sam := w.join(priya, "sam@example.com", "member")
+	priya.call("PUT", "/api/settings", obj{
+		"companyName": "Marlow", "address": "", "paymentDetails": "", "paymentDays": 30,
+		"taxLabel": "VAT", "taxRateBasisPoints": 2000, "nextInvoice": 1,
+	}, 204)
+	agreement, project := harbour(priya, nil, sam)
+	january := sam.add("/api/time", entry(project, "2026-01-05", 540))
+	sam.add("/api/time", entry(project, "2026-02-05", 900))
+	sam.add("/api/time", entry(project, "2026-03-05", 480))
+	end := "/api/agreements/" + agreement
+
+	// Months close in order, and only once they are over.
+	priya.call("POST", end+"/close", closing("2026-02", 900, 240), 409)
+	priya.call("POST", end+"/close", closing("2026-01", 540, -60), 200)
+	priya.call("POST", end+"/close", closing("2026-01", 540, -60), 409)
+	priya.call("POST", end+"/close", closing("2026-02", 900, 240), 200)
+	priya.call("POST", end+"/close", closing("2026-03", 480, 120), 409)
+
+	// Closing locks the time.
+	sam.call("PUT", "/api/time/"+january, entry(project, "2026-01-05", 600), 409)
+	sam.call("DELETE", "/api/time/"+january, nil, 409)
+
+	w.travel("2026-04-02")
+	item := at(priya.get("/api/month-end"), "items", 0)
+	w.expect("month", at(item, "month"), "2026-03")
+	w.expect("billed", at(item, "window", "billedMinutes"), 120)
+
+	// Someone adds time while the manager is looking at the old figures.
+	extra := sam.add("/api/time", entry(project, "2026-03-31", 60))
+	priya.call("POST", end+"/close", closing("2026-03", 480, 120), 409)
+	sam.call("DELETE", "/api/time/"+extra, nil, 204)
+	id := str(at(priya.call("POST", end+"/close", closing("2026-03", 480, 120), 200), "invoice", "id"))
+
+	// Late time leaves the closed quarter alone and counts in April.
+	sam.add("/api/time", entry(project, "2026-02-10", 60))
+	late := at(sam.get("/api/time?from=2026-02-10&to=2026-02-10"), 0)
+	w.expect("late time counts in", at(late, "countsIn"), "2026-04")
+
+	inv := priya.get("/api/invoices/" + id)
+	w.expect("lines", at(inv, "lines"), []obj{
+		{"amountPence": 1000_00, "description": "Monthly fee, March 2026"},
+		{"amountPence": 200_00, "description": "2 hours over the agreed hours, at £100.00 an hour"},
+	})
+	w.expect("total", at(inv, "totalPence"), 1440_00)
+	w.expect("statement months", len(at(inv, "statement", "months").([]any)), 3)
+	w.expect("number before issue", at(inv, "number"), nil)
+
+	// Issuing fixes the details, whatever changes afterwards.
+	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 409)
+	priya.call("PUT", "/api/settings", obj{
+		"companyName": "Renamed", "address": "", "paymentDetails": "", "paymentDays": 30,
+		"taxLabel": "VAT", "taxRateBasisPoints": 0, "nextInvoice": 1,
+	}, 204)
+	inv = priya.get("/api/invoices/" + id)
+	w.expect("number", at(inv, "number"), 1)
+	w.expect("due", at(inv, "dueOn"), "2026-05-02")
+	w.expect("seller", at(inv, "sellerName"), "Marlow")
+	w.expect("total", at(inv, "totalPence"), 1440_00)
+
+	// A mistake: void, reopen, correct, close again.
+	priya.call("POST", end+"/reopen", nil, 409)
+	priya.call("PUT", "/api/invoices/"+id+"/status", obj{"status": "void"}, 204)
+	priya.call("PUT", "/api/invoices/"+id+"/status", obj{"status": "paid"}, 409)
+	priya.call("POST", end+"/reopen", nil, 204)
+	sam.add("/api/time", entry(project, "2026-03-30", 60))
+	id = str(at(priya.call("POST", end+"/close", closing("2026-03", 540, 180), 200), "invoice", "id"))
+	w.expect("corrected subtotal", at(priya.get("/api/invoices/"+id), "subtotalPence"), 1300_00)
+	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
+	w.expect("next number", at(priya.get("/api/invoices/"+id), "number"), 2)
+
+	w.travel("2026-05-03")
+	w.expect("overdue", at(priya.get("/api/invoices/"+id), "overdue"), true)
+	priya.call("PUT", "/api/invoices/"+id+"/status", obj{"status": "paid"}, 204)
+	w.expect("overdue once paid", at(priya.get("/api/invoices/"+id), "overdue"), false)
+}
+
+func TestWaivingOverage(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	priya := w.manager()
+	agreement, project := harbour(priya, obj{"kind": "monthly"})
+	priya.add("/api/time", entry(project, "2026-01-05", 780)) // 3 hours over
+	path := "/api/agreements/" + agreement
+
+	in := closing("2026-01", 780, 180)
+	in["waiveMinutes"] = 60
+	priya.call("POST", path+"/close", in, 422) // no reason
+	in["reason"] = "Our mistake"
+	in["waiveMinutes"] = 240
+	priya.call("POST", path+"/close", in, 422) // more than there is
+	in["waiveMinutes"] = 60
+	id := str(at(priya.call("POST", path+"/close", in, 200), "invoice", "id"))
+	inv := priya.get("/api/invoices/" + id)
+	w.expect("subtotal", at(inv, "subtotalPence"), 1200_00)
+	w.expect("waived on the statement", at(inv, "statement", "waivedMinutes"), 60)
+	if strings.Contains(str(inv), "Our mistake") {
+		t.Error("the private reason is on the invoice")
+	}
+	window := at(priya.get(path), "windows", 1)
+	w.expect("reason in the history", at(window, "waivedReason"), "Our mistake")
+	w.expect("amount in the history", at(window, "amountPence"), 200_00)
+}
+
+func TestChangingAnAgreement(t *testing.T) {
+	w := newWorld(t, "2026-02-10")
+	priya := w.manager()
+	agreement, project := harbour(priya, nil)
+	path := "/api/agreements/" + agreement
+	priya.add("/api/time", entry(project, "2026-01-05", 540))
+	priya.call("POST", path+"/close", closing("2026-01", 540, -60), 200)
+
+	terms := obj{"from": "2026-01-15", "monthlyFeePence": 1500_00, "allowanceMinutes": 900, "overageRatePence": 100_00}
+	priya.call("POST", path+"/terms", terms, 409) // January is closed
+	terms["from"] = "2026-02-01"
+	priya.call("POST", path+"/terms", terms, 204)
+	w.expect("February allowance", at(priya.get(path), "windows", 0, "months", 1, "allowedMinutes"), 900)
+	priya.call("PUT", path+"/allowance", obj{"month": "2026-01", "minutes": 0}, 409)
+	priya.call("PUT", path+"/allowance", obj{"month": "2026-02", "minutes": 300}, 204)
+	w.expect("overridden allowance", at(priya.get(path), "windows", 0, "months", 1, "allowedMinutes"), 300)
+	priya.call("PUT", path+"/allowance", obj{"month": "2026-02", "minutes": nil}, 204)
+
+	// It cannot end before time already logged, or in a closed month.
+	priya.add("/api/time", entry(project, "2026-02-09", 60))
+	priya.call("PUT", path+"/end", obj{"end": "2026-02-08"}, 409)
+	priya.call("PUT", path+"/end", obj{"end": "2026-01-31"}, 409)
+	priya.call("PUT", path+"/end", obj{"end": "2026-02-09"}, 204)
+	priya.call("POST", "/api/time", entry(project, "2026-02-10", 60), 422)
+
+	// Ending early settles early, even partway through the month.
+	item := at(priya.get("/api/month-end"), "items", 0)
+	w.expect("settled", at(item, "window", "settled"), true)
+	priya.call("POST", path+"/close", obj{
+		"month": "2026-02", "usedMinutes": at(item, "line", "usedMinutes"), "balanceMinutes": at(item, "window", "balanceMinutes"),
+	}, 200)
+	priya.call("POST", "/api/time", entry(project, "2026-02-09", 60), 409)
+	priya.call("PUT", path+"/end", obj{"end": nil}, 409)
+	priya.call("DELETE", path, nil, 409)
+}
+
+func TestMovingAProjectKeepsPastTime(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.manager()
+	first, project := harbour(priya, nil)
+	id := priya.add("/api/time", entry(project, "2026-01-05", 60))
+	client := at(priya.get("/api/projects"), 0, "clientId")
+	second := priya.add("/api/agreements", obj{
+		"clientId": client, "name": "Extra", "kind": "payg", "start": "2026-01-01", "terms": obj{"overageRatePence": 90_00},
+	})
+	priya.call("PUT", "/api/projects/"+project, obj{"name": "Website", "agreementId": json.RawMessage(second), "active": true}, 204)
+	priya.call("PUT", "/api/time/"+id, entry(project, "2026-01-06", 90), 204)
+	w.expect("time on the first agreement", at(priya.get("/api/agreements/"+first), "usedMinutes"), 90)
+	priya.add("/api/time", entry(project, "2026-01-07", 30))
+	w.expect("time on the second agreement", at(priya.get("/api/agreements/"+second), "usedMinutes"), 30)
+}
+
+func TestFixedPriceProject(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.manager()
+	agreement, project := harbour(priya, obj{"kind": "fixed", "fixedFeePence": 3500_00, "estimateMinutes": 2400})
+	priya.add("/api/time", entry(project, "2026-01-05", 60))
+	w.expect("estimate", at(priya.get("/api/balances"), 0, "allowedMinutes"), 2400)
+	w.expect("month end", len(at(priya.get("/api/month-end"), "items").([]any)), 0)
+	path := "/api/agreements/" + agreement + "/invoice"
+	id := str(at(priya.call("POST", path, nil, 200), "invoice", "id"))
+	priya.call("POST", path, nil, 409)
+	w.expect("subtotal", at(priya.get("/api/invoices/"+id), "subtotalPence"), 3500_00)
+}
+
+func TestTimeThatCannotBeBilled(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.manager()
+	_, project := harbour(priya, obj{"start": "2026-01-10"})
+	priya.call("POST", "/api/time", entry(project, "2026-01-09", 60), 422) // before it starts
+	internal := priya.add("/api/projects", obj{"name": "Internal"})
+	priya.call("POST", "/api/time", entry(internal, "2026-01-12", 60), 422) // no agreement
+	free := entry(internal, "2026-01-12", 60)
+	free["billable"] = false
+	priya.add("/api/time", free)
+	for _, minutes := range []int{0, -5, 1441} {
+		priya.call("POST", "/api/time", entry(project, "2026-01-12", minutes), 422)
+	}
+}
+
+func TestServing(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	fetch := func(method, path, site string) (int, string, http.Header) {
+		req, _ := http.NewRequest(method, w.server.URL+path, nil)
+		req.Header.Set("Sec-Fetch-Site", site)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(body), res.Header
+	}
+	for _, path := range []string{"/", "/clients/4", "/join/secret", "/index.html"} {
+		if status, body, _ := fetch("GET", path, "none"); status != 200 || !strings.Contains(body, "Hoursettle") {
+			t.Errorf("%s: %d %s", path, status, body)
+		}
+	}
+	if _, body, h := fetch("GET", "/assets/app.js", "same-origin"); body != "run()" || !strings.Contains(h.Get("Cache-Control"), "immutable") {
+		t.Errorf("asset: %s %v", body, h)
+	}
+	if status, _, _ := fetch("GET", "/api/missing", "same-origin"); status != 404 {
+		t.Errorf("missing API route: %d", status)
+	}
+	if status, _, _ := fetch("POST", "/api/logout", "cross-site"); status != 403 {
+		t.Errorf("a request from another site was allowed: %d", status)
+	}
+	if status, _, _ := fetch("GET", "/healthz", "none"); status != 200 {
+		t.Errorf("health: %d", status)
+	}
+}
+
+func TestTooManyLogins(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	for range 20 {
+		w.visitor().call("POST", "/api/login", obj{"email": "a@example.com", "password": "x"}, 422)
+	}
+	w.visitor().call("POST", "/api/login", obj{"email": "a@example.com", "password": "x"}, 429)
 }

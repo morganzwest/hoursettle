@@ -311,7 +311,7 @@ func TestNoTimeGoesMissing(t *testing.T) {
 		})
 		used := map[Month]Minutes{}
 		for i := range 24 {
-			if m := jan.Add(i); a.covers(m) {
+			if m := jan.Add(i); a.Covers(m) {
 				used[m] = Minutes(rng.IntN(1500))
 			}
 		}

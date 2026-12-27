@@ -1,18 +1,32 @@
 // Command hoursettle runs the Hoursettle server.
+//
+// "hoursettle demo" fills an empty database with sample data first.
 package main
 
 import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // so TZ works where the system has no zone files
 
+	"github.com/alexedwards/scs/pgxstore"
+	"github.com/alexedwards/scs/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/morganzwest/hoursettle/internal/app"
+	"github.com/morganzwest/hoursettle/internal/demo"
 	"github.com/morganzwest/hoursettle/internal/httpapi"
+	"github.com/morganzwest/hoursettle/migrations"
+	"github.com/morganzwest/hoursettle/web"
 )
 
 func main() {
@@ -27,12 +41,50 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	server := &http.Server{
-		Addr:              cmp.Or(os.Getenv("HOURSETTLE_ADDR"), "localhost:8080"),
-		Handler:           httpapi.New(log),
-		ReadHeaderTimeout: 5 * time.Second,
+	url := os.Getenv("HOURSETTLE_DATABASE_URL")
+	if url == "" {
+		return errors.New("set HOURSETTLE_DATABASE_URL to a Postgres address")
+	}
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := waitFor(ctx, pool); err != nil {
+		return fmt.Errorf("connect to the database: %w", err)
+	}
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+	if err := migrations.Up(ctx, db); err != nil {
+		return fmt.Errorf("update the database: %w", err)
 	}
 
+	hoursettle := app.New(pool, time.Now)
+	if len(os.Args) > 1 {
+		if os.Args[1] != "demo" || len(os.Args) > 2 {
+			return fmt.Errorf("unknown command %q", strings.Join(os.Args[1:], " "))
+		}
+		if err := demo.Load(ctx, pool, time.Now()); err != nil {
+			return fmt.Errorf("load the sample data: %w", err)
+		}
+	}
+
+	sessions := scs.New()
+	store := pgxstore.New(pool)
+	defer store.StopCleanup()
+	sessions.Store = store
+	sessions.Lifetime = 14 * 24 * time.Hour
+	sessions.Cookie.Name = "hoursettle"
+	// Browsers send a secure cookie only over HTTPS.
+	sessions.Cookie.Secure = os.Getenv("HOURSETTLE_HTTPS") == "true"
+
+	server := &http.Server{
+		Addr:              cmp.Or(os.Getenv("HOURSETTLE_ADDR"), "localhost:8080"),
+		Handler:           httpapi.New(httpapi.Config{App: hoursettle, Sessions: sessions, Log: log, Web: web.Files}),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	log.Info("listening", "addr", server.Addr)
@@ -53,4 +105,20 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// waitFor gives a database that is still starting up to 30 seconds.
+func waitFor(ctx context.Context, pool *pgxpool.Pool) error {
+	var err error
+	for range 30 {
+		if err = pool.Ping(ctx); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return err
 }

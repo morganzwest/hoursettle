@@ -33,10 +33,26 @@ func (m Month) Days() int {
 	return time.Date(m.Year, m.Month+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
 
-func (m Month) first() Date { return Date{m.Year, m.Month, 1} }
-func (m Month) last() Date  { return Date{m.Year, m.Month, m.Days()} }
+// First returns the first day of the month.
+func (m Month) First() Date { return Date{m.Year, m.Month, 1} }
+
+// Last returns the last day of the month.
+func (m Month) Last() Date { return Date{m.Year, m.Month, m.Days()} }
 
 func (m Month) String() string { return fmt.Sprintf("%04d-%02d", m.Year, int(m.Month)) }
+
+// MarshalText writes the month as 2026-03.
+func (m Month) MarshalText() ([]byte, error) { return []byte(m.String()), nil }
+
+// UnmarshalText reads a month such as 2026-03.
+func (m *Month) UnmarshalText(text []byte) error {
+	t, err := time.Parse("2006-01", string(text))
+	if err != nil {
+		return fmt.Errorf("%q is not a month like 2026-03", text)
+	}
+	*m = Month{t.Year(), t.Month()}
+	return nil
+}
 
 // Date is a calendar date with no time or time zone, so an entry can never
 // slip into a neighbouring month because of where the server runs.
@@ -46,29 +62,47 @@ type Date struct {
 	Day   int
 }
 
+// DateOf returns the calendar date of t in t's own time zone.
+func DateOf(t time.Time) Date { return Date{t.Year(), t.Month(), t.Day()} }
+
 // In returns the month containing d.
 func (d Date) In() Month { return Month{d.Year, d.Month} }
 
 // Before reports whether d is earlier than other.
-func (d Date) Before(other Date) bool { return d.time().Before(other.time()) }
+func (d Date) Before(other Date) bool { return d.Time().Before(other.Time()) }
 
 // After reports whether d is later than other.
-func (d Date) After(other Date) bool { return d.time().After(other.time()) }
+func (d Date) After(other Date) bool { return d.Time().After(other.Time()) }
 
 func (d Date) String() string {
 	return fmt.Sprintf("%04d-%02d-%02d", d.Year, int(d.Month), d.Day)
 }
 
-func (d Date) addDays(n int) Date {
-	t := d.time().AddDate(0, 0, n)
+// AddDays returns the date n days after d. n may be negative.
+func (d Date) AddDays(n int) Date {
+	t := d.Time().AddDate(0, 0, n)
 	return Date{t.Year(), t.Month(), t.Day()}
 }
 
-func (d Date) time() time.Time {
+// Time returns midnight UTC at the start of d.
+func (d Date) Time() time.Time {
 	return time.Date(d.Year, d.Month, d.Day, 0, 0, 0, 0, time.UTC)
 }
 
 func (d Date) valid() bool {
-	t := d.time()
+	t := d.Time()
 	return t.Year() == d.Year && t.Month() == d.Month && t.Day() == d.Day
+}
+
+// MarshalText writes the date as 2026-03-31.
+func (d Date) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
+
+// UnmarshalText reads a date such as 2026-03-31.
+func (d *Date) UnmarshalText(text []byte) error {
+	t, err := time.Parse(time.DateOnly, string(text))
+	if err != nil {
+		return fmt.Errorf("%q is not a date like 2026-03-31", text)
+	}
+	*d = DateOf(t)
+	return nil
 }

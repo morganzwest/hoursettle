@@ -131,8 +131,8 @@ func (a Agreement) Validate() error {
 	return errors.Join(errs...)
 }
 
-// covers reports whether any day of m falls within the agreement.
-func (a Agreement) covers(m Month) bool {
+// Covers reports whether any day of m falls within the agreement.
+func (a Agreement) Covers(m Month) bool {
 	return !m.Before(a.Start.In()) && (a.End == nil || !m.After(a.End.In()))
 }
 
@@ -141,7 +141,7 @@ func (a Agreement) covers(m Month) bool {
 func (a Agreement) prorated(m Month, figure func(Terms) int64) int64 {
 	var total int64
 	for i, t := range a.Terms {
-		first, last := m.first(), m.last()
+		first, last := m.First(), m.Last()
 		if t.From.After(first) {
 			first = t.From
 		}
@@ -149,7 +149,7 @@ func (a Agreement) prorated(m Month, figure func(Terms) int64) int64 {
 			last = *a.End
 		}
 		if i+1 < len(a.Terms) {
-			if final := a.Terms[i+1].From.addDays(-1); final.Before(last) {
+			if final := a.Terms[i+1].From.AddDays(-1); final.Before(last) {
 				last = final
 			}
 		}
@@ -182,6 +182,18 @@ func (a Agreement) overageRate(d Date) Pence {
 		rate = t.OverageRate
 	}
 	return rate
+}
+
+// Charge returns the price of a length of time at an hourly rate, to the
+// nearest penny.
+func Charge(m Minutes, hourly Pence) Pence {
+	return Pence(divRound(int64(m)*int64(hourly), 60))
+}
+
+// Tax returns the tax on an amount at a rate in hundredths of a percent, to
+// the nearest penny.
+func Tax(amount Pence, basisPoints int64) Pence {
+	return Pence(divRound(int64(amount)*basisPoints, 100_00))
 }
 
 // divRound divides non-negative n by d, rounding halves up.

@@ -1,0 +1,548 @@
+package app
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/store"
+)
+
+// Kinds of agreement. All but Fixed are settings of the same calculation.
+const (
+	PayAsYouGo = "payg"
+	Retainer   = "retainer"
+	Monthly    = "monthly"
+	Rollover   = "rollover"
+	Averaged   = "averaged"
+	Fixed      = "fixed"
+)
+
+// Terms are an agreement's figures from a date onwards.
+type Terms struct {
+	From        billing.Date    `json:"from"`
+	MonthlyFee  billing.Pence   `json:"monthlyFeePence"`
+	Allowance   billing.Minutes `json:"allowanceMinutes"`
+	OverageRate billing.Pence   `json:"overageRatePence"`
+}
+
+// AgreementInput describes a new agreement. Settings that do not apply to its
+// kind are ignored.
+type AgreementInput struct {
+	ClientID     int64            `json:"clientId"`
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	Start        billing.Date     `json:"start"`
+	End          *billing.Date    `json:"end"`
+	WindowMonths int32            `json:"windowMonths"`
+	BillOverage  bool             `json:"billOverage"`
+	CarryUnused  bool             `json:"carryUnused"`
+	CarryCap     *billing.Minutes `json:"carryCapMinutes"`
+	Terms        Terms            `json:"terms"`
+	FixedFee     billing.Pence    `json:"fixedFeePence"`
+	Estimate     *billing.Minutes `json:"estimateMinutes"`
+}
+
+// normalise applies what each kind of agreement implies.
+func (in *AgreementInput) normalise() error {
+	if err := text(&in.Name, "a name for the agreement", 100); err != nil {
+		return err
+	}
+	if in.Start == (billing.Date{}) {
+		return invalid("Choose a start date.")
+	}
+	if in.Kind != Averaged {
+		in.WindowMonths = 1
+	}
+	if in.Kind != Rollover && in.Kind != Averaged {
+		in.CarryUnused = false
+	}
+	if in.Kind == Rollover {
+		in.CarryUnused = true
+	}
+	if !in.CarryUnused {
+		in.CarryCap = nil
+	}
+	in.Terms.From = in.Start
+	normaliseTerms(in.Kind, &in.Terms)
+
+	switch in.Kind {
+	case PayAsYouGo:
+		in.BillOverage = true
+	case Retainer, Fixed:
+		in.BillOverage = false
+	case Averaged:
+		if in.WindowMonths < 2 || in.WindowMonths > 12 {
+			return invalid("Average over 2 to 12 months.")
+		}
+	case Monthly, Rollover:
+	default:
+		return invalid("Choose a type of agreement.")
+	}
+	if in.Kind == Fixed {
+		if in.FixedFee <= 0 {
+			return invalid("Enter the fixed price.")
+		}
+		if in.Estimate != nil && *in.Estimate < 0 {
+			return invalid("The estimate cannot be negative.")
+		}
+	}
+	return nil
+}
+
+func normaliseTerms(kind string, t *Terms) {
+	switch kind {
+	case PayAsYouGo:
+		t.MonthlyFee, t.Allowance = 0, 0
+	case Retainer:
+		t.Allowance, t.OverageRate = 0, 0
+	case Fixed:
+		*t = Terms{From: t.From}
+	}
+}
+
+// CreateAgreement adds an agreement to a client.
+func (a *App) CreateAgreement(ctx context.Context, in AgreementInput) (int64, error) {
+	if err := in.normalise(); err != nil {
+		return 0, err
+	}
+	p := store.CreateAgreementParams{
+		ClientID: in.ClientID, Name: in.Name, Kind: in.Kind,
+		StartDate: in.Start.Time(), EndDate: timePtr(in.End), WindowMonths: in.WindowMonths,
+		BillOverage: in.BillOverage, CarryUnused: in.CarryUnused, CarryCapMinutes: (*int64)(in.CarryCap),
+	}
+	if in.Kind == Fixed {
+		p.FixedFeePence, p.EstimateMinutes = (*int64)(&in.FixedFee), (*int64)(in.Estimate)
+	}
+	check := ledger{row: store.Agreement{
+		Kind: p.Kind, StartDate: p.StartDate, EndDate: p.EndDate, WindowMonths: p.WindowMonths,
+		BillOverage: p.BillOverage, CarryUnused: p.CarryUnused, CarryCapMinutes: p.CarryCapMinutes,
+	}, terms: []Terms{in.Terms}}
+	if err := check.agreement().Validate(); err != nil {
+		return 0, invalid("Check the agreement: %s.", err)
+	}
+
+	var id int64
+	err := a.tx(ctx, func(q *store.Queries) error {
+		if _, err := q.GetClient(ctx, in.ClientID); err != nil {
+			return missing(err, "client")
+		}
+		var err error
+		if id, err = q.CreateAgreement(ctx, p); err != nil {
+			return err
+		}
+		return q.PutTerms(ctx, termsParams(id, in.Terms))
+	})
+	return id, err
+}
+
+func termsParams(id int64, t Terms) store.PutTermsParams {
+	return store.PutTermsParams{
+		AgreementID: id, FromDate: t.From.Time(), MonthlyFeePence: int64(t.MonthlyFee),
+		AllowanceMinutes: int64(t.Allowance), OverageRatePence: int64(t.OverageRate),
+	}
+}
+
+// DeleteAgreement removes an agreement that has never been used.
+func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
+	return a.changeAgreement(ctx, id, func(q *store.Queries, _ *ledger) error {
+		err := q.DeleteAgreement(ctx, id)
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && (pg.Code == "23503" || pg.Code == "23001") {
+			return conflict("This agreement has projects, time or invoices, so it cannot be deleted. Set an end date instead.")
+		}
+		return err
+	})
+}
+
+// ledger is everything needed to work out one agreement.
+type ledger struct {
+	row        store.Agreement
+	clientName string
+	terms      []Terms
+	overrides  map[billing.Month]billing.Minutes
+	used       map[billing.Month]billing.Minutes
+	lastClosed *billing.Month
+}
+
+func loadLedger(ctx context.Context, q *store.Queries, id int64) (*ledger, error) {
+	row, err := q.GetAgreement(ctx, id)
+	if err != nil {
+		return nil, missing(err, "agreement")
+	}
+	l := &ledger{
+		row: row.Agreement, clientName: row.ClientName,
+		overrides: map[billing.Month]billing.Minutes{},
+		used:      map[billing.Month]billing.Minutes{},
+	}
+	terms, err := q.ListTerms(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range terms {
+		l.terms = append(l.terms, Terms{
+			billing.DateOf(t.FromDate), billing.Pence(t.MonthlyFeePence),
+			billing.Minutes(t.AllowanceMinutes), billing.Pence(t.OverageRatePence),
+		})
+	}
+	overrides, err := q.ListOverrides(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range overrides {
+		l.overrides[monthOf(o.Month)] = billing.Minutes(o.Minutes)
+	}
+	used, err := q.UsedByMonth(ctx, &id)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range used {
+		l.used[monthOf(u.CountsIn)] = billing.Minutes(u.Minutes)
+	}
+	closed, err := q.LastClosedMonth(ctx, id)
+	if err == nil {
+		m := monthOf(closed)
+		l.lastClosed = &m
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return l, nil
+}
+
+// agreement puts the stored settings into the form the calculation uses.
+func (l *ledger) agreement() billing.Agreement {
+	b := billing.Agreement{
+		Start: billing.DateOf(l.row.StartDate), End: datePtr(l.row.EndDate),
+		Unlimited:    l.row.Kind == Retainer || l.row.Kind == Fixed,
+		WindowMonths: int(l.row.WindowMonths), Overage: billing.AbsorbOverage,
+		CarryCap: (*billing.Minutes)(l.row.CarryCapMinutes), AllowanceOverrides: l.overrides,
+	}
+	if l.row.BillOverage {
+		b.Overage = billing.BillOverage
+	}
+	if l.row.CarryUnused {
+		b.Unused = billing.CarryUnused
+	}
+	for _, t := range l.terms {
+		b.Terms = append(b.Terms, billing.Terms(t))
+	}
+	return b
+}
+
+func (l *ledger) settle(through billing.Month) ([]billing.Window, error) {
+	return billing.Settle(l.agreement(), l.used, through)
+}
+
+func (l *ledger) closed(m billing.Month) bool {
+	return l.lastClosed != nil && !m.After(*l.lastClosed)
+}
+
+// firstOpen is the earliest month that has not been closed.
+func (l *ledger) firstOpen() billing.Month {
+	if l.lastClosed != nil {
+		return l.lastClosed.Add(1)
+	}
+	return monthOf(l.row.StartDate)
+}
+
+// changeAgreement locks an agreement so its time and months stay still, then
+// runs fn.
+func (a *App) changeAgreement(ctx context.Context, id int64, fn func(*store.Queries, *ledger) error) error {
+	return a.tx(ctx, func(q *store.Queries) error {
+		if _, err := q.LockAgreement(ctx, id); err != nil {
+			return missing(err, "agreement")
+		}
+		l, err := loadLedger(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		return fn(q, l)
+	})
+}
+
+// ChangeTerms sets new figures from a date onwards.
+func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms) error {
+	if t.MonthlyFee < 0 || t.Allowance < 0 || t.OverageRate < 0 {
+		return invalid("Fees, hours and rates cannot be negative.")
+	}
+	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
+		switch {
+		case l.row.Kind == Fixed:
+			return invalid("A fixed-price project has no monthly terms.")
+		case t.From.Before(billing.DateOf(l.row.StartDate)):
+			return invalid("New terms cannot begin before the agreement does.")
+		case l.row.EndDate != nil && t.From.After(billing.DateOf(*l.row.EndDate)):
+			return invalid("New terms cannot begin after the agreement ends.")
+		case l.closed(t.From.In()):
+			return conflict("%s is closed. New terms can begin from 1 %s.", formatMonth(t.From.In()), formatMonth(l.firstOpen()))
+		}
+		normaliseTerms(l.row.Kind, &t)
+		return q.PutTerms(ctx, termsParams(id, t))
+	})
+}
+
+// OverrideAllowance replaces one month's allowance, or restores the calculated
+// one if minutes is nil.
+func (a *App) OverrideAllowance(ctx context.Context, id int64, m billing.Month, minutes *billing.Minutes) error {
+	if minutes != nil && *minutes < 0 {
+		return invalid("The allowance cannot be negative.")
+	}
+	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
+		switch {
+		case l.agreement().Unlimited || l.row.Kind == PayAsYouGo:
+			return invalid("This type of agreement has no allowance.")
+		case !l.agreement().Covers(m):
+			return invalid("The agreement does not cover %s.", formatMonth(m))
+		case l.closed(m):
+			return conflict("%s is closed.", formatMonth(m))
+		}
+		month := m.First().Time()
+		if minutes == nil {
+			return q.DeleteOverride(ctx, store.DeleteOverrideParams{AgreementID: id, Month: month})
+		}
+		return q.PutOverride(ctx, store.PutOverrideParams{AgreementID: id, Month: month, Minutes: int64(*minutes)})
+	})
+}
+
+// EndAgreement sets the last day covered, or makes it open-ended if end is nil.
+func (a *App) EndAgreement(ctx context.Context, id int64, end *billing.Date) error {
+	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
+		if l.row.EndDate != nil && l.closed(monthOf(*l.row.EndDate)) {
+			return conflict("The final month is closed. Reopen it before changing the end date.")
+		}
+		if end != nil {
+			if end.Before(billing.DateOf(l.row.StartDate)) {
+				return invalid("The agreement cannot end before it starts.")
+			}
+			if l.closed(end.In()) {
+				return conflict("%s is closed. Reopen it, or choose a later date.", formatMonth(end.In()))
+			}
+			last, err := q.LastWorkedOn(ctx, &id)
+			if err == nil && billing.DateOf(last).After(*end) {
+				return conflict("Time has been logged up to %s. Move it, or choose a later date.", formatDate(billing.DateOf(last)))
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		return q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: id, EndDate: timePtr(end)})
+	})
+}
+
+// MonthView is one month's figures.
+type MonthView struct {
+	Month    billing.Month   `json:"month"`
+	Closed   bool            `json:"closed"`
+	Fee      billing.Pence   `json:"feePence"`
+	Allowed  billing.Minutes `json:"allowedMinutes"`
+	Used     billing.Minutes `json:"usedMinutes"`
+	Variance billing.Minutes `json:"varianceMinutes"`
+	Balance  billing.Minutes `json:"balanceMinutes"`
+}
+
+// WindowView is a run of months settled together.
+type WindowView struct {
+	First        billing.Month   `json:"first"`
+	Last         billing.Month   `json:"last"`
+	Months       []MonthView     `json:"months"`
+	Settled      bool            `json:"settled"`
+	CarriedIn    billing.Minutes `json:"carriedInMinutes"`
+	Balance      billing.Minutes `json:"balanceMinutes"`
+	Billed       billing.Minutes `json:"billedMinutes"` // before any waiver
+	Waived       billing.Minutes `json:"waivedMinutes"`
+	WaivedReason string          `json:"waivedReason"`
+	Rate         billing.Pence   `json:"ratePence"`
+	Amount       billing.Pence   `json:"amountPence"` // after any waiver
+	Absorbed     billing.Minutes `json:"absorbedMinutes"`
+	Expired      billing.Minutes `json:"expiredMinutes"`
+	CarriedOut   billing.Minutes `json:"carriedOutMinutes"`
+}
+
+func (l *ledger) view(w billing.Window) WindowView {
+	v := WindowView{
+		First: w.First, Last: w.Last, Settled: w.Settled, CarriedIn: w.CarriedIn, Balance: w.Balance,
+		Billed: w.Billed, Rate: w.Rate, Amount: w.Amount, Absorbed: w.Absorbed,
+		Expired: w.Expired, CarriedOut: w.CarriedOut, Months: []MonthView{},
+	}
+	for _, m := range w.Months {
+		v.Months = append(v.Months, MonthView{m.Month, l.closed(m.Month), m.Fee, m.Allowed, m.Used, m.Variance, m.Balance})
+	}
+	return v
+}
+
+// AgreementSummary is an agreement's settings.
+type AgreementSummary struct {
+	ID           int64            `json:"id"`
+	ClientID     int64            `json:"clientId"`
+	ClientName   string           `json:"clientName"`
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	Start        billing.Date     `json:"start"`
+	End          *billing.Date    `json:"end"`
+	WindowMonths int32            `json:"windowMonths"`
+	BillOverage  bool             `json:"billOverage"`
+	CarryUnused  bool             `json:"carryUnused"`
+	CarryCap     *billing.Minutes `json:"carryCapMinutes"`
+	FixedFee     *billing.Pence   `json:"fixedFeePence"`
+	Estimate     *billing.Minutes `json:"estimateMinutes"`
+	Terms        []Terms          `json:"terms"`
+}
+
+func (l *ledger) summary() AgreementSummary {
+	r := l.row
+	return AgreementSummary{
+		ID: r.ID, ClientID: r.ClientID, ClientName: l.clientName, Name: r.Name, Kind: r.Kind,
+		Start: billing.DateOf(r.StartDate), End: datePtr(r.EndDate), WindowMonths: r.WindowMonths,
+		BillOverage: r.BillOverage, CarryUnused: r.CarryUnused, CarryCap: (*billing.Minutes)(r.CarryCapMinutes),
+		FixedFee: (*billing.Pence)(r.FixedFeePence), Estimate: (*billing.Minutes)(r.EstimateMinutes), Terms: l.terms,
+	}
+}
+
+// AgreementDetail is an agreement with its full history.
+type AgreementDetail struct {
+	AgreementSummary
+	FirstOpen billing.Month                     `json:"firstOpen"`
+	CanReopen bool                              `json:"canReopen"`
+	Used      billing.Minutes                   `json:"usedMinutes"`
+	Overrides map[billing.Month]billing.Minutes `json:"overrides"`
+	Windows   []WindowView                      `json:"windows"` // newest first
+	Invoice   *InvoiceRef                       `json:"invoice"` // for a fixed price
+}
+
+// Agreements lists every agreement's settings.
+func (a *App) Agreements(ctx context.Context) ([]AgreementSummary, error) {
+	ledgers, err := a.ledgers(ctx)
+	out := []AgreementSummary{}
+	for _, l := range ledgers {
+		out = append(out, l.summary())
+	}
+	return out, err
+}
+
+func (a *App) ledgers(ctx context.Context) ([]*ledger, error) {
+	rows, err := a.q.ListAgreements(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []*ledger
+	for _, r := range rows {
+		l, err := loadLedger(ctx, a.q, r.Agreement.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// Agreement returns one agreement and its history up to this month.
+func (a *App) Agreement(ctx context.Context, id int64) (AgreementDetail, error) {
+	l, err := loadLedger(ctx, a.q, id)
+	if err != nil {
+		return AgreementDetail{}, err
+	}
+	d := AgreementDetail{
+		AgreementSummary: l.summary(), FirstOpen: l.firstOpen(), CanReopen: l.lastClosed != nil,
+		Overrides: l.overrides, Windows: []WindowView{},
+	}
+	for _, m := range l.used {
+		d.Used += m
+	}
+	if l.row.Kind == Fixed {
+		d.Invoice, err = a.liveInvoice(ctx, a.q, id, nil)
+		return d, err
+	}
+	windows, err := l.settle(a.today().In())
+	if err != nil {
+		return d, err
+	}
+	settlements, err := a.q.ListSettlements(ctx, id)
+	if err != nil {
+		return d, err
+	}
+	for _, w := range windows {
+		v := l.view(w)
+		for _, s := range settlements {
+			if monthOf(s.Month) == w.Last {
+				v.Waived, v.WaivedReason, v.Amount = billing.Minutes(s.WaivedMinutes), s.WaivedReason, billing.Pence(s.AmountPence)
+			}
+		}
+		d.Windows = append([]WindowView{v}, d.Windows...)
+	}
+	return d, nil
+}
+
+// Balance is how much time an agreement has left. It holds no money, because
+// members can see it.
+type Balance struct {
+	AgreementID   int64           `json:"agreementId"`
+	ClientName    string          `json:"clientName"`
+	AgreementName string          `json:"agreementName"`
+	Last          *billing.Month  `json:"last"` // when it settles; null for an estimate
+	Allowed       billing.Minutes `json:"allowedMinutes"`
+	Used          billing.Minutes `json:"usedMinutes"`
+}
+
+// Balances returns the time left on the agreements behind a user's projects.
+func (a *App) Balances(ctx context.Context, u User) ([]Balance, error) {
+	projects, err := a.Projects(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	out := []Balance{}
+	seen := map[int64]bool{}
+	for _, p := range projects {
+		if p.AgreementID == nil || !p.Active || seen[*p.AgreementID] {
+			continue
+		}
+		seen[*p.AgreementID] = true
+		l, err := loadLedger(ctx, a.q, *p.AgreementID)
+		if err != nil {
+			return nil, err
+		}
+		b, ok, err := l.balance(a.today())
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+// balance reports false for agreements with nothing to run out of.
+func (l *ledger) balance(today billing.Date) (Balance, bool, error) {
+	b := Balance{AgreementID: l.row.ID, ClientName: l.clientName, AgreementName: l.row.Name}
+	if l.row.Kind == Fixed {
+		if l.row.EstimateMinutes == nil {
+			return b, false, nil
+		}
+		b.Allowed = billing.Minutes(*l.row.EstimateMinutes)
+		for _, m := range l.used {
+			b.Used += m
+		}
+		return b, true, nil
+	}
+	if l.row.Kind == PayAsYouGo || l.row.Kind == Retainer || !l.agreement().Covers(today.In()) {
+		return b, false, nil
+	}
+	windows, err := l.settle(today.In())
+	if err != nil {
+		return b, false, err
+	}
+	// Work to the end of the window, so months still to come add their hours.
+	last := windows[len(windows)-1].Last
+	if windows, err = l.settle(last); err != nil {
+		return b, false, err
+	}
+	w := windows[len(windows)-1]
+	b.Last, b.Allowed = &last, w.CarriedIn
+	for _, m := range w.Months {
+		b.Allowed += m.Allowed
+		b.Used += m.Used
+	}
+	return b, true, nil
+}

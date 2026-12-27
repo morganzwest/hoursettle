@@ -58,14 +58,14 @@ func Settle(a Agreement, used map[Month]Minutes, through Month) ([]Window, error
 		if minutes < 0 {
 			return nil, fmt.Errorf("negative time recorded in %s", m)
 		}
-		if minutes > 0 && !a.covers(m) {
+		if minutes > 0 && !a.Covers(m) {
 			return nil, fmt.Errorf("%w: %d minutes in %s", ErrOutsideAgreement, minutes, m)
 		}
 	}
 
 	var windows []Window
 	var carried Minutes
-	for first := a.Start.In(); !first.After(through) && a.covers(first); first = first.Add(a.WindowMonths) {
+	for first := a.Start.In(); !first.After(through) && a.Covers(first); first = first.Add(a.WindowMonths) {
 		w := a.window(first, carried, used, through)
 		windows = append(windows, w)
 		carried = w.CarriedOut
@@ -105,13 +105,13 @@ func (a Agreement) window(first Month, carriedIn Minutes, used map[Month]Minutes
 	case w.Balance > 0 && a.Overage == AbsorbOverage:
 		w.Absorbed = w.Balance
 	case w.Balance > 0:
-		lastDay := w.Last.last()
+		lastDay := w.Last.Last()
 		if final {
 			lastDay = *a.End
 		}
 		w.Billed = w.Balance
 		w.Rate = a.overageRate(lastDay)
-		w.Amount = Pence(divRound(int64(w.Billed)*int64(w.Rate), 60))
+		w.Amount = Charge(w.Billed, w.Rate)
 	case w.Balance < 0:
 		unused := -w.Balance
 		if a.Unused == CarryUnused && !final {
