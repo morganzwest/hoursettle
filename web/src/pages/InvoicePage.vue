@@ -53,7 +53,7 @@ const voidThere = computed(() => {
 })
 
 /** What a client would look for on an invoice, and would not find. */
-const lacks = computed(() => (inv.value?.status !== 'draft' ? [] : [!inv.value.sellerAddress.trim() && 'your address', inv.value.totalPence > 0 && !inv.value.paymentDetails.trim() && 'how to pay you'].filter((s) => s !== false)))
+const lacks = computed(() => (inv.value?.status !== 'draft' ? [] : [!inv.value.sellerAddress.trim() && 'your address', inv.value.totalPence > 0 && !inv.value.paymentDetails.trim() && 'payment details'].filter((s) => s !== false)))
 const bare = ref(false)
 const { busy, error, run } = useAction()
 const voiding = ref(false)
