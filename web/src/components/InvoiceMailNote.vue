@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import { api, useAction } from '../api'
 import { dayMonth, listed, moment, sendings, weekday } from '../format'
+import { hasPortalSwitch } from '../invoices'
 import type { Invoice, InvoiceEmails, SentEmail } from '../types'
 import ErrorNote from './ErrorNote.vue'
 
@@ -27,7 +28,7 @@ const held = (list: SentEmail[]) => {
   return e ? ` ${e.problem} The next try is ${moment(e.nextAt!)}.` : ''
 }
 
-const shown = computed(() => reached.value.length || reminded.value.length || waiting.value.length || failed.value || next.value)
+const shown = computed(() => reached.value.length || reminded.value.length || waiting.value.length || failed.value || next.value || hasPortalSwitch(props.invoice)) // which is in the same box
 const { busy, error, run } = useAction()
 const reminder = computed(() => props.emails.reminder)
 const client = computed(() => props.invoice.buyerName)
@@ -48,7 +49,7 @@ const toggle = () => run(async () => { await api.put(`/invoices/${props.invoice.
 <template>
   <div :class="shown ? 'mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden' : 'sr-only'">
     <!-- Always here, so that a screen reader says what becomes of an email. -->
-    <div role="status" aria-atomic="false" class="space-y-1.5">
+    <div role="status" aria-atomic="false" class="space-y-1.5 empty:mb-0">
       <p v-for="s in waiting" :key="s.at" class="wrap-anywhere">{{ s.kind === 'reminder' ? 'A reminder is on its way' : 'On its way' }} to <span class="font-medium">{{ to(s.waiting) }}</span>.{{ held(s.waiting) }}</p>
       <div v-if="failed" class="flex flex-wrap items-center justify-between gap-2">
         <p class="min-w-0 wrap-anywhere text-destructive">{{ failed.kind === 'reminder' ? 'The reminder did not reach' : 'Not emailed to' }} {{ to(failed.failed) }}. {{ failed.failed[0]!.problem }}</p>
@@ -61,6 +62,7 @@ const toggle = () => run(async () => { await api.put(`/invoices/${props.invoice.
       <p class="min-w-0 wrap-anywhere text-muted-foreground">{{ next }}</p>
       <Button v-if="stopped || reminder?.state === 'next'" variant="outline" size="sm" :aria-disabled="busy" @click="toggle">{{ stopped ? 'Start reminders' : 'Stop reminders' }}</Button>
     </div>
+    <slot />
     <ErrorNote :message="error" />
   </div>
 </template>

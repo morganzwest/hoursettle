@@ -13,11 +13,11 @@ import (
 func example() Invoice {
 	return Invoice{
 		Title: "Invoice 0012", Status: "Paid",
-		Facts:  []Row{{"Issued", "1 March 2026"}, {"Due", "31 March 2026"}, {"Your reference", "PO 5512"}},
+		Facts:  []Row{{Label: "Issued", Amount: "1 March 2026"}, {Label: "Due", Amount: "31 March 2026"}, {Label: "Your reference", Amount: "PO 5512"}},
 		Seller: "Ridgeline Consulting", Details: []string{"4 Mill Lane", "Leeds", "VAT number GB 123 4567 89"},
 		Buyer: "Harbour Hôtels", Address: []string{"Ruth Ellis", "1 Quay Street", "Falmouth"},
-		Lines: []Row{{"Support, February 2026", "£1,200.00"}, {"5 hours over, at £120.00 an hour", "£600.00"}, {"Discount", "−£50.00"}},
-		Sums:  []Row{{"Total before VAT", "£1,750.00"}, {"VAT at 20%", "£350.00"}}, Total: Row{"Total due", "£2,100.00"},
+		Lines: []Row{{Label: "Support, February 2026", Amount: "£1,200.00"}, {Label: "5 hours over, at £120.00 an hour", Amount: "£600.00"}, {Label: "Discount", Amount: "−£50.00"}},
+		Sums:  []Row{{Label: "Total before VAT", Amount: "£1,750.00"}, {Label: "VAT at 20%", Amount: "£350.00"}}, Total: Row{Label: "Total due", Amount: "£2,100.00"},
 		Hours: []Hours{{
 			Heading: "How the hours were worked out", Columns: [4]string{"Month", "Allowed", "Used", "Difference"},
 			Rows:  [][4]string{{"January 2026", "10", "9", "−1"}, {"February 2026", "10", "16", "+6"}},
@@ -58,7 +58,9 @@ func TestWrite(t *testing.T) {
 func TestAwkwardText(t *testing.T) {
 	inv := example()
 	inv.Buyer = "日本 🎉 \u0000\u202e " + strings.Repeat("Long", 60)
-	inv.Lines = append(inv.Lines, Row{strings.Repeat("unbroken", 80), "£1.00"}, Row{"", ""})
+	inv.Lines = append(inv.Lines, Row{Label: strings.Repeat("unbroken", 80), Amount: "£1.00"}, Row{})
+	inv.Lines = append(inv.Lines, Row{Label: strings.Repeat("Heading ", 40), Bold: true}, Row{Label: strings.Repeat("unbroken", 80), Indent: true})
+	inv.Note = "{nb} " + strings.Repeat("Note\r\n", 90)
 	inv.Payment = strings.Repeat("Line\r\n", 90)
 	inv.Logo = ReadPicture([]byte("not a picture"))
 	write(t, inv)

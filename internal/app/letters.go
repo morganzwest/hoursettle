@@ -188,6 +188,9 @@ func (a *App) composeInvoice(ctx context.Context, e store.Email, s EmailSettings
 	}
 	l.PDFName = inv.fileName()
 	l.Foot = "Attached: " + l.PDFName
+	if !shownInPortal(row) {
+		return l, nil
+	}
 	if open, err := a.opensInvoices(ctx, client, e.Recipient); err != nil {
 		return l, err
 	} else if open {

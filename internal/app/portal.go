@@ -376,17 +376,13 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 }
 
 func (a *App) portalInvoices(ctx context.Context, clientID int64) ([]InvoiceSummary, error) {
-	rows, err := a.q.ListClientInvoices(ctx, clientID)
+	rows, err := a.q.ListInvoices(ctx, &clientID)
 	if err != nil {
 		return nil, err
 	}
-	list := []store.ListInvoicesRow{}
-	for _, r := range rows {
-		if r.Status == Issued || r.Status == Paid {
-			list = append(list, store.ListInvoicesRow(r))
-		}
-	}
-	return a.invoiceSummaries(ctx, list)
+	return a.invoiceSummaries(ctx, slices.DeleteFunc(rows, func(r store.ListInvoicesRow) bool {
+		return !r.InPortal || (r.Status != Issued && r.Status != Paid)
+	}))
 }
 
 // PortalEntry is one piece of work, with only what the client may see.
@@ -473,7 +469,13 @@ func portalTotals(sums map[string]billing.Minutes) []PortalTotal {
 	return out
 }
 
-// PortalInvoice returns an invoice that has been issued to a client.
+// shownInPortal reports whether an invoice can be in the portal at all.
+func shownInPortal(r store.Invoice) bool {
+	return r.InPortal && (r.Status == Issued || r.Status == Paid)
+}
+
+// PortalInvoice returns an invoice that has been issued to a client, unless it
+// is hidden.
 func (a *App) PortalInvoice(ctx context.Context, clientID, id int64) (Invoice, error) {
 	client, err := a.q.GetClient(ctx, clientID)
 	if err != nil {
@@ -487,10 +489,14 @@ func (a *App) PortalInvoice(ctx context.Context, clientID, id int64) (Invoice, e
 	if err != nil {
 		return Invoice{}, missing(err, "invoice")
 	}
-	if !p.view.Invoices || r.ClientID != clientID || (r.Status != Issued && r.Status != Paid) {
+	if !p.view.Invoices || r.ClientID != clientID || !shownInPortal(r) {
 		return Invoice{}, errNoInvoice
 	}
-	return a.invoice(ctx, r)
+	inv, err := a.invoice(ctx, r)
+	for i := range inv.Parts {
+		inv.Parts[i].ID, inv.Parts[i].AgreementID = 0, 0
+	}
+	return inv, err
 }
 
 // Logo is the company's logo.
