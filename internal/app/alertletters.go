@@ -37,7 +37,7 @@ func (a *App) composeAlert(ctx context.Context, e store.Email, s EmailSettings, 
 	// An earlier period has nothing to come, and neither has an estimate.
 	if !n.staffOnly && standing != nil && standing.Forecast != nil {
 		if text := standing.Forecast.sentence(); text != "" {
-			l.After = append([]string{text}, l.After...)
+			l.Paragraphs = append(l.Paragraphs, text)
 		}
 	}
 	told, err := a.clientTold(ctx, n)
@@ -45,6 +45,7 @@ func (a *App) composeAlert(ctx context.Context, e store.Email, s EmailSettings, 
 		l.After = append(l.After, told)
 	}
 	l.Button, l.Link = "Open "+n.client.Name, a.url+"/clients/"+formatID(n.client.ID)
+	l.Foot = "This goes to whoever looks after " + n.client.Name + ", or to managers if nobody does."
 	return l, err
 }
 
@@ -178,8 +179,12 @@ func (n *alertNow) clientLetter(greeting, note, company string) letter {
 	} else if n.ledger.row.BillOverage {
 		next = "Time beyond these hours is charged as extra."
 	}
+	foot := ""
+	if !prepaid {
+		foot = "Some of this time may still be corrected before the month is closed."
+	}
 	return letter{
-		Subject: subject, Heading: "Your hours for " + name, Paragraphs: []string{greeting, text}, Facts: n.facts(),
+		Subject: subject, Heading: "Your hours for " + name, Foot: foot, Paragraphs: []string{greeting, text}, Facts: n.facts(),
 		After: append(append([]string{next}, paragraphs(note)...),
 			"If you would like to talk about this, reply to this email.", "Thank you,\n"+company),
 	}

@@ -14,14 +14,16 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DatePicker from '../components/DatePicker.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ForecastLine from '../components/ForecastLine.vue'
 import FormField from '../components/FormField.vue'
 import HoursBar from '../components/HoursBar.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PrepaidPanel from '../components/PrepaidPanel.vue'
 import SettlementChart from '../components/SettlementChart.vue'
+import TermsDialog from '../components/TermsDialog.vue'
 import TextField from '../components/TextField.vue'
-import {
-  addDays, clock, describe, hasAllowance, longDate, longMonth, money, monthName, parseMoney, parseTime, short, signed, termsOn, today, words,
-} from '../format'
+import TopUpDialog from '../components/TopUpDialog.vue'
+import { addDays, clock, describe, hasAllowance, longDate, longMonth, money, monthName, parseTime, short, signed, today, words } from '../format'
 import { can } from '../session'
 import type { AgreementDetail, InvoiceRef, MonthLine, Window } from '../types'
 
@@ -54,21 +56,12 @@ const panel = ref<Panel | null>(null)
 /** Lets each dialog close itself. */
 const showing = (p: Panel) => computed({ get: () => panel.value === p, set: (on) => (panel.value = on ? p : null) })
 const [terms, end, allowance, reopening, deleting] = [showing('terms'), showing('end'), showing('allowance'), showing('reopen'), showing('delete')]
-const form = reactive({ from: '', fee: '', hours: '', rate: '', end: '', month: '' })
+const form = reactive({ hours: '', end: '', month: '' })
+const toppingUp = ref(false)
 const { busy, error, run } = useAction()
 
 function open(p: Panel, month?: MonthLine) {
-  const now = a.value!
-  const current = termsOn(now, today())
-  const firstOpen = now.firstOpen + '-01'
-  Object.assign(form, {
-    from: firstOpen > now.start ? firstOpen : now.start,
-    fee: (current.monthlyFeePence / 100).toFixed(2),
-    hours: short(p === 'allowance' ? (month?.allowedMinutes ?? 0) : current.allowanceMinutes),
-    rate: (current.overageRatePence / 100).toFixed(2),
-    end: now.end ?? '',
-    month: month?.month ?? '',
-  })
+  Object.assign(form, { hours: short(month?.allowedMinutes ?? 0), end: a.value!.end ?? '', month: month?.month ?? '' })
   error.value = ''
   panel.value = p
 }
@@ -79,14 +72,6 @@ const act = (action: () => Promise<unknown>) =>
     await reload()
   })
 
-function saveTerms() {
-  const fee = parseMoney(form.fee)
-  const hours = parseTime(form.hours)
-  const rate = parseMoney(form.rate)
-  if (fee === null || rate === null) error.value = 'Enter money in pounds, like 1000 or 99.50.'
-  else if (hours === null) error.value = 'Enter hours like 10 or 7:30.'
-  else void act(() => api.post(path + '/terms', { from: form.from, monthlyFeePence: fee, allowanceMinutes: hours, overageRatePence: rate }))
-}
 function saveAllowance() {
   const minutes = parseTime(form.hours)
   if (minutes === null) error.value = 'Enter hours like 10 or 7:30.'
@@ -101,6 +86,18 @@ const reopen = async () => {
   await api.post(path + '/reopen')
   await reload()
 }
+/** The period under way, which is the one a forecast is about. */
+const heading = (w: Window) => (a.value!.balance?.last === w.last && !w.settled ? a.value!.balance!.forecast : null)
+/** What ending prepaid hours does to them. */
+const ending = computed(() => {
+  const b = a.value?.prepaid && a.value.balance
+  if (!b) return ''
+  const left = b.allowedMinutes - b.usedMinutes
+  if (left > 0) return `${words(left)} ${left === 60 ? 'is' : 'are'} left now. Any that are left on the last day expire.`
+  return left < 0 ? `They are ${words(-left)} over now. To be paid for that, top up from a date before the end.` : 'No hours are left now.'
+})
+/** Whether it can be deleted, as far as this page can tell. */
+const unused = computed(() => !a.value!.canReopen && !a.value!.usedMinutes && !a.value!.invoice && !a.value!.prepaid?.blocks.some((b) => b.invoice))
 const remove = async () => {
   await api.delete(path)
   await router.push(`/clients/${a.value!.clientId}?tab=retainers`)
@@ -113,16 +110,18 @@ const remove = async () => {
   <template v-if="a">
     <PageHeader :title="a.name" :trail="[['/clients', 'Clients'], [`/clients/${a.clientId}`, a.clientName]]">
       <template #description>{{ describe(a) }}. Started {{ longDate(a.start) }}{{ a.end ? `, ${a.end < today() ? 'ended' : 'ends'} ${longDate(a.end)}` : '' }}.</template>
+      <Button v-if="a.kind !== 'fixed' && !a.prepaid" variant="outline" as-child><RouterLink :to="`/agreements/${a.id}/other-terms`">Try other terms</RouterLink></Button>
       <template v-if="can('billing')">
-        <Button v-if="a.kind !== 'fixed'" variant="outline" @click="open('terms')">Change terms</Button>
+        <Button v-if="a.kind !== 'fixed' && !a.prepaid" variant="outline" @click="open('terms')">Change terms</Button>
         <DropdownMenu>
           <DropdownMenuTrigger as-child><Button variant="outline">More<ChevronDownIcon /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-48">
             <DropdownMenuItem @select="open('end')">{{ a.end ? 'Change end date' : 'Set end date' }}</DropdownMenuItem>
             <DropdownMenuItem v-if="a.canReopen" @select="open('reopen')">Reopen {{ monthName(lastClosed) }}</DropdownMenuItem>
-            <DropdownMenuItem v-if="!a.canReopen && !a.usedMinutes && !a.invoice" variant="destructive" @select="open('delete')">Delete</DropdownMenuItem>
+            <DropdownMenuItem v-if="unused" variant="destructive" @select="open('delete')">Delete</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <Button v-if="a.prepaid" @click="toppingUp = true">Top up</Button>
       </template>
     </PageHeader>
 
@@ -137,6 +136,7 @@ const remove = async () => {
       </CardContent>
     </Card>
 
+    <PrepaidPanel v-else-if="a.prepaid" :agreement="a" @changed="reload" />
     <div v-else class="space-y-3">
       <EmptyState v-if="!a.windows.length" title="Not started yet" description="Its months appear here once it starts." />
       <Card v-for="w in a.windows" :key="w.first">
@@ -144,6 +144,7 @@ const remove = async () => {
           <CardTitle>{{ title(w) }}</CardTitle>
           <CardDescription v-if="measured || w.billedMinutes">{{ result(w) }}</CardDescription>
         </CardHeader>
+        <CardContent v-if="heading(w)"><ForecastLine :of="heading(w)!" full class="rounded-lg bg-muted/60 px-3 py-2" /></CardContent>
         <CardContent class="grid items-start gap-x-10 gap-y-6" :class="{ 'md:grid-cols-2': measured }">
           <SettlementChart v-if="measured" :window="w" />
           <div class="min-w-0">
@@ -199,17 +200,9 @@ const remove = async () => {
       </Card>
     </div>
 
-    <AppDialog v-model:open="terms" title="Change terms" description="Months already closed keep their old terms. A change partway through a month is shared out by day.">
-      <form class="space-y-4" @submit.prevent="saveTerms">
-        <FormField v-slot="{ id: field }" label="From"><DatePicker :id="field" v-model="form.from" :min="a.start" :max="a.end ?? undefined" /></FormField>
-        <TextField v-if="a.kind !== 'payg'" v-model="form.fee" label="Monthly fee (£)" inputmode="decimal" required />
-        <TextField v-if="measured" v-model="form.hours" label="Hours a month" required />
-        <TextField v-if="a.kind === 'payg' || a.billOverage" v-model="form.rate" label="Rate (£ an hour)" inputmode="decimal" required />
-        <ErrorNote :message="error" />
-        <DialogFooter><Button :disabled="busy">Save new terms</Button></DialogFooter>
-      </form>
-    </AppDialog>
-    <AppDialog v-model:open="end" title="End date" :description="a.kind === 'fixed' ? undefined : 'The agreement settles on its last day, even partway through a month or averaging period.'">
+    <TermsDialog v-model:open="terms" :agreement="a" :first-open="a.firstOpen" @saved="reload" />
+    <TopUpDialog v-if="a.prepaid" v-model:open="toppingUp" :agreement="a" @saved="reload" />
+    <AppDialog v-model:open="end" title="End date" :description="a.prepaid ? ending : a.kind === 'fixed' ? undefined : 'The agreement settles on its last day, even partway through a month or averaging period.'">
       <form class="space-y-4" @submit.prevent="act(() => api.put(path + '/end', { end: form.end || null }))">
         <FormField v-slot="{ id: field }" label="Last day"><DatePicker :id="field" v-model="form.end" :min="a.start" optional placeholder="No end" /></FormField>
         <ErrorNote :message="error" />

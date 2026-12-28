@@ -10,7 +10,7 @@ import InvoiceMailDialog from '../components/InvoiceMailDialog.vue'
 import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { invoiceNumber } from '../format'
+import { invoiceNumber, words } from '../format'
 import { can, session } from '../session'
 import type { Invoice, InvoiceEmails, InvoiceStatus as Status } from '../types'
 
@@ -31,6 +31,11 @@ const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] :
 const { busy, error, run } = useAction()
 const voiding = ref(false)
 const mailing = ref(false)
+const voided = computed(() => {
+  const hours = inv.value?.topUpMinutes
+  const about = 'This cannot be undone. The number stays used.'
+  return hours ? `${about} The ${words(hours)} it was for ${hours === 60 ? 'is' : 'are'} taken back too. To correct it, top up again from the same date.` : about
+})
 const issue = async () => {
   await run(async () => { await api.post(path + '/issue'); await reload() })
   keepFocus()
@@ -83,11 +88,13 @@ const actions = computed<[string, () => unknown][]>(() => {
   <ErrorNote :message="loadError || error" class="mx-auto mb-3 max-w-3xl print:hidden" />
   <template v-if="inv">
     <p v-if="inv.status === 'draft' && can('billing')" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">
-      Issuing gives it a number and today's date. To change the hours, <RouterLink :to="`/agreements/${inv.agreementId}`" class="underline underline-offset-4">reopen the month</RouterLink>.
+      Issuing gives it a number and today's date.
+      <template v-if="inv.topUpMinutes">To change the hours or the price, <RouterLink :to="`/agreements/${inv.agreementId}`" class="underline underline-offset-4">remove the top-up</RouterLink> and add it again.</template>
+      <template v-else>To change the hours, <RouterLink :to="`/agreements/${inv.agreementId}`" class="underline underline-offset-4">reopen the month</RouterLink>.</template>
     </p>
     <InvoiceMailNote v-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
     <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" />
-    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" description="This cannot be undone. The number stays used." confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
+    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="voided" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
   </template>
 </template>

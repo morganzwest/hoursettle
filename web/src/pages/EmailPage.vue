@@ -23,7 +23,7 @@ import type { EmailPanel, EmailSettings, EmailState, SentEmail, SentPage } from 
 
 const form = reactive<EmailSettings & { days: (string | number)[] }>({
   enabled: false, host: '', port: 587, security: 'starttls', username: '', password: '', fromName: '', fromAddress: '', replyTo: '', copyTo: '',
-  reminders: false, reminderDays: [], reminderNote: '', days: ['', '', ''],
+  reminders: false, reminderDays: [], reminderNote: '', staffAlerts: true, clientAlerts: false, alertNote: '', days: ['', '', ''],
 })
 const body = (): EmailSettings => {
   const { days, password, ...rest } = form
@@ -103,7 +103,7 @@ const showMore = () =>
     more.value = page.more
   })
 const kinds: Record<SentEmail['kind'], string> = {
-  invite: 'Invite', reset: 'Password link', sso: 'Note about signing in', 'portal-invite': 'Portal invite', 'portal-reset': 'Portal password link', invoice: 'Invoice', reminder: 'Reminder',
+  invite: 'Invite', reset: 'Password link', sso: 'Note about signing in', 'portal-invite': 'Portal invite', 'portal-reset': 'Portal password link', invoice: 'Invoice', reminder: 'Reminder', hours: 'Hours used', 'hours-client': 'Hours used, to the client',
 }
 const what = (e: SentEmail) => kinds[e.kind] + (e.number ? (e.kind === 'reminder' ? ', invoice ' : ' ') + invoiceNumber(e.number) : '') + (e.copy ? ' (copy)' : '')
 const states: Record<EmailState, string> = { waiting: 'Waiting', sent: 'Sent', failed: 'Failed', cancelled: 'Cancelled' }
@@ -146,27 +146,37 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         </CardContent>
       </Card>
 
-      <Card v-if="form.enabled">
-        <CardHeader><CardTitle>Late payment reminders</CardTitle><CardDescription>Sent to clients on weekdays from 9 am to 6 pm, with the invoice attached.</CardDescription></CardHeader>
-        <CardContent class="space-y-4">
-          <SwitchField v-model="form.reminders" label="Send reminders" hint="You can pause them for any client, or stop them for one invoice." />
-          <template v-if="form.reminders">
-            <fieldset>
-              <legend class="mb-1.5 font-medium">Days after the due date</legend>
-              <div class="flex gap-2">
-                <Input v-for="(name, i) in ['First', 'Second', 'Third']" :key="name" v-model="form.days[i]" type="number" min="1" max="180" class="w-20" :aria-label="`${name} reminder, days after the due date`" />
-              </div>
-              <p class="mt-1.5 text-xs text-muted-foreground">Leave one empty to send fewer. A reminder due at a weekend goes on Monday.</p>
-            </fieldset>
-            <TextField v-model="form.reminderNote" label="Add to every reminder" hint="Such as how to pay. Optional." multiline maxlength="1000" />
-            <Button type="button" variant="outline" size="sm" :disabled="busy" @click="preview">See what they say</Button>
-          </template>
-          <p v-if="panel.enabled && !panel.blocked && panel.reminders && !changed" class="text-muted-foreground">
-            {{ panel.late === 0 ? 'No invoice is late.' : panel.late === 1 ? 'One invoice is late.' : `${panel.late} invoices are late.` }}
-            {{ panel.next ? `The next reminder goes on ${weekday(panel.next)} ${dayMonth(panel.next)}.` : 'No reminder is due.' }}
-          </p>
-        </CardContent>
-      </Card>
+      <div v-if="form.enabled" class="space-y-3">
+        <Card>
+          <CardHeader><CardTitle>Hours alerts</CardTitle><CardDescription>When 75%, 90% and 100% of an agreement's hours are used. Each is sent once in a period.</CardDescription></CardHeader>
+          <CardContent class="space-y-4">
+            <SwitchField v-model="form.staffAlerts" label="Tell your team" hint="Whoever looks after the client, or managers if nobody does." />
+            <SwitchField v-model="form.clientAlerts" label="Tell clients" hint="Their contact, after one whole working day. You can stop each one first, or pause them for a client." />
+            <TextField v-if="form.clientAlerts" v-model="form.alertNote" label="Add to every client's email" hint="Such as how to agree more hours. Optional." multiline maxlength="1000" />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Late payment reminders</CardTitle><CardDescription>Sent to clients on weekdays from 9 am to 6 pm, with the invoice attached.</CardDescription></CardHeader>
+          <CardContent class="space-y-4">
+            <SwitchField v-model="form.reminders" label="Send reminders" hint="You can pause them for any client, or stop them for one invoice." />
+            <template v-if="form.reminders">
+              <fieldset>
+                <legend class="mb-1.5 font-medium">Days after the due date</legend>
+                <div class="flex gap-2">
+                  <Input v-for="(name, i) in ['First', 'Second', 'Third']" :key="name" v-model="form.days[i]" type="number" min="1" max="180" class="w-20" :aria-label="`${name} reminder, days after the due date`" />
+                </div>
+                <p class="mt-1.5 text-xs text-muted-foreground">Leave one empty to send fewer. A reminder due at a weekend goes on Monday.</p>
+              </fieldset>
+              <TextField v-model="form.reminderNote" label="Add to every reminder" hint="Such as how to pay. Optional." multiline maxlength="1000" />
+              <Button type="button" variant="outline" size="sm" :disabled="busy" @click="preview">See what they say</Button>
+            </template>
+            <p v-if="panel.enabled && !panel.blocked && panel.reminders && !changed" class="text-muted-foreground">
+              {{ panel.late === 0 ? 'No invoice is late.' : panel.late === 1 ? 'One invoice is late.' : `${panel.late} invoices are late.` }}
+              {{ panel.next ? `The next reminder goes on ${weekday(panel.next)} ${dayMonth(panel.next)}.` : 'No reminder is due.' }}
+            </p>
+          </CardContent>
+        </Card>
+      </div>
     </form>
 
     <Card v-if="panel.enabled || list.data.value?.all" class="mt-3">
@@ -186,7 +196,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
             <TableRow v-for="e in emails" :key="e.id">
               <TableCell class="align-top whitespace-normal">
                 <RouterLink v-if="e.invoiceId" :to="`/invoices/${e.invoiceId}`" class="font-medium hover:underline">{{ what(e) }}</RouterLink><span v-else class="font-medium">{{ what(e) }}</span>
-                <p v-if="e.clientName" class="text-xs text-muted-foreground">{{ e.clientName }}</p>
+                <p v-if="e.clientName" class="text-xs text-muted-foreground">{{ e.clientName }}{{ e.agreementName ? `, ${e.agreementName}` : '' }}</p>
                 <p class="text-xs wrap-anywhere text-muted-foreground sm:hidden">{{ e.to }}</p>
                 <p class="text-xs text-muted-foreground md:hidden">{{ capital(moment(e.sentAt ?? e.at)) }}</p>
                 <p v-if="reason(e)" class="text-xs text-muted-foreground sm:hidden">{{ reason(e) }}</p>

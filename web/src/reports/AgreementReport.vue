@@ -16,7 +16,7 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
 </script>
 
 <template>
-  <EmptyState v-if="!report.rows.length && !report.fixed.length" title="No agreements in these months" />
+  <EmptyState v-if="!report.rows.length && !report.fixed.length && !report.prepaid.length" title="No agreements in these months" />
   <div v-else class="space-y-3">
     <StatStrip v-if="report.rows.length">
       <StatTile label="Agreed fees" :value="roughMoney(report.feesPence)" note="before tax" />
@@ -74,6 +74,22 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
               <TableCell class="text-right">{{ money(r.feePence) }}</TableCell><TableCell class="text-right max-sm:hidden">{{ r.estimateMinutes === null ? 'None' : clock(r.estimateMinutes) }}</TableCell>
               <TableCell class="text-right" :class="{ 'text-over-text': r.estimateMinutes !== null && r.usedMinutes > r.estimateMinutes }">{{ clock(r.usedMinutes) }}</TableCell>
               <TableCell class="text-right max-sm:hidden">{{ r.perHourPence === null ? '' : money(r.perHourPence) }}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+    <Card v-if="report.prepaid.length" class="gap-1">
+      <CardHeader><CardTitle>Prepaid hours</CardTitle><CardDescription>Charged when they are bought. What is left is as it stood on the last day.</CardDescription></CardHeader>
+      <CardContent>
+        <Table>
+          <TableHeader><TableRow><TableHead>Agreement</TableHead><TableHead class="text-right max-sm:hidden">Added</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="text-right max-sm:hidden">Expired</TableHead><TableHead class="text-right">Left</TableHead><TableHead class="text-right">Charged</TableHead></TableRow></TableHeader>
+          <TableBody>
+            <TableRow v-for="r in report.prepaid" :key="r.id">
+              <TableCell class="whitespace-normal"><RouterLink :to="`/agreements/${r.id}`" class="font-medium hover:underline">{{ r.clientName }}</RouterLink> <span class="text-muted-foreground">{{ r.name }}</span></TableCell>
+              <TableCell class="text-right max-sm:hidden">{{ r.addedMinutes ? clock(r.addedMinutes) : '' }}</TableCell><TableCell class="text-right">{{ clock(r.usedMinutes) }}</TableCell><TableCell class="text-right max-sm:hidden">{{ r.expiredMinutes ? clock(r.expiredMinutes) : '' }}</TableCell>
+              <TableCell class="text-right" :class="{ 'text-over-text': r.leftMinutes < 0 }">{{ r.leftMinutes < 0 ? `${clock(-r.leftMinutes)} over` : clock(r.leftMinutes) }}</TableCell>
+              <TableCell class="text-right">{{ r.pricePence ? money(r.pricePence) : '' }}</TableCell>
             </TableRow>
           </TableBody>
         </Table>

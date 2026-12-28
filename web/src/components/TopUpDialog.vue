@@ -1,0 +1,66 @@
+<script setup lang="ts">
+import { computed, reactive, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import { Button } from '@/components/ui/button'
+import { DialogFooter } from '@/components/ui/dialog'
+import { api, useAction } from '../api'
+import { addDays, addMonths, longDate, parseMoney, parseTime, short, today, words } from '../format'
+import type { AgreementDetail } from '../types'
+import AppDialog from './AppDialog.vue'
+import AppSelect from './AppSelect.vue'
+import DatePicker from './DatePicker.vue'
+import ErrorNote from './ErrorNote.vue'
+import FormField from './FormField.vue'
+import { lasting, need, poundsTyped } from './terms'
+import TextField from './TextField.vue'
+
+// Filled in from the last top-up, so the usual one is two clicks.
+const props = defineProps<{ agreement: AgreementDetail }>()
+const open = defineModel<boolean>('open', { required: true })
+const emit = defineEmits<{ saved: [] }>()
+
+const form = reactive({ hours: '', price: '', from: '', months: null as number | null })
+const { busy, error, run } = useAction()
+const until = (from: string, months: number) => addDays(addMonths(from, months), -1)
+watch(open, (now) => {
+  if (!now) return
+  const a = props.agreement
+  const last = a.prepaid!.blocks.find((b) => b.invoice?.status !== 'void') ?? a.prepaid!.blocks[0]
+  const day = a.start > today() ? a.start : today()
+  Object.assign(form, {
+    hours: last ? short(last.minutes) : '',
+    price: last ? poundsTyped(last.pricePence) : '',
+    from: a.end && a.end < day ? a.end : day,
+    months: lasting.find((l) => l.value && last?.until && last.until === until(last.from, l.value))?.value ?? null,
+  })
+  error.value = ''
+}, { immediate: true })
+
+const free = computed(() => parseMoney(form.price) === 0)
+const over = computed(() => Math.max(0, (props.agreement.balance?.usedMinutes ?? 0) - (props.agreement.balance?.allowedMinutes ?? 0)))
+const save = () =>
+  run(async () => {
+    const minutes = need(parseTime(form.hours), 'Enter the hours bought, like 50.')
+    const pricePence = need(parseMoney(form.price), 'Enter the price in pounds, like 4250, or 0 for no invoice.')
+    await api.post(`/agreements/${props.agreement.id}/top-ups`, { minutes, pricePence, from: form.from, months: form.months, latest: props.agreement.prepaid!.latest })
+    toast.success(`${words(minutes)} added${pricePence ? ', and the invoice is drafted' : ''}`)
+    open.value = false
+    emit('saved')
+  })
+</script>
+
+<template>
+  <AppDialog v-model:open="open" :title="`Top up ${agreement.name}`">
+    <form class="space-y-4" @submit.prevent="save">
+      <div class="grid items-start gap-4 sm:grid-cols-2">
+        <TextField v-model="form.hours" label="Hours" required />
+        <TextField v-model="form.price" label="Price (£)" hint="Before tax. 0 drafts no invoice." inputmode="decimal" required />
+        <FormField v-slot="{ id }" label="From"><DatePicker :id="id" v-model="form.from" :min="agreement.start" :max="agreement.end ?? undefined" /></FormField>
+        <FormField v-slot="{ id }" label="Use within" :hint="form.months ? `Until ${longDate(until(form.from, form.months))}.` : undefined"><AppSelect :id="id" v-model="form.months" :options="lasting" /></FormField>
+      </div>
+      <p v-if="over" class="text-muted-foreground">{{ words(over) }} over {{ over === 60 || over < 2 ? 'comes' : 'come' }} out of these first.</p>
+      <ErrorNote :message="error" />
+      <DialogFooter><Button :disabled="busy">{{ free ? 'Top up' : 'Top up and draft invoice' }}</Button></DialogFooter>
+    </form>
+  </AppDialog>
+</template>

@@ -291,17 +291,17 @@ func (t *tally) sorted(group, then string, columns []string) []ReportRow {
 
 // AgreementReport is how each agreement did between two months.
 type AgreementReport struct {
-	From   billing.Month     `json:"from"`
-	To     billing.Month     `json:"to"`
-	Rows   []AgreementResult `json:"rows"`
-	Fixed  []FixedResult     `json:"fixed"`
+	From  billing.Month     `json:"from"`
+	To    billing.Month     `json:"to"`
+	Rows  []AgreementResult `json:"rows"`
+	Fixed []FixedResult     `json:"fixed"`
 	// Prepaid hours are paid for when they are bought, so they are apart from
 	// the totals here.
 	Prepaid []PrepaidResult `json:"prepaid"`
-	Fees   billing.Pence     `json:"feesPence"`
-	Extra  billing.Pence     `json:"extraPence"`
-	Used   billing.Minutes   `json:"usedMinutes"`
-	Waived billing.Minutes   `json:"waivedMinutes"`
+	Fees    billing.Pence   `json:"feesPence"`
+	Extra   billing.Pence   `json:"extraPence"`
+	Used    billing.Minutes `json:"usedMinutes"`
+	Waived  billing.Minutes `json:"waivedMinutes"`
 }
 
 // AgreementResult is one agreement that runs by the month.

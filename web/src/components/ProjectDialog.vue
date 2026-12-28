@@ -39,7 +39,7 @@ const clients = computed(() => [
 ])
 const billing = computed(() => [
   ...(choices.value?.agreements.filter((a) => a.clientId === form.clientId && (a.kind !== 'fixed' || a.id === props.project?.agreementId)) ?? []).map((a) => ({
-    value: a.id as Billing, label: a.name, hint: a.kind === 'fixed' ? 'Fixed price' : 'Its hours come out of this retainer',
+    value: a.id as Billing, label: a.name, hint: { fixed: 'Fixed price', prepaid: 'Its hours come out of these prepaid ones' }[a.kind as string] ?? 'Its hours come out of this retainer',
   })),
   ...(props.project ? [] : [{ value: 'fixed' as Billing, label: 'Fixed price', hint: 'One price for the whole project' }]),
   { value: 'none' as Billing, label: 'Not billable', hint: 'Time is recorded, and never charged' },

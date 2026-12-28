@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { CalendarClockIcon, CircleAlertIcon, CircleDashedIcon, GaugeIcon, MoonIcon } from '@lucide/vue'
+import { CalendarClockIcon, CircleAlertIcon, CircleDashedIcon, GaugeIcon, MoonIcon, TrendingUpIcon } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import type { Flag } from '../types'
 
 defineProps<{ flags: Flag[] }>()
 const about = {
   over: { icon: CircleAlertIcon, label: 'Over hours', class: 'border-over/40 text-over-text' },
+  heading: { icon: TrendingUpIcon, label: 'Heading over', class: 'border-over/40 text-over-text' },
   near: { icon: GaugeIcon, label: 'Nearly used', class: '' },
   ending: { icon: CalendarClockIcon, label: 'Ending soon', class: '' },
   quiet: { icon: MoonIcon, label: 'Quiet', class: '' },

@@ -4,9 +4,9 @@
 export type Role = 'member' | 'manager' | 'admin'
 export type Scope = 'work' | 'clients' | 'billing' | 'admin'
 export type TeamKind = 'sales' | 'success'
-export type Kind = 'payg' | 'retainer' | 'monthly' | 'rollover' | 'averaged' | 'fixed'
+export type Kind = 'payg' | 'retainer' | 'monthly' | 'rollover' | 'averaged' | 'fixed' | 'prepaid'
 export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'void'
-export type Flag = 'over' | 'near' | 'ending' | 'quiet' | 'nothing'
+export type Flag = 'over' | 'heading' | 'near' | 'ending' | 'quiet' | 'nothing'
 
 export interface Membership {
   id: number
@@ -128,6 +128,8 @@ export interface Client {
   invoiceEmail?: string
   /** No reminders about late invoices. */
   remindersPaused?: boolean
+  /** No emails about hours used. */
+  alertsPaused?: boolean
 }
 
 export interface ClientTeam {
@@ -164,6 +166,7 @@ export interface Dashboard {
   monthlyValuePence?: number
   /** Agreements with a finished month to close, across every client. */
   toClose: number
+  alerts: ClientAlert[]
 }
 
 export interface ClientAgreement {
@@ -175,7 +178,7 @@ export interface ClientAgreement {
   inForce: boolean
   windowMonths: number
   allowanceMinutes: number
-  balance: Balance | null
+  balance: Standing | null
   monthlyFeePence?: number
   overageRatePence?: number
   fixedFeePence?: number | null
@@ -187,7 +190,25 @@ export interface ClientDetail extends ClientCard {
   months: MonthTotal[]
   work: { id: number; workedOn: string; userName: string; projectName: string; minutes: number; description: string }[]
   invoices?: InvoiceSummary[]
+  alerts: ClientAlert[]
+  alertState: AlertState
 }
+
+/** An alert about hours used that a client is about to be sent. */
+export interface ClientAlert {
+  id: number
+  clientId: number
+  clientName: string
+  agreementId: number
+  agreementName: string
+  threshold: number
+  to: string
+  on: string
+  canStop: boolean
+}
+
+/** Whether a client is sent alerts, and if not, why. */
+export type AlertState = 'on' | 'off' | 'paused' | 'nowhere' | 'hidden'
 
 export interface Project {
   id: number
@@ -221,9 +242,33 @@ export interface Balance {
   agreementId: number
   clientName: string
   agreementName: string
+  kind: Kind
   last: string | null
   allowedMinutes: number
   usedMinutes: number
+  /** The next prepaid hours to expire, and the last day to use them. */
+  expires?: string
+  expiringMinutes?: number
+}
+
+/** Where an agreement's hours are heading at the pace so far. */
+export interface Forecast {
+  state: 'early' | 'little' | 'over' | 'target' | 'spare' | 'lasts' | 'expires' | 'long'
+  /** When to look again, if it is too early. */
+  from?: string
+  until?: string
+  /** Over, to spare or not used in time. */
+  minutes: number
+  /** It is over now. */
+  already: boolean
+  workedMinutes: number
+  days: number
+  costPence?: number
+}
+
+/** How an agreement's hours stand. Clients only ever see the balance. */
+export interface Standing extends Balance {
+  forecast: Forecast | null
 }
 
 export interface Terms {
@@ -290,6 +335,70 @@ export interface AgreementDetail extends Agreement {
   overrides: Record<string, number>
   windows: Window[]
   invoice: InvoiceRef | null
+  balance: Standing | null
+  prepaid?: PrepaidDetail
+}
+
+export interface PrepaidDetail {
+  /** Newest first. */
+  blocks: Block[]
+  months: { month: string; addedMinutes: number; usedMinutes: number; expiredMinutes: number; leftMinutes: number }[]
+  latest: number
+}
+
+/** Hours bought in one go. */
+export interface Block {
+  id: number
+  minutes: number
+  pricePence: number
+  from: string
+  /** The last day to use them. */
+  until: string | null
+  leftMinutes: number
+  expiredMinutes: number
+  /** They have not begun. */
+  later: boolean
+  invoice: InvoiceRef | null
+}
+
+/** Monthly terms to try, or to start an agreement with. */
+export interface OtherTerms {
+  kind: Kind
+  windowMonths: number
+  billOverage: boolean
+  carryUnused: boolean
+  carryCapMinutes: number | null
+  monthlyFeePence: number
+  allowanceMinutes: number
+  overageRatePence: number
+}
+
+/** An agreement's finished months, under its own terms and others. */
+export interface Replay {
+  agreement: Agreement
+  /** Months it can begin with. None if no month has finished. */
+  starts: string[]
+  from: string | null
+  to: string | null
+  agreed: ReplaySide | null
+  other: ReplaySide | null
+  /** What was charged at the time, if that is known and different. */
+  billedPence: number | null
+  suggestions: { name: string; terms: OtherTerms }[]
+}
+
+export interface ReplaySide {
+  feesPence: number
+  extraPence: number
+  totalPence: number
+  perHourPence: number | null
+  usedMinutes: number
+  billedMinutes: number
+  absorbedMinutes: number
+  expiredMinutes: number
+  /** Settled partway through a period. */
+  cut: boolean
+  months: { month: string; usedMinutes: number; feePence: number; extraPence: number }[]
 }
 
 export interface MonthEndItem {
@@ -365,6 +474,8 @@ export interface Invoice extends InvoiceRef {
   taxPence: number
   totalPence: number
   statement: Statement | null
+  /** The prepaid hours it is for. */
+  topUpMinutes?: number
 }
 
 export type Group = 'client' | 'project' | 'person' | 'agreement' | 'month' | 'week' | 'day'
@@ -414,6 +525,7 @@ export interface AgreementReport {
     openMonths: number
   }[]
   fixed: { id: number; clientId: number; clientName: string; name: string; feePence: number; estimateMinutes: number | null; usedMinutes: number; perHourPence: number | null }[]
+  prepaid: { id: number; clientId: number; clientName: string; name: string; addedMinutes: number; usedMinutes: number; expiredMinutes: number; leftMinutes: number; pricePence: number }[]
   feesPence: number
   extraPence: number
   usedMinutes: number
@@ -547,6 +659,10 @@ export interface EmailSettings {
   /** Days after the due date, in order. */
   reminderDays: number[]
   reminderNote: string
+  /** Say when an agreement's hours are being used up. */
+  staffAlerts: boolean
+  clientAlerts: boolean
+  alertNote: string
 }
 
 export interface EmailPanel extends EmailSettings {
@@ -563,13 +679,14 @@ export interface EmailPanel extends EmailSettings {
 
 export interface SentEmail {
   id: number
-  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder'
+  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder' | 'hours' | 'hours-client'
   to: string
   /** For the company's own records. */
   copy?: boolean
   invoiceId?: number
   number?: number
   clientName?: string
+  agreementName?: string
   status: EmailState
   problem?: string
   at: string

@@ -1,6 +1,6 @@
 import { describe as suite, expect, test } from 'vitest'
-import { addDays, clock, describe, listed, moment, monday, money, parseMoney, parseTime, sendings, short, signed, weekRange, words } from './format'
-import type { Agreement, SentEmail } from './types'
+import { addDays, addMonths, clock, describe, forecast, listed, moment, monday, money, parseMoney, parseTime, sendings, short, signed, weekRange, words } from './format'
+import type { Agreement, Forecast, SentEmail } from './types'
 
 suite('parseTime', () => {
   test.each([
@@ -78,4 +78,24 @@ test('emails sent together are shown together', () => {
   const [late, early, ...rest] = sendings(history)
   expect(rest).toEqual([])
   expect([late!.sent, late!.failed, early!.sent].map((l) => l.map((e) => e.to))).toEqual([['b'], ['a'], ['a']])
+})
+
+test('addMonths stops at the end of a shorter month', () => {
+  expect(addMonths('2026-01-31', 1)).toBe('2026-02-28')
+  expect(addMonths('2026-05-01', 12)).toBe('2027-05-01')
+})
+
+suite('forecast', () => {
+  const say = (f: Partial<Forecast>) => forecast({ state: 'over', minutes: 0, already: false, workedMinutes: 0, days: 0, ...f }, '2026-06-01')
+  test.each<[Partial<Forecast>, string]>([
+    [{ minutes: 360, until: '2026-06-30' }, 'At this pace, about 6 hours over by the end of June.'],
+    [{ minutes: 60, until: '2026-06-12' }, 'At this pace, about 1 hour over by 12 June.'],
+    [{ state: 'spare', minutes: 120, until: '2026-06-30' }, 'At this pace, about 2 hours to spare by the end of June.'],
+    [{ state: 'target', until: '2026-06-30' }, 'At this pace, close to the hours agreed by the end of June.'],
+    [{ state: 'early', from: '2026-06-09' }, 'Too early to say. Look again from 9 June.'],
+    [{ state: 'little' }, 'Too little work so far to say where this is heading.'],
+    [{ state: 'lasts', until: '2027-01-14' }, 'At this pace, they last until about 14 January 2027.'],
+    [{ state: 'expires', minutes: 300, until: '2026-12-31' }, 'At this pace, about 5 hours will not be used by 31 December, when they expire.'],
+    [{ state: 'long' }, 'At this pace, they last more than a year.'],
+  ])('%o', (f, text) => expect(say(f)).toBe(text))
 })

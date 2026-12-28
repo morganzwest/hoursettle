@@ -25,6 +25,7 @@ const sheets: [string, string, string][] = [
   ['agreements', 'Agreements', 'Hours, fees and earnings per hour'],
   ['agreement-months', 'Agreements by month', 'The working behind each one'],
   ['fixed', 'Fixed prices', 'If any were worked on'],
+  ['prepaid', 'Prepaid hours', 'If there are any'],
   ['invoices', 'Invoices', 'Issued between the dates'],
   ['unpaid', 'Unpaid', 'By how late they are'],
   ['entries', 'Time entries', 'Every one of them'],

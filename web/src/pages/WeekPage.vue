@@ -9,14 +9,15 @@ import { api, useAction, useLoad } from '../api'
 import AppCombobox from '../components/AppCombobox.vue'
 import DatePicker from '../components/DatePicker.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ForecastLine from '../components/ForecastLine.vue'
 import FormField from '../components/FormField.vue'
 import HoursBar from '../components/HoursBar.vue'
 import { people as asOptions } from '../components/options'
 import PageHeader from '../components/PageHeader.vue'
 import TextField from '../components/TextField.vue'
-import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortMonth, shortWeekday, today, weekRange } from '../format'
+import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortDate, shortMonth, shortWeekday, today, weekRange } from '../format'
 import { can, user } from '../session'
-import type { Balance, People, Project, TimeEntry } from '../types'
+import type { People, Project, Standing, TimeEntry } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -35,7 +36,7 @@ const go = (week: string, person = personId.value) =>
 const { data: entries, error: loadError, reload } = useLoad(() =>
   api.get<TimeEntry[]>(`/time?from=${addDays(from.value, -28)}&to=${addDays(from.value, 6)}&user=${personId.value}`),
 )
-const { data: balances, reload: reloadBalances } = useLoad(() => api.get<Balance[]>('/balances'))
+const { data: balances, reload: reloadBalances } = useLoad(() => api.get<Standing[]>('/balances'))
 const { data: projects } = useLoad(() => api.get<Project[]>('/projects'))
 const { data: users } = useLoad(async () => (can('billing') ? (await api.get<People>('/people')).users : null))
 
@@ -259,9 +260,10 @@ const remove = () =>
           <li v-for="b in shownBalances" :key="b.agreementId">
             <p class="flex justify-between gap-3">
               <span class="truncate font-medium" :title="`${b.clientName}: ${b.agreementName}`">{{ b.clientName }}: {{ b.agreementName }}</span>
-              <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : 'estimate' }}</span>
+              <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : b.kind === 'prepaid' ? (b.expires ? `by ${shortDate(b.expires)}` : 'prepaid') : 'estimate' }}</span>
             </p>
             <HoursBar :used="b.usedMinutes" :allowed="b.allowedMinutes" />
+            <ForecastLine v-if="b.forecast" :of="b.forecast" />
           </li>
         </ul>
       </CardContent>
