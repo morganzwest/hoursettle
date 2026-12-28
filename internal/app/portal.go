@@ -384,10 +384,9 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 			shown := *l
 			shown.used, through = used, last
 			shown.days = slices.DeleteFunc(slices.Clone(l.days), func(d billing.Day) bool { return last == nil || d.Counts.After(*last) })
+			// Hours that have expired since are gone, whatever was worked.
 			if hasMonths(l.row.Kind) {
 				today = l.firstOpen().First()
-			} else {
-				today = last.Last() // hours that expired since were still there
 			}
 			l = &shown
 		}

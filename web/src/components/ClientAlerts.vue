@@ -8,8 +8,7 @@ import ConfirmDialog from './ConfirmDialog.vue'
 
 // Alerts about hours used that clients are about to be sent, in time to stop
 // one. Named says which client each is for.
-defineProps<{ alerts: ClientAlert[]; named?: boolean }>()
-const emit = defineEmits<{ changed: [] }>()
+const props = defineProps<{ alerts: ClientAlert[]; named?: boolean; onChanged: () => Promise<unknown> }>()
 const day = (d: string) => (d === today() ? 'today' : `on ${weekday(d)} ${dayMonth(d)}`)
 /** The same as the email's subject, which gives the hours as they are then. */
 function about({ usedMinutes: used, allowedMinutes: allowed }: ClientAlert) {
@@ -29,8 +28,7 @@ function ask(a: ClientAlert) {
 }
 async function stop() {
   await api.delete(`/alerts/${picked.value!.id}`)
-  emit('changed')
-  keepFocus()
+  void props.onChanged().then(keepFocus) // the button has gone by then
 }
 </script>
 

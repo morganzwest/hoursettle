@@ -27,9 +27,6 @@ func (a *App) composeAlert(ctx context.Context, e store.Email, s EmailSettings, 
 		}
 		return l, err
 	}
-	if err := a.withDays(ctx, a.q, []*ledger{n.ledger}); err != nil {
-		return letter{}, err
-	}
 	standing, err := n.ledger.standing(a.today(), false)
 	if err != nil {
 		return letter{}, err

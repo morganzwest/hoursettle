@@ -43,6 +43,7 @@ type ClientCard struct {
 	Agreements   int             `json:"agreements"` // in force today
 	Allowed      billing.Minutes `json:"allowedMinutes"`
 	Used         billing.Minutes `json:"usedMinutes"`
+	Limited      bool            `json:"limited"` // there are hours to run out of
 	Flags        []string        `json:"flags"`
 	LastWorkedOn *billing.Date   `json:"lastWorkedOn"`
 	EndsOn       *billing.Date   `json:"endsOn"`
@@ -189,7 +190,8 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 			if card.EndsOn == nil || end.Before(*card.EndsOn) {
 				card.EndsOn = end
 			}
-			if !end.After(today.AddDays(endingDays)) {
+			replaced := slices.ContainsFunc(ledgers, func(o *ledger) bool { return o.row.ReplacesID != nil && *o.row.ReplacesID == l.row.ID })
+			if !replaced && !end.After(today.AddDays(endingDays)) {
 				flag(FlagEnding)
 			}
 		}
@@ -203,13 +205,14 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 		if b.Expires != nil && !b.Expires.After(today.AddDays(endingDays)) {
 			flag(FlagEnding)
 		}
+		card.Limited = true
 		card.Allowed += b.Allowed
 		card.Used += b.Used
 		if b.Used > b.Allowed {
 			flag(FlagOver)
 		} else if b.Forecast != nil && b.Forecast.State == ForecastOver {
 			flag(FlagHeading)
-		} else if b.Used*100 >= b.Allowed*nearShare && b.Used > 0 {
+		} else if b.Used*100 >= b.Allowed*nearShare && b.Used+b.Expired > 0 {
 			flag(FlagNear)
 		}
 	}

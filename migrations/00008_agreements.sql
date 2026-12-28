@@ -55,11 +55,15 @@ UPDATE agreements SET alerts_ready = false;
 
 -- The agreement that this one took over from. Its projects belong to this one
 -- now, but time worked before this one starts is still for that.
-ALTER TABLE agreements ADD COLUMN replaces_id bigint REFERENCES agreements ON DELETE SET NULL;
+-- replaced_end is the end date that one had before, to go back to if this is
+-- deleted.
+ALTER TABLE agreements
+    ADD COLUMN replaces_id  bigint UNIQUE REFERENCES agreements ON DELETE SET NULL,
+    ADD COLUMN replaced_end date;
 
 -- +goose Down
 DELETE FROM emails WHERE kind IN ('hours', 'hours-client');
-ALTER TABLE agreements DROP COLUMN alerts_ready, DROP COLUMN replaces_id;
+ALTER TABLE agreements DROP COLUMN alerts_ready, DROP COLUMN replaces_id, DROP COLUMN replaced_end;
 ALTER TABLE clients DROP COLUMN alerts_paused;
 ALTER TABLE email_settings DROP COLUMN staff_alerts, DROP COLUMN client_alerts, DROP COLUMN alert_note;
 ALTER TABLE emails DROP COLUMN alert_id;

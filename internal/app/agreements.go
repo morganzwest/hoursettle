@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -62,6 +63,7 @@ type AgreementInput struct {
 // keep sums within what can be stored.
 const (
 	earliestYear = 2000
+	latestYear   = 2100
 	mostMinutes  = 100_000 * 60
 	mostPence    = 10_000_000_00
 )
@@ -86,6 +88,9 @@ func (in *AgreementInput) normalise() error {
 	}
 	if in.Start.Year < earliestYear {
 		return invalid("Check the start date. It is before %d.", earliestYear)
+	}
+	if in.Start.Year > latestYear {
+		return invalid("Check the start date. It is after %d.", latestYear)
 	}
 	if tooLarge([]*billing.Pence{&in.FixedFee, &in.Terms.MonthlyFee, &in.Terms.OverageRate}, []*billing.Minutes{&in.Terms.Allowance, in.CarryCap, in.Estimate}) {
 		return errTooLarge
@@ -180,9 +185,11 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		return 0, missing(err, "client")
 	}
 	if in.Replaces != nil {
-		if err := a.endForNext(ctx, q, *in.Replaces, in); err != nil {
+		before, err := a.endForNext(ctx, q, *in.Replaces, in)
+		if err != nil {
 			return 0, err
 		}
+		p.ReplacedEnd = before
 	}
 	id, err := q.CreateAgreement(ctx, p)
 	if err != nil {
@@ -218,25 +225,31 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 	return id, a.addBlock(ctx, q, l, *in.Block)
 }
 
-// endForNext ends an agreement the day before the one that replaces it.
-func (a *App) endForNext(ctx context.Context, q *store.Queries, id int64, next AgreementInput) error {
+// endForNext ends an agreement the day before the one that replaces it. It
+// returns the end date there was until then.
+func (a *App) endForNext(ctx context.Context, q *store.Queries, id int64, next AgreementInput) (*time.Time, error) {
 	if _, err := q.LockAgreement(ctx, id); err != nil {
-		return missing(err, "agreement")
+		return nil, missing(err, "agreement")
 	}
 	l, err := loadLedger(ctx, q, id)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if after, err := q.ReplacementOf(ctx, &id); err == nil {
+		return nil, conflict("%s has been replaced already, by %s from %s.", l.row.Name, after.Name, formatDate(billing.DateOf(after.StartDate)))
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
 	}
 	last := next.Start.AddDays(-1)
 	switch {
 	case l.row.ClientID != next.ClientID:
-		return invalid("An agreement can only be replaced by one for the same client.")
+		return nil, invalid("An agreement can only be replaced by one for the same client.")
 	case last.Before(billing.DateOf(l.row.StartDate)):
-		return invalid("Start after %s, when %s did.", formatDate(billing.DateOf(l.row.StartDate)), l.row.Name)
+		return nil, invalid("Start after %s, when %s did.", formatDate(billing.DateOf(l.row.StartDate)), l.row.Name)
 	case l.row.EndDate != nil && !billing.DateOf(*l.row.EndDate).After(last):
-		return nil // it ends by then anyway
+		return l.row.EndDate, nil // it ends by then anyway
 	}
-	return a.quietly(ctx, q, l, func() error { return a.endAgreement(ctx, q, l, &last) })
+	return l.row.EndDate, a.quietly(ctx, q, l, func() error { return a.endAgreement(ctx, q, l, &last) })
 }
 
 func termsParams(id int64, t Terms) store.PutTermsParams {
@@ -246,17 +259,54 @@ func termsParams(id int64, t Terms) store.PutTermsParams {
 	}
 }
 
-// DeleteAgreement removes an agreement that has never been used.
+// DeleteAgreement removes an agreement that has never been used. If it took
+// over from another, that one carries on as it did before.
 func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
-	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
-		err := q.DeleteAgreement(ctx, id)
+	return a.tx(ctx, func(q *store.Queries) error {
+		row, err := q.GetAgreement(ctx, id)
+		if err != nil {
+			return missing(err, "agreement")
+		}
+		before := row.Agreement.ReplacesID
+		if before != nil { // which was there first, so its ID is lower
+			if _, err := q.LockAgreement(ctx, *before); err != nil {
+				return missing(err, "agreement")
+			}
+		}
+		if _, err := q.LockAgreement(ctx, id); err != nil {
+			return missing(err, "agreement")
+		}
+		l, err := loadLedger(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if before != nil {
+			if _, err := q.MoveProjects(ctx, store.MoveProjectsParams{NewID: *before, OldID: id}); err != nil {
+				return err
+			}
+		}
+		err = q.DeleteAgreement(ctx, id)
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && (pg.Code == "23503" || pg.Code == "23001") {
 			return conflict("This agreement has projects, time or invoices, so it cannot be deleted. Set an end date instead.")
 		} else if err != nil {
 			return err
 		}
-		return a.record(ctx, q, AreaBilling, "Deleted the agreement %s", l)
+		if err := a.record(ctx, q, AreaBilling, "Deleted the agreement %s", l); err != nil || before == nil {
+			return err
+		}
+		old, err := loadLedger(ctx, q, *before)
+		if err != nil {
+			return err
+		}
+		end, was := datePtr(old.row.EndDate), datePtr(l.row.ReplacedEnd)
+		if end == nil || was != nil && *was == *end {
+			return nil // it never ended for this one
+		}
+		if old.closed(end.In()) {
+			return conflict("%s has closed its final month. Reopen that first, so that it can carry on.", old.row.Name)
+		}
+		return a.quietly(ctx, q, old, func() error { return a.endAgreement(ctx, q, old, was) })
 	})
 }
 
@@ -465,6 +515,14 @@ func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end
 	if l.row.EndDate != nil && l.closed(monthOf(*l.row.EndDate)) {
 		return conflict("The final month is closed. Reopen it before changing the end date.")
 	}
+	next, err := q.ReplacementOf(ctx, &l.row.ID)
+	if err == nil {
+		if from := billing.DateOf(next.StartDate); end == nil || !end.Before(from) {
+			return conflict("%s takes over on %s, so this has to end before then. If that one has not been used, deleting it lets this carry on.", next.Name, formatDate(from))
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
 	if end != nil {
 		if end.Before(billing.DateOf(l.row.StartDate)) {
 			return invalid("The agreement cannot end before it starts.")
@@ -485,6 +543,16 @@ func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end
 		}
 	}
 	if err := q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: l.row.ID, EndDate: timePtr(end)}); err != nil {
+		return err
+	}
+	if end != nil {
+		// Time that was logged late, while a month since opened again was
+		// closed, counts in a later one. There may be none now.
+		if err := q.PullTimeBack(ctx, store.PullTimeBackParams{AgreementID: &l.row.ID, LastMonth: end.In().First().Time()}); err != nil {
+			return err
+		}
+	}
+	if err := a.renameTopUps(ctx, q, l, end); err != nil {
 		return err
 	}
 	if end == nil {
@@ -573,6 +641,7 @@ type AgreementDetail struct {
 	Invoice   *InvoiceRef                       `json:"invoice"` // for a fixed price
 	Balance   *Standing                         `json:"balance"` // null if there is nothing to run out of
 	Prepaid   *PrepaidDetail                    `json:"prepaid,omitempty"`
+	Replaces  string                            `json:"replaces,omitempty"` // the name of the one it took over from
 }
 
 // Agreements lists every agreement's settings.
@@ -624,6 +693,13 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 	}
 	for _, m := range l.used {
 		d.Used += m
+	}
+	if l.row.ReplacesID != nil {
+		old, err := a.q.GetAgreement(ctx, *l.row.ReplacesID)
+		if err != nil {
+			return d, err
+		}
+		d.Replaces = old.Agreement.Name
 	}
 	if err := a.withDays(ctx, a.q, []*ledger{l}); err != nil {
 		return d, err

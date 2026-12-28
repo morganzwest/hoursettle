@@ -239,6 +239,16 @@ func (q *Queries) AlertRecipients(ctx context.Context, clientID int64) ([]string
 	return items, nil
 }
 
+const alertWent = `-- name: AlertWent :exec
+UPDATE hour_alerts SET state = 'sent' WHERE id = $1 AND state = 'skipped'
+`
+
+// One that was stopped while its email was already going out went after all.
+func (q *Queries) AlertWent(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, alertWent, id)
+	return err
+}
+
 const answerAsking = `-- name: AnswerAsking :exec
 UPDATE emails SET kind = $2, recipient = $3, secret = $4, link_hash = $5 WHERE id = $1
 `
@@ -605,8 +615,8 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 
 const createAgreement = `-- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id
 `
 
 type CreateAgreementParams struct {
@@ -622,6 +632,7 @@ type CreateAgreementParams struct {
 	FixedFeePence   *int64
 	EstimateMinutes *int64
 	ReplacesID      *int64
+	ReplacedEnd     *time.Time
 }
 
 func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams) (int64, error) {
@@ -638,6 +649,7 @@ func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams
 		arg.FixedFeePence,
 		arg.EstimateMinutes,
 		arg.ReplacesID,
+		arg.ReplacedEnd,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1416,6 +1428,26 @@ func (q *Queries) DeleteWaitingAlert(ctx context.Context, id int64) error {
 	return err
 }
 
+const discountsOn = `-- name: DiscountsOn :one
+SELECT coalesce(-sum(l.amount_pence), 0)::bigint FROM invoice_lines l
+WHERE l.kind = 'discount' AND l.invoice_id IN (SELECT p.invoice_id FROM invoice_parts p
+    WHERE p.agreement_id = $1 AND p.live AND p.month BETWEEN $2::date AND $3::date)
+`
+
+type DiscountsOnParams struct {
+	AgreementID int64
+	First       time.Time
+	Last        time.Time
+}
+
+// What discounts took off the invoices that an agreement's months are on.
+func (q *Queries) DiscountsOn(ctx context.Context, arg DiscountsOnParams) (int64, error) {
+	row := q.db.QueryRow(ctx, discountsOn, arg.AgreementID, arg.First, arg.Last)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const emailStands = `-- name: EmailStands :one
 SELECT EXISTS (SELECT 1 FROM emails WHERE id = $1 AND attempts = $2 AND status = 'waiting')
 `
@@ -1525,7 +1557,7 @@ func (q *Queries) ForgetAlert(ctx context.Context, id int64) error {
 }
 
 const getAgreement = `-- name: GetAgreement :one
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE a.id = $1
 `
@@ -1553,6 +1585,7 @@ func (q *Queries) GetAgreement(ctx context.Context, id int64) (GetAgreementRow, 
 		&i.Agreement.EstimateMinutes,
 		&i.Agreement.AlertsReady,
 		&i.Agreement.ReplacesID,
+		&i.Agreement.ReplacedEnd,
 		&i.ClientName,
 	)
 	return i, err
@@ -2378,7 +2411,7 @@ func (q *Queries) LinksAskedFor(ctx context.Context, arg LinksAskedForParams) (L
 
 const listAgreements = `-- name: ListAgreements :many
 
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE ($1::bigint[] IS NULL OR a.client_id = ANY($1::bigint[]))
   AND ($2::bigint[] IS NULL OR a.id = ANY($2::bigint[]))
@@ -2420,6 +2453,7 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 			&i.Agreement.EstimateMinutes,
 			&i.Agreement.AlertsReady,
 			&i.Agreement.ReplacesID,
+			&i.Agreement.ReplacedEnd,
 			&i.ClientName,
 		); err != nil {
 			return nil, err
@@ -4570,6 +4604,20 @@ func (q *Queries) PostponeEmail(ctx context.Context, arg PostponeEmailParams) er
 	return err
 }
 
+const pullTimeBack = `-- name: PullTimeBack :exec
+UPDATE time_entries SET counts_in = $2::date WHERE agreement_id = $1 AND counts_in > $2::date
+`
+
+type PullTimeBackParams struct {
+	AgreementID *int64
+	LastMonth   time.Time
+}
+
+func (q *Queries) PullTimeBack(ctx context.Context, arg PullTimeBackParams) error {
+	_, err := q.db.Exec(ctx, pullTimeBack, arg.AgreementID, arg.LastMonth)
+	return err
+}
+
 const putAuthenticator = `-- name: PutAuthenticator :exec
 INSERT INTO authenticators (user_id, secret) VALUES ($1, $2)
 ON CONFLICT (user_id) DO UPDATE SET secret = excluded.secret, last_step = 0 WHERE NOT authenticators.confirmed
@@ -4782,6 +4830,50 @@ type RemoveTeamMembersExceptParams struct {
 func (q *Queries) RemoveTeamMembersExcept(ctx context.Context, arg RemoveTeamMembersExceptParams) error {
 	_, err := q.db.Exec(ctx, removeTeamMembersExcept, arg.TeamID, arg.Keep)
 	return err
+}
+
+const renameTopUp = `-- name: RenameTopUp :exec
+WITH changed AS (UPDATE invoices SET revision = revision + 1 WHERE id = $2::bigint)
+UPDATE invoice_lines SET description = $1 WHERE part_id IN (SELECT p.id FROM invoice_parts p WHERE p.invoice_id = $2::bigint AND p.top_up)
+`
+
+type RenameTopUpParams struct {
+	Description string
+	InvoiceID   int64
+}
+
+// Whoever issues the draft has to have seen it.
+func (q *Queries) RenameTopUp(ctx context.Context, arg RenameTopUpParams) error {
+	_, err := q.db.Exec(ctx, renameTopUp, arg.Description, arg.InvoiceID)
+	return err
+}
+
+const replacementOf = `-- name: ReplacementOf :one
+SELECT id, client_id, name, kind, start_date, end_date, window_months, bill_overage, carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, alerts_ready, replaces_id, replaced_end FROM agreements WHERE replaces_id = $1
+`
+
+// The agreement that took over from another.
+func (q *Queries) ReplacementOf(ctx context.Context, replacesID *int64) (Agreement, error) {
+	row := q.db.QueryRow(ctx, replacementOf, replacesID)
+	var i Agreement
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.Name,
+		&i.Kind,
+		&i.StartDate,
+		&i.EndDate,
+		&i.WindowMonths,
+		&i.BillOverage,
+		&i.CarryUnused,
+		&i.CarryCapMinutes,
+		&i.FixedFeePence,
+		&i.EstimateMinutes,
+		&i.AlertsReady,
+		&i.ReplacesID,
+		&i.ReplacedEnd,
+	)
+	return i, err
 }
 
 const saveReport = `-- name: SaveReport :one

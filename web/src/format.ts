@@ -87,6 +87,12 @@ export function addMonths(date: string, n: number): string {
 }
 
 /** The Monday of the week containing a date. */
+/** The last of a number of months from a date. Three months from 31 August end on 30 November. */
+export function lastsUntil(from: string, months: number): string {
+  const until = addMonths(from, months)
+  return until.slice(8) === from.slice(8) ? addDays(until, -1) : until
+}
+
 export const monday = (date: string) => addDays(date, -((utc(date).getUTCDay() + 6) % 7))
 
 /** The first and last days of the month a date is in, or of one some months away. */

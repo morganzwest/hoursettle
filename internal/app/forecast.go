@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
 	"github.com/morganzwest/hoursettle/internal/store"
@@ -44,12 +45,12 @@ type Standing struct {
 	Projects []int64   `json:"projectIds,omitempty"` // of the user's own, behind these hours
 }
 
-// withDays adds the days that forecasts need to agreements settled by the
-// month.
+// withDays adds the days that forecasts and alerts need. Prepaid hours have
+// theirs already.
 func (a *App) withDays(ctx context.Context, q *store.Queries, ledgers []*ledger) error {
 	byID := map[int64]*ledger{}
 	for _, l := range ledgers {
-		if hasMonths(l.row.Kind) && l.row.Kind != PayAsYouGo && l.row.Kind != Retainer {
+		if !slices.Contains([]string{PayAsYouGo, Retainer, Prepaid}, l.row.Kind) {
 			byID[l.row.ID] = l
 		}
 	}

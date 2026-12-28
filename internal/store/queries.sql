@@ -132,8 +132,8 @@ SELECT id FROM agreements WHERE id = $1 FOR UPDATE;
 
 -- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id;
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id;
 
 -- name: SetAgreementEnd :exec
 UPDATE agreements SET end_date = $2 WHERE id = $1;
@@ -994,6 +994,24 @@ DELETE FROM hour_blocks WHERE id = $1;
 -- name: BlockOfInvoice :one
 SELECT * FROM hour_blocks WHERE invoice_id = $1;
 
+-- The agreement that took over from another.
+-- name: ReplacementOf :one
+SELECT * FROM agreements WHERE replaces_id = $1;
+
+-- name: PullTimeBack :exec
+UPDATE time_entries SET counts_in = sqlc.arg(last_month)::date WHERE agreement_id = $1 AND counts_in > sqlc.arg(last_month)::date;
+
+-- Whoever issues the draft has to have seen it.
+-- name: RenameTopUp :exec
+WITH changed AS (UPDATE invoices SET revision = revision + 1 WHERE id = sqlc.arg(invoice_id)::bigint)
+UPDATE invoice_lines SET description = $1 WHERE part_id IN (SELECT p.id FROM invoice_parts p WHERE p.invoice_id = sqlc.arg(invoice_id)::bigint AND p.top_up);
+
+-- What discounts took off the invoices that an agreement's months are on.
+-- name: DiscountsOn :one
+SELECT coalesce(-sum(l.amount_pence), 0)::bigint FROM invoice_lines l
+WHERE l.kind = 'discount' AND l.invoice_id IN (SELECT p.invoice_id FROM invoice_parts p
+    WHERE p.agreement_id = $1 AND p.live AND p.month BETWEEN sqlc.arg(first)::date AND sqlc.arg(last)::date);
+
 -- name: MoveProjects :execrows
 UPDATE projects SET agreement_id = sqlc.arg(new_id)::bigint WHERE agreement_id = sqlc.arg(old_id)::bigint;
 
@@ -1013,6 +1031,10 @@ INSERT INTO hour_alerts (agreement_id, period, audience, threshold, state, due_a
 
 -- name: SettleAlert :execrows
 UPDATE hour_alerts SET state = $2 WHERE id = $1 AND state = 'waiting';
+
+-- One that was stopped while its email was already going out went after all.
+-- name: AlertWent :exec
+UPDATE hour_alerts SET state = 'sent' WHERE id = $1 AND state = 'skipped';
 
 -- name: CancelAlertEmail :execrows
 WITH stopped AS (UPDATE emails SET status = 'cancelled' WHERE alert_id = sqlc.arg(id)::bigint AND status = 'waiting' RETURNING id)

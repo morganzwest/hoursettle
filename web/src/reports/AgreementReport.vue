@@ -80,10 +80,10 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
       </CardContent>
     </Card>
     <Card v-if="report.prepaid.length" class="gap-1">
-      <CardHeader><CardTitle>Prepaid hours</CardTitle><CardDescription>Charged when they are bought. What is left is as it stood on the last day.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Prepaid hours</CardTitle><CardDescription>The price is of the hours added, before any discount. What is left is as it stood on the last day.</CardDescription></CardHeader>
       <CardContent>
         <Table>
-          <TableHeader><TableRow><TableHead>Agreement</TableHead><TableHead class="text-right max-sm:hidden">Added</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="text-right max-sm:hidden">Expired</TableHead><TableHead class="text-right">Left</TableHead><TableHead class="text-right">Charged</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>Agreement</TableHead><TableHead class="text-right max-sm:hidden">Added</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="text-right max-sm:hidden">Expired</TableHead><TableHead class="text-right">Left</TableHead><TableHead class="text-right">Price</TableHead></TableRow></TableHeader>
           <TableBody>
             <TableRow v-for="r in report.prepaid" :key="r.id">
               <TableCell class="whitespace-normal"><RouterLink :to="`/agreements/${r.id}`" class="font-medium hover:underline">{{ r.clientName }}</RouterLink> <span class="text-muted-foreground">{{ r.name }}</span></TableCell>

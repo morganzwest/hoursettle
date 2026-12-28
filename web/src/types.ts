@@ -149,6 +149,8 @@ export interface ClientCard extends Client {
   agreements: number
   allowedMinutes: number
   usedMinutes: number
+  /** There are hours to run out of. */
+  limited: boolean
   flags: Flag[]
   lastWorkedOn: string | null
   endsOn: string | null
@@ -345,6 +347,8 @@ export interface AgreementDetail extends Agreement {
   invoice: InvoiceRef | null
   balance: Standing | null
   prepaid?: PrepaidDetail
+  /** The name of the one it took over from. */
+  replaces?: string
 }
 
 export interface PrepaidDetail {
@@ -394,6 +398,10 @@ export interface Replay {
   other: ReplaySide | null
   /** What was charged up to the last closed period, and what the agreed terms come to for the same months, if that differs. */
   charged: { to: string; billedPence: number; agreedPence: number } | null
+  /** The last month of the last closed period, if any is. */
+  closed: string | null
+  /** Taken off the invoices for these months, and in none of the figures. */
+  discountsPence: number
   suggestions: { name: string; terms: OtherTerms }[]
 }
 

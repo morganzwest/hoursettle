@@ -81,6 +81,8 @@ const same = computed(() => move.value === 'none' && sides.value!.other.totalPen
 const headline = computed(() => {
   const name = agreement.value!.clientName
   if (same.value) return 'These are the terms they have'
+  // It cannot tell whether a discount would have been given.
+  if (sides.value!.discountsPence) return change.value ? `These terms come to ${by(change.value)}, before discounts` : 'These terms come to the same, before discounts'
   return change.value ? `${name} would have paid ${by(change.value)}` : `${name} would have paid the same`
 })
 const share = computed(() => {
@@ -109,13 +111,15 @@ const rows = computed(() => {
 })
 /** What to know before relying on it. */
 const notes = computed(() => {
-  const { agreed: a, other: b, charged, from: first, to } = sides.value!
+  const { agreed: a, other: b, charged, closed, from: first, to } = sides.value!
   const last = agreement.value!.end && agreement.value!.end.slice(0, 7) === to ? agreement.value!.end : monthRange(to)[1]
   const out: string[] = []
   if (charged) {
     const when = charged.to === to ? 'They were' : `Up to ${longMonth(charged.to)} they were`
     out.push(`${when} charged ${money(charged.billedPence)}. That is ${by(charged.billedPence - charged.agreedPence)} than the terms as agreed come to, because hours were waived, set by hand or carried in.${same.value ? '' : ' The difference above is from what they were charged.'}`)
   }
+  if (sides.value!.discountsPence) out.push(`Discounts of ${money(sides.value!.discountsPence)} on the invoices for these months are left out, on both sides.`)
+  if (closed !== to) out.push(closed ? `Months after ${longMonth(closed)} are not settled yet. They count as the agreed terms have them.` : 'None of this is settled yet, so it is what the agreed terms come to.')
   if (a.cut || b.cut) {
     const whose = a.cut && b.cut ? 'Both would' : a.cut ? 'The agreed terms would' : 'The other terms would'
     out.push(`${whose} have settled later. Here everything is settled on ${longDate(last)}, so that both sides cover the same time.`)

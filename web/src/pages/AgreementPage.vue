@@ -208,7 +208,7 @@ const remove = async () => {
     </div>
 
     <TermsDialog v-model:open="terms" :agreement="a" :first-open="a.firstOpen" @saved="reload" />
-    <TopUpDialog v-if="a.prepaid" v-model:open="toppingUp" :agreement="a" @saved="reload" />
+    <TopUpDialog v-if="a.prepaid" v-model:open="toppingUp" :agreement="a" @saved="reload" @stale="reload" />
     <AppDialog v-model:open="end" title="End date" :description="a.prepaid ? ending : a.kind === 'fixed' ? undefined : 'The agreement settles on its last day, even partway through a month or averaging period.'">
       <form class="space-y-4" @submit.prevent="act(() => api.put(path + '/end', { end: form.end || null }))">
         <FormField v-slot="{ id: field }" label="Last day"><DatePicker :id="field" v-model="form.end" :min="a.start" optional placeholder="No end" /></FormField>
@@ -233,6 +233,6 @@ const remove = async () => {
       :confirm="`Reopen ${monthName(lastClosed)}`"
       :action="reopen"
     />
-    <ConfirmDialog v-model:open="deleting" title="Delete this agreement?" description="It has never been used, so nothing else is affected. This cannot be undone." confirm="Delete agreement" destructive :action="remove" />
+    <ConfirmDialog v-model:open="deleting" title="Delete this agreement?" :description="a.replaces ? `It has never been used. ${a.replaces}, which it took over from, carries on as before and gets the projects back. This cannot be undone.` : 'It has never been used, so nothing else is affected. This cannot be undone.'" confirm="Delete agreement" destructive :action="remove" />
   </template>
 </template>

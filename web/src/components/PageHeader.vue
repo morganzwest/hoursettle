@@ -17,10 +17,10 @@ watchEffect(() => (document.title = props.tab ?? `${props.title}, Hoursettle`))
 <template>
   <Teleport defer to="#bar">
     <div class="flex max-w-full min-w-0 items-center gap-1.5 text-sm">
-      <nav v-if="trail?.length" aria-label="Pages above" class="flex min-w-0 items-center gap-1.5">
+      <nav v-if="trail?.length" aria-label="Pages above" class="flex shrink-0 items-center gap-1.5">
         <template v-for="([to, name], i) in trail" :key="to">
           <!-- A phone has room for the page just above. -->
-          <RouterLink :to="to" class="max-w-36 truncate text-muted-foreground hover:text-foreground sm:max-w-64" :class="{ 'max-sm:hidden': i < trail.length - 1, 'shrink-0': name.length < 12 }" :title="name">{{ name }}</RouterLink>
+          <RouterLink :to="to" class="max-w-28 truncate text-muted-foreground hover:text-foreground sm:max-w-64" :class="{ 'max-sm:hidden': i < trail.length - 1 }" :title="name">{{ name }}</RouterLink>
           <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" :class="{ 'max-sm:hidden': i < trail.length - 1 }" />
         </template>
       </nav>

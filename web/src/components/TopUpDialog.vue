@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
-import { api, useAction } from '../api'
-import { addDays, addMonths, longDate, parseMoney, parseTime, short, today, words } from '../format'
+import { api, ApiError, useAction } from '../api'
+import { lastsUntil, longDate, parseMoney, parseTime, short, today, words } from '../format'
 import type { AgreementDetail } from '../types'
 import AppDialog from './AppDialog.vue'
 import AppSelect from './AppSelect.vue'
@@ -17,11 +17,12 @@ import TextField from './TextField.vue'
 // Filled in from the last top-up, so the usual one is two clicks.
 const props = defineProps<{ agreement: AgreementDetail }>()
 const open = defineModel<boolean>('open', { required: true })
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{ saved: []; stale: [] }>()
 
 const form = reactive({ hours: '', price: '', from: '', months: null as number | null })
 const { busy, error, run } = useAction()
-const until = (from: string, months: number) => addDays(addMonths(from, months), -1)
+/** Somebody else topped it up while this was open. */
+const beaten = ref(false)
 watch(open, (now) => {
   if (!now) return
   const a = props.agreement
@@ -34,22 +35,32 @@ watch(open, (now) => {
     months: last?.months ?? null,
   })
   error.value = ''
+  beaten.value = false
 }, { immediate: true })
 
 /** They never last beyond the agreement. */
 const hint = computed(() => {
-  const chosen = form.months && until(form.from, form.months)
+  const chosen = form.months && lastsUntil(form.from, form.months)
   const end = props.agreement.end
   if (end && (!chosen || end < chosen)) return `Until ${longDate(end)}, when the agreement ends.`
   return chosen ? `Until ${longDate(chosen)}.` : undefined
 })
 const free = computed(() => parseMoney(form.price) === 0)
-const over = computed(() => Math.max(0, (props.agreement.balance?.usedMinutes ?? 0) - (props.agreement.balance?.allowedMinutes ?? 0)))
+const left = computed(() => (props.agreement.balance?.allowedMinutes ?? 0) - (props.agreement.balance?.usedMinutes ?? 0))
+const over = computed(() => Math.max(0, -left.value))
 const save = () =>
   run(async () => {
     const minutes = need(parseTime(form.hours), 'Enter the hours bought, like 50.')
     const pricePence = need(parseMoney(form.price), 'Enter the price in pounds, like 4250, or 0 for no invoice.')
-    await api.post(`/agreements/${props.agreement.id}/top-ups`, { minutes, pricePence, from: form.from, months: form.months, latest: props.agreement.prepaid!.latest })
+    try {
+      await api.post(`/agreements/${props.agreement.id}/top-ups`, { minutes, pricePence, from: form.from, months: form.months, latest: props.agreement.prepaid!.latest })
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        beaten.value = true
+        emit('stale')
+      }
+      throw e
+    }
     toast.success(`${words(minutes)} added${pricePence ? ', and the invoice is drafted' : ''}`)
     open.value = false
     emit('saved')
@@ -67,6 +78,7 @@ const save = () =>
       </div>
       <p v-if="over" class="text-muted-foreground">{{ words(over) }} over {{ over === 60 || over < 2 ? 'comes' : 'come' }} out of these first.</p>
       <ErrorNote :message="error" />
+      <p v-if="beaten && left > 0" class="text-muted-foreground">{{ words(left) }} {{ left === 60 ? 'is' : 'are' }} left now.</p>
       <DialogFooter><Button :disabled="busy">{{ free ? 'Top up' : 'Top up and draft invoice' }}</Button></DialogFooter>
     </form>
   </AppDialog>

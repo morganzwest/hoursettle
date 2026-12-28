@@ -702,3 +702,192 @@ func TestPrepaidExpiryInThePortal(t *testing.T) {
 	hours := at(rhea.get("/api/portal/home"), "hours", 0)
 	w.expect("as at the end of February", []any{at(hours, "allowedMinutes"), at(hours, "usedMinutes")}, []any{600, 0})
 }
+
+// Time dated ahead has not been used yet.
+func TestAlertsWaitForTheDay(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	_, project := harbour(priya, nil) // 30 hours, January to March
+	smtp := priya.mail(obj{"staffAlerts": true})
+	send := func() []string {
+		t.Helper()
+		out := subjects(w.wait(6*time.Minute, smtp))
+		return append(out, subjects(w.wait(16*time.Minute, smtp))...)
+	}
+	send()
+	priya.call("POST", "/api/time", entry(project, "2026-03-20", 1440), 200)
+	w.expect("not yet", send(), []string{})
+	w.travel("2026-03-20")
+	w.expect("on the day", send(), []string{"Harbour, Support: 80% of hours used"})
+}
+
+// Prepaid hours show it at once, but tell nobody until then either.
+func TestPrepaidAlertsWaitForTheDay(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := prepaid(priya, nil) // 50 hours
+	smtp := priya.mail(obj{"staffAlerts": true})
+	send := func() []string {
+		t.Helper()
+		out := subjects(w.wait(6*time.Minute, smtp))
+		return append(out, subjects(w.wait(16*time.Minute, smtp))...)
+	}
+	send()
+	priya.call("POST", "/api/time", entry(project, "2026-02-10", 1200), 200)
+	priya.call("POST", "/api/time", entry(project, "2026-02-10", 1200), 200)
+	w.expect("counted", at(priya.get("/api/agreements/"+agreement), "balance", "usedMinutes"), 2400)
+	w.expect("not yet", send(), []string{})
+	w.travel("2026-02-10")
+	w.expect("on the day", send(), []string{"Harbour, Support: 80% of hours used"})
+}
+
+// What a later top-up has to pay off is not news on the day it begins.
+func TestATopUpThatBeginsLater(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := prepaid(priya, nil)
+	page := "/api/agreements/" + agreement
+	smtp := priya.mail(obj{"staffAlerts": true})
+	for _, day := range []string{"2026-01-20", "2026-01-21", "2026-01-22", "2026-01-23"} {
+		priya.call("POST", "/api/time", entry(project, day, 1350), 200) // 90 hours in all
+	}
+	w.wait(6*time.Minute, smtp)
+	w.expect("over", len(w.wait(16*time.Minute, smtp)), 1)
+	next := obj{"minutes": 3000, "pricePence": 0, "from": "2026-02-09", "latest": at(priya.get(page), "prepaid", "latest")}
+	priya.call("POST", page+"/top-ups", next, 204)
+	w.travel("2026-02-09")
+	w.wait(6*time.Minute, smtp)
+	w.expect("80% of it went at once", len(w.wait(16*time.Minute, smtp)), 0)
+	priya.call("POST", "/api/time", entry(project, "2026-02-09", 360), 200)
+	w.wait(6*time.Minute, smtp)
+	w.expect("but more time counts", subjects(w.wait(16*time.Minute, smtp)), []string{"Harbour, Support: 92% of hours used"})
+
+	next["from"], next["latest"] = "9999-12-01", at(priya.get(page), "prepaid", "latest")
+	priya.call("POST", page+"/top-ups", next, 422)
+	next["from"], next["months"] = "2026-08-31", 3
+	priya.call("POST", page+"/top-ups", next, 204)
+	w.expect("three months", at(priya.get(page), "prepaid", "blocks", 0, "until"), "2026-11-30")
+	w.expect("as chosen", at(priya.get(page), "prepaid", "blocks", 0, "months"), 3)
+}
+
+// An alert that a higher one overtakes while the mail server is down is not
+// sent beside it.
+func TestAnAlertOvertakenInTheQueue(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	_, project := harbour(priya, nil)
+	smtp := priya.mail(obj{"staffAlerts": true})
+	smtp.Answer("MAIL", "451 4.3.0 Later")
+	priya.call("POST", "/api/time", entry(project, "2026-02-02", 1380), 200)
+	w.wait(6*time.Minute, smtp)
+	w.wait(16*time.Minute, smtp)
+	priya.call("POST", "/api/time", entry(project, "2026-02-03", 300), 200)
+	w.wait(6*time.Minute, smtp)
+	w.wait(16*time.Minute, smtp)
+	smtp.Answer("MAIL", "")
+	w.expect("one", subjects(w.wait(3*time.Hour, smtp)), []string{"Harbour, Support: 93% of hours used"})
+}
+
+// An agreement that took over from another can be undone while it is unused,
+// and until then the two never run at once.
+func TestReplacingAnAgreement(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := harbour(priya, obj{"kind": "monthly"})
+	client, page := clientOf(priya, agreement), "/api/agreements/"+agreement
+	next := obj{
+		"clientId": json.RawMessage(client), "name": "Support 2", "kind": "retainer", "start": "2026-03-01",
+		"terms": obj{"monthlyFeePence": 1000_00}, "replaces": json.RawMessage(agreement),
+	}
+	owner := func() string { return str(at(priya.get("/api/projects"), 0, "agreementId")) }
+	priya.call("PUT", page+"/end", obj{"end": "2026-06-30"}, 204)
+	added := priya.add("/api/agreements", next)
+	priya.call("POST", "/api/agreements", next, 409) // twice
+	w.expect("one new one", len(priya.get("/api/agreements").([]any)), 2)
+	w.expect("not a worry", at(priya.get("/api/clients/"+client), "flags"), []string{"quiet"})
+	w.expect("what it took over from", at(priya.get("/api/agreements/"+added), "replaces"), "Support")
+	priya.call("PUT", page+"/end", obj{"end": nil}, 409)
+	priya.call("PUT", page+"/end", obj{"end": "2026-03-01"}, 409)
+	priya.call("PUT", page+"/end", obj{"end": "2026-02-20"}, 204)
+	w.expect("moved", owner(), added)
+	priya.call("DELETE", "/api/agreements/"+added, nil, 204)
+	w.expect("as before", []any{at(priya.get(page), "end"), owner()}, []any{"2026-06-30", agreement})
+
+	// Once it has been used, it stays.
+	added = priya.add("/api/agreements", next)
+	priya.call("POST", "/api/time", entry(project, "2026-03-02", 60), 200)
+	priya.call("DELETE", "/api/agreements/"+added, nil, 409)
+	w.expect("still there", []any{at(priya.get(page), "end"), owner()}, []any{"2026-02-28", added})
+}
+
+// Late time that counts in a later month comes back when the months are open
+// again and the agreement ends sooner.
+func TestEndingBeforeLateTimeCounts(t *testing.T) {
+	w := newWorld(t, "2026-03-03")
+	priya := w.admin()
+	agreement, project := harbour(priya, obj{"kind": "monthly"})
+	page := "/api/agreements/" + agreement
+	priya.call("POST", page+"/close", closing("2026-01", 0, -600), 200)
+	priya.call("POST", page+"/close", closing("2026-02", 0, -600), 200)
+	priya.call("POST", "/api/time", entry(project, "2026-01-10", 60), 200) // in March
+	priya.call("POST", page+"/reopen", nil, 204)
+	priya.call("POST", page+"/reopen", nil, 204)
+	priya.call("PUT", page+"/end", obj{"end": "2026-01-31"}, 204)
+	w.expect("in January", at(priya.get(page), "windows", 0, "months", 0, "usedMinutes"), 60)
+}
+
+// The draft of a top-up says when its hours really end.
+func TestATopUpWhenTheAgreementEnds(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := prepaid(priya, obj{"months": 12})
+	page := "/api/agreements/" + agreement
+	invoice := "/api/invoices/" + str(at(priya.get(page), "prepaid", "blocks", 0, "invoice", "id"))
+	line := func() any { return at(priya.get(invoice), "lines", 0, "description") }
+	priya.call("PUT", page+"/end", obj{"end": "2026-02-20"}, 204)
+	w.expect("sooner", line(), "50 hours of Support, to use by 20 February 2026")
+	priya.call("POST", invoice+"/issue", obj{"revision": 0}, 409) // whoever looked at it before
+	priya.call("PUT", page+"/end", obj{"end": nil}, 204)
+	w.expect("as before", line(), "50 hours of Support, to use by 31 December 2026")
+	priya.call("POST", invoice+"/issue", obj{"revision": at(priya.get(invoice), "revision")}, 204)
+	priya.call("PUT", page+"/end", obj{"end": "2026-02-20"}, 204)
+	w.expect("not once it is issued", line(), "50 hours of Support, to use by 31 December 2026")
+
+	// Hours to be paid for after the end were never there to use.
+	priya.call("POST", "/api/time", entry(project, "2026-02-02", 1440), 200)
+	priya.call("POST", "/api/time", entry(project, "2026-02-03", 1440), 200)
+	priya.call("POST", "/api/time", entry(project, "2026-02-04", 1440), 200)
+	w.travel("2026-02-25")
+	priya.call("POST", page+"/top-ups", obj{"minutes": 1320, "pricePence": 100_00, "from": "2026-02-20", "latest": at(priya.get(page), "prepaid", "latest")}, 204)
+	invoice = "/api/invoices/" + str(at(priya.get(page), "prepaid", "blocks", 0, "invoice", "id"))
+	w.expect("no date", line(), "22 hours of Support")
+}
+
+// Hours that have expired are gone from the portal too, even if it shows only
+// finished months.
+func TestExpiredHoursLeaveThePortal(t *testing.T) {
+	w := newWorld(t, "2026-03-11")
+	priya := w.admin()
+	agreement, project := prepaid(priya, obj{"minutes": 600, "months": 3})
+	client := clientOf(priya, agreement)
+	priya.call("POST", "/api/time", entry(project, "2026-03-03", 240), 200)
+	rhea := priya.contact(client, "rhea@harbour.example")
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": true, "view": view(obj{"openMonths": false})}, 204)
+	w.travel("2026-04-15")
+	hours := at(rhea.get("/api/portal/home"), "hours", 0)
+	w.expect("none left", []any{at(hours, "allowedMinutes"), at(hours, "usedMinutes"), at(hours, "expires")}, []any{240, 240, nil})
+	w.expect("staff see a client with none", []any{at(priya.get("/api/clients/"+client), "limited"), flags(priya, client)}, []any{true, []string{"near", "quiet"}})
+}
+
+// A replay says what it leaves out.
+func TestOtherTermsAndDiscounts(t *testing.T) {
+	w := newWorld(t, "2026-04-02")
+	d := w.admin().desk(nil)
+	support := d.retainer("Support", 1000_00)
+	out := d.call("POST", "/api/agreements/"+support+"/replay", obj{}, 200)
+	w.expect("nothing closed", []any{at(out, "closed"), at(out, "discountsPence")}, []any{nil, 0})
+	invoice := d.close(support, "2026-01")
+	d.edit(invoice, 204, "", off("Thank you", 200_00))
+	out = d.call("POST", "/api/agreements/"+support+"/replay", obj{}, 200)
+	w.expect("closed", []any{at(out, "closed"), at(out, "discountsPence"), at(out, "charged")}, []any{"2026-01", 200_00, nil})
+}

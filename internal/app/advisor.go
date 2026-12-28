@@ -42,8 +42,13 @@ type Replay struct {
 	Agreed    *ReplaySide      `json:"agreed"`
 	Other     *ReplaySide      `json:"other"`
 	// Charged is null if they were charged what the terms come to.
-	Charged     *ReplayCharged `json:"charged"`
-	Suggestions []Suggestion   `json:"suggestions"`
+	Charged *ReplayCharged `json:"charged"`
+	// Closed is the last month of the last period that is closed, if any is.
+	Closed *billing.Month `json:"closed"`
+	// Discounts were taken off the invoices for these months, and are in none
+	// of the figures: they may be for something else on the same invoice.
+	Discounts   billing.Pence `json:"discountsPence"`
+	Suggestions []Suggestion  `json:"suggestions"`
 }
 
 // ReplayCharged is what was charged at the time, up to the last period that is
@@ -137,8 +142,15 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 	}
 	out.Agreed = toSide(agreed)
 	out.Suggestions = l.suggest(agreed, today)
-	if out.Charged, err = a.charged(ctx, l, from, last); err != nil {
-		return out, err
+	if out.Closed = l.lastPeriod(from, last); out.Closed != nil {
+		if out.Charged, err = a.charged(ctx, l, from, *out.Closed); err != nil {
+			return out, err
+		}
+		less, err := a.q.DiscountsOn(ctx, store.DiscountsOnParams{AgreementID: id, First: from.First().Time(), Last: last.First().Time()})
+		if err != nil {
+			return out, err
+		}
+		out.Discounts = billing.Pence(less)
 	}
 	if in.Other == nil {
 		return out, nil
@@ -159,9 +171,9 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 	return out, nil
 }
 
-// charged compares what a replay's closed periods were charged with what the
-// terms come to. It is nil if that is the same, or if none is closed.
-func (a *App) charged(ctx context.Context, l *ledger, from, last billing.Month) (*ReplayCharged, error) {
+// lastPeriod is the last month of the last period that is closed, of those
+// between two months.
+func (l *ledger) lastPeriod(from, last billing.Month) *billing.Month {
 	agreement := l.agreement()
 	var to *billing.Month
 	for m := from; !m.After(last); m = m.Add(agreement.WindowMonths) {
@@ -174,10 +186,13 @@ func (a *App) charged(ctx context.Context, l *ledger, from, last billing.Month) 
 		}
 		to = &end
 	}
-	if to == nil {
-		return nil, nil
-	}
-	agreed, err := billing.Replay(agreement, l.used, from, *to)
+	return to
+}
+
+// charged compares what closed periods were charged with what the terms come
+// to. It is nil if that is the same.
+func (a *App) charged(ctx context.Context, l *ledger, from, to billing.Month) (*ReplayCharged, error) {
+	agreed, err := billing.Replay(l.agreement(), l.used, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -185,9 +200,9 @@ func (a *App) charged(ctx context.Context, l *ledger, from, last billing.Month) 
 	if err != nil {
 		return nil, err
 	}
-	out := &ReplayCharged{To: *to, Billed: agreed.Fees, Agreed: agreed.Total()}
+	out := &ReplayCharged{To: to, Billed: agreed.Fees, Agreed: agreed.Total()}
 	for _, s := range settlements {
-		if m := monthOf(s.Month); !m.Before(from) && !m.After(*to) {
+		if m := monthOf(s.Month); !m.Before(from) && !m.After(to) {
 			out.Billed += billing.Pence(s.AmountPence)
 		}
 	}

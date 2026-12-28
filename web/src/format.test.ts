@@ -1,5 +1,5 @@
 import { describe as suite, expect, test } from 'vitest'
-import { addDays, addMonths, clock, describe, forecast, listed, moment, monday, money, parseMoney, parseTime, sendings, short, signed, weekRange, words } from './format'
+import { addDays, addMonths, clock, describe, forecast, lastsUntil, listed, moment, monday, money, parseMoney, parseTime, sendings, short, signed, weekRange, words } from './format'
 import type { Agreement, Forecast, SentEmail } from './types'
 
 suite('parseTime', () => {
@@ -86,6 +86,13 @@ test('emails sent together are shown together', () => {
 test('addMonths stops at the end of a shorter month', () => {
   expect(addMonths('2026-01-31', 1)).toBe('2026-02-28')
   expect(addMonths('2026-05-01', 12)).toBe('2027-05-01')
+})
+
+test('how long hours last', () => {
+  expect(lastsUntil('2026-01-01', 3)).toBe('2026-03-31')
+  expect(lastsUntil('2026-08-31', 3)).toBe('2026-11-30')
+  expect(lastsUntil('2026-08-30', 6)).toBe('2027-02-28')
+  expect(lastsUntil('2026-02-28', 12)).toBe('2027-02-27')
 })
 
 suite('forecast', () => {

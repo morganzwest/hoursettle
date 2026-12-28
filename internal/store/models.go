@@ -25,6 +25,7 @@ type Agreement struct {
 	EstimateMinutes *int64
 	AlertsReady     bool
 	ReplacesID      *int64
+	ReplacedEnd     *time.Time
 }
 
 type AgreementTerm struct {

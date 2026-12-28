@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
@@ -375,6 +376,21 @@ func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, erro
 	return out, err
 }
 
+// inForceOn follows an agreement back to the one that work on a date is for:
+// before it began, that is the one it took over from.
+func inForceOn(ctx context.Context, q *store.Queries, id *int64, on billing.Date) (*int64, error) {
+	for {
+		row, err := q.GetAgreement(ctx, *id)
+		if err != nil {
+			return nil, err
+		}
+		if row.Agreement.ReplacesID == nil || !on.Before(billing.DateOf(row.Agreement.StartDate)) {
+			return id, nil
+		}
+		id = row.Agreement.ReplacesID
+	}
+}
+
 // place decides which agreement and month an entry belongs to. For billable
 // time it locks the agreement, so the month cannot close underneath it.
 func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, in TimeInput) (*int64, billing.Month, error) {
@@ -385,16 +401,9 @@ func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, i
 	if agreementID == nil {
 		return nil, month, invalid("This project has no agreement, so its time cannot be billable.")
 	}
-	// Work from before it began is for the one it took over from.
-	for {
-		row, err := q.GetAgreement(ctx, *agreementID)
-		if err != nil {
-			return nil, month, err
-		}
-		if row.Agreement.ReplacesID == nil || !in.WorkedOn.Before(billing.DateOf(row.Agreement.StartDate)) {
-			break
-		}
-		agreementID = row.Agreement.ReplacesID
+	agreementID, err := inForceOn(ctx, q, agreementID, in.WorkedOn)
+	if err != nil {
+		return nil, month, err
 	}
 	if _, err := q.LockAgreement(ctx, *agreementID); err != nil {
 		return nil, month, err
@@ -462,14 +471,23 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 	return id, err
 }
 
-// editable locks an entry the user may change, and checks its month is open.
-func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+// changeable returns an entry that the user may change.
+func changeable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
 	e, err := q.GetTime(ctx, id)
 	if err != nil {
 		return e, missing(err, "time entry")
 	}
 	if e.UserID != u.ID && !u.Can(ScopeBilling) {
 		return e, &Error{NotFound, "That time entry does not exist."}
+	}
+	return e, nil
+}
+
+// editable locks an entry the user may change, and checks its month is open.
+func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+	e, err := changeable(ctx, q, u, id)
+	if err != nil {
+		return e, err
 	}
 	if e.AgreementID != nil {
 		if _, err := q.LockAgreement(ctx, *e.AgreementID); err != nil {
@@ -492,7 +510,7 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 		return err
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
-		e, err := a.editable(ctx, q, u, id)
+		e, err := changeable(ctx, q, u, id)
 		if err != nil {
 			return err
 		}
@@ -520,6 +538,27 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 				return err
 			}
 			agreement = p.AgreementID
+		}
+		// Both agreements in order, before either is looked at.
+		both := []int64{}
+		if e.AgreementID != nil {
+			both = append(both, *e.AgreementID)
+		}
+		if in.Billable && agreement != nil {
+			to, err := inForceOn(ctx, q, agreement, in.WorkedOn)
+			if err != nil {
+				return err
+			}
+			both = append(both, *to)
+		}
+		slices.Sort(both)
+		for _, id := range slices.Compact(both) {
+			if _, err := q.LockAgreement(ctx, id); err != nil {
+				return missing(err, "agreement")
+			}
+		}
+		if e, err = a.editable(ctx, q, u, id); err != nil {
+			return err
 		}
 		agreement, month, err := a.place(ctx, q, agreement, in)
 		if err != nil {

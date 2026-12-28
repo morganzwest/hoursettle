@@ -275,6 +275,11 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 		if err := q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "sent", SentAt: &now}); err != nil {
 			return err
 		}
+		if e.AlertID != nil {
+			if err := q.AlertWent(ctx, *e.AlertID); err != nil {
+				return err
+			}
+		}
 		if e.Kind == mailHoursClient {
 			alert, err := q.GetAlert(ctx, *e.AlertID)
 			if errors.Is(err, pgx.ErrNoRows) {

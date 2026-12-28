@@ -32,7 +32,7 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
     </TableHeader>
     <TableBody>
       <TableRow v-for="c in clients" :key="c.id" class="cursor-pointer" :class="{ 'opacity-60': !c.active }" @click="router.push(`/clients/${c.id}`)">
-        <TableCell class="max-w-72 wrap-anywhere whitespace-normal md:min-w-32">
+        <TableCell class="max-w-72 whitespace-normal max-md:wrap-anywhere md:min-w-40 md:wrap-break-word">
           <RouterLink :to="`/clients/${c.id}`" class="font-medium hover:underline" @click.stop>{{ c.name }}</RouterLink>
           <ClientFlags :flags="c.flags" class="mt-1 md:hidden" />
         </TableCell>
@@ -44,7 +44,7 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
           </span>
         </TableCell>
         <TableCell>
-          <HoursBar v-if="c.allowedMinutes" :used="c.usedMinutes" :allowed="c.allowedMinutes" compact />
+          <HoursBar v-if="c.limited" :used="c.usedMinutes" :allowed="c.allowedMinutes" compact />
           <span v-else class="text-xs text-muted-foreground">{{ c.agreements ? 'No set hours' : '' }}</span>
         </TableCell>
         <TableCell class="max-md:hidden"><ClientFlags :flags="c.flags" /></TableCell>

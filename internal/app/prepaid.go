@@ -161,10 +161,20 @@ func earlier(a, b *billing.Date) *billing.Date {
 
 var lifetimes = []int{3, 6, 12, 24} // months that hours can last
 
+// lastsUntil is the last of a number of months from a date. Three months from
+// 31 August end on 30 November.
+func lastsUntil(from billing.Date, months int) billing.Date {
+	until := from.AddMonths(months)
+	if until.Day == from.Day {
+		until = until.AddDays(-1)
+	}
+	return until
+}
+
 func monthsBetween(b billing.Block) *int {
 	if b.Until != nil {
 		for _, n := range lifetimes {
-			if b.From.AddMonths(n).AddDays(-1) == *b.Until {
+			if lastsUntil(b.From, n) == *b.Until {
 				return &n
 			}
 		}
@@ -204,6 +214,8 @@ func (in TopUpInput) check() error {
 		return invalid("Hours can last 3, 6, 12 or 24 months, or until they are used.")
 	case in.From == (billing.Date{}):
 		return invalid("Choose the day the hours start.")
+	case in.From.Year > latestYear:
+		return invalid("Check the day the hours start. It is after %d.", latestYear)
 	}
 	return nil
 }
@@ -234,14 +246,10 @@ func (a *App) addBlock(ctx context.Context, q *store.Queries, l *ledger, in TopU
 	p := store.CreateBlockParams{
 		AgreementID: l.row.ID, Minutes: int64(in.Minutes), PricePence: int64(in.Price), StartsOn: in.From.Time(), CreatedAt: a.now(),
 	}
-	what := formatMinutes(in.Minutes) + " of " + l.row.Name
 	if in.Months != nil {
-		until := in.From.AddMonths(*in.Months).AddDays(-1)
-		p.ExpiresOn = timePtr(&until)
+		p.ExpiresOn = timePtr(new(lastsUntil(in.From, *in.Months)))
 	}
-	if until := earlier(datePtr(p.ExpiresOn), datePtr(l.row.EndDate)); until != nil {
-		what += ", to use by " + formatDate(*until)
-	}
+	what := l.topUpLine(in.Minutes, datePtr(p.ExpiresOn), datePtr(l.row.EndDate), a.today())
 	if in.Price > 0 {
 		if _, err := q.LockClient(ctx, l.row.ClientID); err != nil {
 			return err
@@ -263,6 +271,48 @@ func (a *App) addBlock(ctx context.Context, q *store.Queries, l *ledger, in TopU
 		return err
 	}
 	return a.record(ctx, q, AreaBilling, "Topped up %s by %s from %s, for %s", l, formatMinutes(in.Minutes), formatDate(in.From), formatPence(in.Price))
+}
+
+// topUpLine is what an invoice says about a block. Hours for work that is over
+// were never there to be used, so it gives no date for them.
+func (l *ledger) topUpLine(minutes billing.Minutes, until, end *billing.Date, today billing.Date) string {
+	line := formatMinutes(minutes) + " of " + l.row.Name
+	if until = earlier(until, end); until != nil && !until.Before(today) {
+		line += ", to use by " + formatDate(*until)
+	}
+	return line
+}
+
+// renameTopUps puts the right date on invoices that are still drafts, when an
+// agreement is about to end on another day.
+func (a *App) renameTopUps(ctx context.Context, q *store.Queries, l *ledger, end *billing.Date) error {
+	locked := false
+	for _, b := range l.blocks {
+		if b.invoice == nil || b.invoice.Status != Draft {
+			continue
+		}
+		line := l.topUpLine(b.Minutes, b.Until, end, a.today())
+		if line == l.topUpLine(b.Minutes, b.Until, datePtr(l.row.EndDate), a.today()) {
+			continue
+		}
+		if !locked {
+			if _, err := q.LockClient(ctx, l.row.ClientID); err != nil {
+				return err
+			}
+			locked = true
+		}
+		inv, err := q.LockInvoice(ctx, b.invoice.ID)
+		if err != nil {
+			return err
+		}
+		if inv.Status != Draft {
+			continue // it was issued just now
+		}
+		if err := q.RenameTopUp(ctx, store.RenameTopUpParams{InvoiceID: inv.ID, Description: line}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RemoveTopUp takes back hours that nobody has been billed for.

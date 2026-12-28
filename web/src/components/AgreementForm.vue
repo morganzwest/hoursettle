@@ -91,7 +91,7 @@ const submit = () =>
     </div>
     <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">{{ replaces.name }} ends on {{ longDate(addDays(form.start, -1)) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}</p>
     <p class="text-xs text-muted-foreground">
-      <template v-if="prepaid">This drafts the invoice for the first hours. You can top up at any time.</template>
+      <template v-if="prepaid">{{ parseMoney(form.price) === 0 ? '' : 'This drafts the invoice for the first hours. ' }}You can top up at any time.</template>
       <template v-else>You can change the fee, hours and rate later. The type{{ form.kind === 'averaged' ? ', averaging period' : '' }} and what happens to extra or unused hours stay fixed.</template>
     </p>
     <ErrorNote :message="error" />

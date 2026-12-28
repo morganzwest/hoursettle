@@ -65,7 +65,19 @@ func (m *measure) reach() {
 	}
 }
 
-// measures lists what to watch on an agreement.
+// ahead is time that counts in a run of months, and whose day has not come.
+func (l *ledger) ahead(today billing.Date, first, last billing.Month) billing.Minutes {
+	var n billing.Minutes
+	for _, d := range l.days {
+		if d.Worked.After(today) && !d.Counts.Before(first) && !d.Counts.After(last) {
+			n += d.Minutes
+		}
+	}
+	return n
+}
+
+// measures lists what to watch on an agreement. Time that is dated ahead is
+// left out until its day. It needs withDays.
 func (l *ledger) measures(today billing.Date) ([]measure, error) {
 	switch l.row.Kind {
 	case PayAsYouGo, Retainer:
@@ -76,6 +88,11 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 			return nil, err
 		}
 		m := measure{period: "project", staffOnly: true, allowed: b.Allowed, used: b.Used}
+		for _, d := range l.days {
+			if d.Worked.After(today) {
+				m.used -= d.Minutes
+			}
+		}
 		m.reach()
 		return []measure{m}, nil
 	case Prepaid:
@@ -105,7 +122,7 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 		}
 		// Time logged late can still take an earlier window over.
 		now := i == len(windows)-1 && l.inForce(today)
-		m := measure{period: w.First.String(), staffOnly: !now, last: &last, allowed: w.CarriedIn}
+		m := measure{period: w.First.String(), staffOnly: !now, last: &last, allowed: w.CarriedIn, used: -l.ahead(today, w.First, w.Last)}
 		for _, line := range w.Months {
 			m.allowed += line.Allowed
 			m.used += line.Used
@@ -116,37 +133,54 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 	return out, nil
 }
 
-// prepaidMeasures counts from the latest top-up. Its date and hours name the
-// period, so that voiding it and topping up again the same way repeats nothing.
-func (l *ledger) prepaidMeasures(today billing.Date) []measure {
-	p := l.prepaid(today)
-	if p.Since == nil {
+// pool counts from the latest top-up on a date, with the time worked up to
+// today. The top-up's date and hours name the period, so that voiding it and
+// topping up again the same way repeats nothing.
+func (l *ledger) pool(today, on billing.Date) []measure {
+	then := *l
+	then.days = slices.DeleteFunc(slices.Clone(l.days), func(d billing.Day) bool { return d.Worked.After(today) })
+	p := then.prepaid(on)
+	if p.Since == nil || !l.inForce(on) {
 		return nil
 	}
+	var added billing.Minutes
+	for _, b := range p.Blocks {
+		if b.From == *p.Since {
+			added += b.Minutes
+		}
+	}
+	m := measure{period: "from " + p.Since.String() + ", " + formatMinutes(added), last: datePtr(l.row.EndDate), used: p.Used, expired: p.Expired}
+	// Only time sends an alert, so what expired since anybody last worked does
+	// not bring one closer.
+	m.allowed = p.Pool - p.Missed
+	m.reach()
+	if p.Over > 0 {
+		m.reached = 100
+	}
+	m.allowed = p.Pool - p.Expired
+	// That hours expired is for staff to tell the client.
+	m.staffOnly = p.Expired > 0
+	return []measure{m}
+}
+
+// laterPools are those of the top-ups that have not begun. What they will have
+// to pay off by then is not news on the day.
+func (l *ledger) laterPools(today billing.Date) []measure {
 	out := []measure{}
-	end := datePtr(l.row.EndDate)
-	if l.inForce(today) {
-		var added billing.Minutes
-		for _, b := range p.Blocks {
-			if b.From == *p.Since {
-				added += b.Minutes
+	if l.row.Kind == Prepaid {
+		for i, b := range l.blocks {
+			if b.counts() && b.From.After(today) && !slices.ContainsFunc(l.blocks[:i], func(o block) bool { return o.counts() && o.From == b.From }) {
+				out = append(out, l.pool(today, b.From)...)
 			}
 		}
-		m := measure{period: "from " + p.Since.String() + ", " + formatMinutes(added), last: end, used: p.Used, expired: p.Expired}
-		// Only time sends an alert, so what expired since anybody last worked
-		// does not bring one closer.
-		m.allowed = p.Pool - p.Missed
-		m.reach()
-		if p.Over > 0 {
-			m.reached = 100
-		}
-		m.allowed = p.Pool - p.Expired
-		// That hours expired is for staff to tell the client.
-		m.staffOnly = p.Expired > 0
-		out = append(out, m)
 	}
+	return out
+}
+
+func (l *ledger) prepaidMeasures(today billing.Date) []measure {
+	out := l.pool(today, today)
 	expiring := map[billing.Date]billing.Minutes{}
-	for _, b := range p.Blocks {
+	for _, b := range l.prepaid(today).Blocks {
 		if b.Left > 0 && b.Until != nil {
 			expiring[*b.Until] += b.Left
 		}
@@ -260,6 +294,9 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, qui
 	if err != nil {
 		return p, err
 	}
+	if quiet {
+		measures = append(measures, l.laterPools(today)...)
+	}
 	watched := map[string]bool{}
 	for _, m := range measures {
 		for _, audience := range []string{forStaff, forClient} {
@@ -269,6 +306,7 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, qui
 			watched[m.period+audience] = true
 			var top int32
 			var waiting *store.HourAlert
+			var queued []int64 // but not gone yet, and overtaken
 			for _, row := range known {
 				k := row.HourAlert
 				if k.Period != m.period || k.Audience != audience {
@@ -279,9 +317,12 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, qui
 				} else {
 					top = max(top, k.Threshold)
 				}
-				if quiet && row.Queued && m.reached > k.Threshold {
-					p.skip = append(p.skip, k.ID) // it would give the new figures
+				if row.Queued && m.reached > k.Threshold {
+					queued = append(queued, k.ID)
 				}
+			}
+			if quiet {
+				p.skip = append(p.skip, queued...) // they would give the new figures
 			}
 			switch {
 			case waiting == nil:
@@ -316,8 +357,11 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, qui
 			if quiet || !w.open(audience) {
 				add.State = alertSkipped
 			}
-			if waiting != nil && add.State == alertWaiting {
-				p.forget = append(p.forget, waiting.ID)
+			if add.State == alertWaiting { // instead of any that it overtakes
+				p.skip = append(p.skip, queued...)
+				if waiting != nil {
+					p.forget = append(p.forget, waiting.ID)
+				}
 			}
 			p.add = append(p.add, add)
 		}
@@ -339,6 +383,9 @@ func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, quiet
 	}
 	client, err := q.GetClient(ctx, l.row.ClientID)
 	if err != nil {
+		return err
+	}
+	if err := a.withDays(ctx, q, []*ledger{l}); err != nil {
 		return err
 	}
 	way, err := a.alertWayOf(ctx, q, s, client)
@@ -448,48 +495,59 @@ func (a *App) checkAlerts(ctx context.Context) error {
 		return nil
 	}
 	defer a.wake() // there may be some to send
-	return a.lookFor(ctx, nil)
+	faults, err := a.lookFor(ctx, nil)
+	return errors.Join(append(faults, err)...)
 }
 
 // catchUp notes every threshold that the given clients have passed so far, or
 // all of them if none are given, as things stand. Call it before a change that
-// lets alerts out, so that those from before it stay out.
+// lets alerts out, so that those from before it stay out. An agreement that
+// cannot be worked out has no alerts to let out, and does not stop the change.
 func (a *App) catchUp(ctx context.Context, clients ...int64) error {
-	return safely(ctx, func(ctx context.Context) error { return a.lookFor(ctx, clients) })
+	return safely(ctx, func(ctx context.Context) error {
+		faults, err := a.lookFor(ctx, clients)
+		for _, fault := range faults {
+			a.log.Error("alerts not checked", "error", fault)
+		}
+		return err
+	})
 }
 
 // lookFor brings the alerts of some clients' agreements up to date, or of all
-// if clients is nil. A fault with one does not keep the others waiting.
-func (a *App) lookFor(ctx context.Context, ids []int64) error {
+// if clients is nil. A fault with one does not keep the others waiting, and
+// comes back apart from what stopped all of them.
+func (a *App) lookFor(ctx context.Context, ids []int64) (faults []error, err error) {
 	s, err := a.q.GetEmailSettings(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	clients, err := a.q.ListClients(ctx, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	portalOf, err := a.portals(ctx, a.q)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ways := map[int64]alertWay{}
 	for _, c := range clients {
 		p, err := portalOf(c)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		ways[c.ID] = a.alertWay(s, c, p)
 	}
 	ledgers, err := a.ledgers(ctx, ids)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if err := a.withDays(ctx, a.q, ledgers); err != nil {
+		return nil, err
 	}
 	known, err := a.alertsOf(ctx, ledgers)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var faults []error
 	for _, l := range ledgers {
 		err := safely(ctx, func(ctx context.Context) error {
 			p, err := a.planAlerts(l, known[l.row.ID], ways[l.row.ClientID], !l.row.AlertsReady)
@@ -500,13 +558,13 @@ func (a *App) lookFor(ctx context.Context, ids []int64) error {
 			return a.changeAgreement(ctx, l.row.ID, func(q *store.Queries, l *ledger) error { return a.noteAlerts(ctx, q, l, false) })
 		})
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		if err != nil {
 			faults = append(faults, fmt.Errorf("alerts for agreement %d: %w", l.row.ID, err))
 		}
 	}
-	return errors.Join(faults...)
+	return faults, nil
 }
 
 func (a *App) alertsOf(ctx context.Context, ledgers []*ledger) (map[int64][]store.ListAlertsRow, error) {
@@ -545,6 +603,9 @@ func (a *App) alertNow(ctx context.Context, e store.Email) (*alertNow, error) {
 	}
 	client, err := a.q.GetClient(ctx, l.row.ClientID)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.withDays(ctx, a.q, []*ledger{l}); err != nil {
 		return nil, err
 	}
 	measures, err := l.measures(a.today())

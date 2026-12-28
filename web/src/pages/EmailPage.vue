@@ -232,9 +232,9 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     </Card>
   </template>
 
-  <AppDialog v-model:open="previewing" title="What the reminders say" description="With an invoice that is made up." wide>
-    <section v-for="p in previews" :key="p.day" class="rounded-lg border p-3">
-      <p class="mb-2 text-xs text-muted-foreground">{{ p.day }} {{ p.day === 1 ? 'day' : 'days' }} late. Subject: {{ p.subject }}</p>
+  <AppDialog v-model:open="previewing" :title="previewOf === 'alerts' ? 'What clients are told' : 'What the reminders say'" :description="previewOf === 'alerts' ? 'With hours that are made up.' : 'With an invoice that is made up.'" wide>
+    <section v-for="p in previews" :key="p.subject" class="rounded-lg border p-3">
+      <p class="mb-2 text-xs text-muted-foreground"><template v-if="p.day">{{ p.day }} {{ p.day === 1 ? 'day' : 'days' }} late. </template>Subject: {{ p.subject }}</p>
       <p class="whitespace-pre-line">{{ p.text }}</p>
     </section>
   </AppDialog>
