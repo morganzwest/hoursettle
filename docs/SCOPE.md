@@ -1,6 +1,6 @@
-# Hoursettle: v1 scope
+# Hoursettle: scope
 
-27 December 2026. Every stage in the [build order](#build-order) is built.
+28 December 2026. Every stage in the [build order](#build-order) is built. Stages 0 to 4 were v1. Stages 5 to 8 add teams, more ways to sign in and a new interface.
 
 ## What it is
 
@@ -46,7 +46,7 @@ The third row is "billed on average". Both are set on each agreement:
 - **Window:** any whole number of months from 1 to 12. New averaged agreements start at 3.
 - **Unused hours:** expire, carry forward up to a cap, or carry forward without a cap. New agreements start at expire.
 
-### Types in v1
+### Types
 
 Every type except a fixed-price project is a preset over the same settings, so there is one calculation to build and test. A fixed-price project has no monthly sum to work out: its fee is invoiced once.
 
@@ -93,20 +93,64 @@ All use 10 hours a month, a 3-month window, and unused hours expiring, unless st
 
 ## Roles and views
 
-Consultants and employees have the same access, so there are two roles. The first account created is a manager.
+What someone can reach depends on two things: their **role**, and the **teams** they are on. Consultants and employees have the same access, so both are members. The first account created is an admin.
+
+### Scopes
+
+Every route in the API needs exactly one scope. A test tries each of them as each kind of person.
+
+| Scope | Covers | Who has it |
+|---|---|---|
+| Work | Own time, assigned projects, own account | Everyone |
+| Clients | Dashboards, clients and teams, limited to the clients of their own teams | Anyone on a team, managers, admins |
+| Billing | Every client, agreements, projects, teams, month end, invoices | Managers, admins |
+| Admin | People, roles, company details, authentication | Admins |
+
+### Teams
+
+- A team is either **sales** or **customer success**, and has members and leads.
+- A client can be given to several teams. On each team, one person can look after it.
+- Members see the team's dashboard and its clients: hours, projects, retainers, latest work and what needs attention.
+- Each team either sees money or does not. If it does, its members can open the agreements and invoices of its clients, but not change them.
+- A lead chooses who on the team looks after each client. Only a manager can give a client to a team or take it away.
+
+A client needs attention when it is over its hours, has used 85% of them, has an agreement ending within 60 days, has had no work for 30 days, or has no agreement.
+
+### Clients, retainers and projects
+
+A client can have any number of retainers and projects. A project either counts towards one of the client's retainers, has its own fixed price, or is not billed.
+
+### By role
 
 | | Member (consultant or employee) | Manager |
 |---|---|---|
-| **Home screen** | My week, plus hours left on my projects | Month end: what needs review, closing or invoicing |
+| **Home screen** | My week, plus hours left on my projects. On a team, its dashboard | Dashboard of every client, with what is waiting to be closed |
 | Time entries | Own | Everyone's |
-| Clients and projects | Assigned projects and their clients | All |
-| Hours used, left and balance | Yes, on assigned projects | Yes |
-| Fees, rates and invoices | No | Yes |
+| Clients and projects | Assigned projects and their clients, and their teams' clients | All |
+| Hours used, left and balance | On assigned projects and their teams' clients | Yes |
+| Fees, rates and invoices | Only for clients of a team that sees money | Yes |
 | Create or change agreements | No | Yes |
 | Close months, waive overage | No | Yes |
-| Invite people, set roles | No | Yes |
+| Invite people, set roles, authentication | No | Admins only |
 
-The API enforces these rules, and it leaves money fields out of responses for members. Hiding them on screen is not enough.
+The API enforces these rules, and it leaves money fields out of responses for anyone who may not see them. Hiding them on screen is not enough.
+
+## Signing in
+
+Everything here is set on the Authentication page, and everything but passwords is optional. [Setting it up](SIGN_IN.md) has the steps.
+
+| Way in | Rules |
+|---|---|
+| Password | On by default. Can be turned off once an admin has signed in with SSO. |
+| Passkeys | On by default. They need no code as well. |
+| Authenticator codes | Off, optional or required after a password. Set up with a QR code, with ten recovery codes. |
+| OpenID Connect | Limited to the company's email domains. |
+| SAML 2.0 | The same limits. People start from the Hoursettle sign-in page. |
+| SCIM 2.0 | Adds, updates and deactivates people. A group can be linked to a team and then decides its members. |
+
+- Changes to how someone signs in need a sign-in from the last 15 minutes.
+- Authenticator secrets and the OpenID Connect secret are encrypted. Tokens, links and recovery codes are stored only as hashes.
+- An admin who is locked out can be let back in with a command on the server.
 
 ## Month end and invoicing
 
@@ -119,28 +163,28 @@ The API enforces these rules, and it leaves money fields out of responses for me
 
 A mistake can be undone. The latest closed month of an agreement can be reopened, which discards its draft. If the invoice was already issued, it has to be voided first, and its number is never used again.
 
-Nothing goes to a client automatically in v1. Invoices carry one optional tax rate, so VAT works without being required.
+Nothing goes to a client automatically. Invoices carry one optional tax rate, so VAT works without being required.
 
 ## Architecture
 
-Anyone should be able to run this without signing up for a service, so v1 needs only Postgres.
+Anyone should be able to run this without signing up for a service, so Hoursettle needs only Postgres.
 
 | Part | Choice | Why |
 |---|---|---|
 | API | Go with chi | chi is small and uses Go's standard HTTP types. |
 | Database | Postgres, with sqlc and pgx | Plain SQL in, typed Go out, with no ORM. |
 | Migrations | goose | The schema lives in the repo. |
-| Login | Email and password, with sessions stored in Postgres | No outside service. Use maintained libraries for password hashing and sessions. |
+| Login | Passwords, passkeys, codes, OpenID Connect, SAML and SCIM, with sessions stored in Postgres | No outside service needed. Maintained libraries do the hashing, sessions and protocols. |
 | Invites and resets | A manager creates a link and shares it | Works without an email server. |
-| Frontend | Vue 3, Tailwind and Vite | Built to static files that the Go program serves. |
+| Frontend | Vue 3, Tailwind, shadcn-vue and Vite | Built to static files that the Go program serves. The components live in the repo, and no dropdown or date picker is left to the browser. |
 | Running it | Docker Compose: Postgres and one Go program that also serves the Vue app | One command to try it. |
 
 ```
 cmd/hoursettle/       starts the server
 internal/billing/     the calculation: no database, no HTTP
-internal/app/         the rules: closing months, invoices, accounts
+internal/app/         the rules: closing months, invoices, access, signing in
 internal/store/       SQL queries and the Go generated from them
-internal/httpapi/     routes, login and role checks
+internal/httpapi/     routes, sessions, access checks, SCIM
 internal/demo/        sample data
 migrations/
 web/                  the Vue app
@@ -154,6 +198,8 @@ compose.demo.yaml     sample data, nothing kept
 
 - `settings` (company details, tax, payment terms)
 - `users` (role), `sessions`, `links` (invites and password resets)
+- `teams`, `team_members`, `client_teams` (which team has a client, and who looks after it)
+- `auth_settings`, `passkeys`, `authenticators`, `recovery_codes`, `identities` (SSO), `scim_groups`
 - `clients`, `projects`, `project_members`
 - `agreements`, `agreement_terms` (one row per change, with a start date), `allowance_overrides`
 - `time_entries`
@@ -172,15 +218,19 @@ Each installation serves one company, so there is no `accounts` table.
 | 2. Core records | Postgres, login, clients, agreements, projects and time, with role checks | Time logged for Harbour moves the balance |
 | 3. Month end | Review, close, settle, draft invoice | A full quarter produces the right invoice |
 | 4. Finish | Both home screens, sample data, Docker Compose, README | Someone else can run it from the README alone |
+| 5. Access | Scopes, admins, teams, clients given to people | Every route is tested against every kind of person |
+| 6. Signing in | Passkeys, codes, OpenID Connect, SAML, SCIM | Each works end to end in a test, and is set up from one page |
+| 7. Interface | Every screen rebuilt on shadcn-vue, light and dark | No control is left to the browser's own dropdowns |
+| 8. Dashboards | One for each team, and one for every client | Sales and customer success can see what needs attention |
 
-## Not in v1
+## Not included
 
 | Left out | Why |
 |---|---|
 | Subscriptions, public signup, several companies per installation | It is not being sold as a service |
 | Xero or QuickBooks sync | A good first request for contributors |
 | Prepaid blocks of hours | Has no monthly cycle, so it needs its own rules |
-| Different rates per person | v1 has one rate per agreement |
+| Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |
 | Live timer, client login, emailed invoices, online payment | Convenience, not needed to bill correctly |
 | Cost and profit reports | Needs salary data and tighter access rules |

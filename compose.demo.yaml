@@ -9,6 +9,7 @@ services:
     ports: ["127.0.0.1:8080:8080"]
     environment:
       HOURSETTLE_DATABASE_URL: postgres://hoursettle:demo@db:5432/hoursettle
+      HOURSETTLE_SECRET_KEY: not-a-secret-only-for-the-demo-data
       TZ: Europe/London
   db:
     image: postgres:18-alpine

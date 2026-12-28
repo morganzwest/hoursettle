@@ -7,7 +7,8 @@ services:
     ports: ["127.0.0.1:8080:8080"]
     environment:
       HOURSETTLE_DATABASE_URL: postgres://hoursettle:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/hoursettle
-      HOURSETTLE_HTTPS: ${HOURSETTLE_HTTPS:-false}
+      HOURSETTLE_URL: ${HOURSETTLE_URL:-http://localhost:8080}
+      HOURSETTLE_SECRET_KEY: ${HOURSETTLE_SECRET_KEY:-}
       TZ: ${TZ:-Europe/London}
   db:
     image: postgres:18-alpine
