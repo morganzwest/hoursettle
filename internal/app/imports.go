@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
-	"github.com/morganzwest/hoursettle/internal/sheet"
+	"github.com/morganzwest/hoursettle/internal/csvfile"
 	"github.com/morganzwest/hoursettle/internal/store"
 )
 
@@ -193,7 +193,7 @@ type reading struct {
 	check    hash.Hash
 }
 
-func read(kind, file string, raw []byte) (*reading, []sheet.Row, error) {
+func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 	columns, ok := importColumns[kind]
 	if !ok {
 		return nil, nil, errNoImport
@@ -205,7 +205,7 @@ func read(kind, file string, raw []byte) (*reading, []sheet.Row, error) {
 	if kind == ImportTime {
 		most = mostTimeLines
 	}
-	table, err := sheet.Read(raw, most)
+	table, err := csvfile.Read(raw, most)
 	if err != nil {
 		return nil, nil, &Error{Invalid, err.Error()}
 	}
@@ -238,7 +238,7 @@ func read(kind, file string, raw []byte) (*reading, []sheet.Row, error) {
 
 func (r *reading) has(key string) bool { _, ok := r.column[key]; return ok }
 
-func (r *reading) cell(row sheet.Row, key string) string {
+func (r *reading) cell(row csvfile.Row, key string) string {
 	if i, ok := r.column[key]; ok && i < len(row.Cells) {
 		return row.Cells[i]
 	}
@@ -277,7 +277,7 @@ func (r *reading) decide(parts ...any) { fmt.Fprintf(r.check, "%q\n", parts) }
 
 func (r *reading) finish() {
 	for i := range r.out.Problems {
-		r.out.Problems[i].Where = sheet.Lines(r.out.Problems[i].lines)
+		r.out.Problems[i].Where = csvfile.Lines(r.out.Problems[i].lines)
 	}
 	if r.hidden > 0 {
 		r.out.Problems = append(r.out.Problems, ImportProblem{Where: "Others", Message: fmt.Sprintf("%d more lines have problems of their own.", r.hidden)})
@@ -359,7 +359,7 @@ func busy(err error) error {
 	return err
 }
 
-func (a *App) planClients(ctx context.Context, q *store.Queries, r *reading, rows []sheet.Row) (func(int64) error, error) {
+func (a *App) planClients(ctx context.Context, q *store.Queries, r *reading, rows []csvfile.Row) (func(int64) error, error) {
 	have, err := q.ListClients(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -502,7 +502,7 @@ func (d *directory) person(who string) (store.User, error) {
 	return store.User{}, invalid("Nobody here is called %s. Use their email address, or ask an admin to add them.", shorten(who, 100))
 }
 
-func (a *App) planProjects(ctx context.Context, q *store.Queries, r *reading, rows []sheet.Row) (func(int64) error, error) {
+func (a *App) planProjects(ctx context.Context, q *store.Queries, r *reading, rows []csvfile.Row) (func(int64) error, error) {
 	d, err := loadDirectory(ctx, q)
 	if err != nil {
 		return nil, err
@@ -645,7 +645,7 @@ type newPerson struct{ email, name string }
 
 // planTime reads every line first, then locks the agreements they touch, so
 // that no month can be closed before the time is in.
-func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows []sheet.Row, u User, o ImportOptions) (func(int64) error, error) {
+func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows []csvfile.Row, u User, o ImportOptions) (func(int64) error, error) {
 	if !r.has("hours") && !r.has("minutes") {
 		return nil, invalid("There is no column called Hours.")
 	}
@@ -749,10 +749,10 @@ type stranger struct {
 	email, name string
 }
 
-func (a *App) readTime(r *reading, d *directory, row sheet.Row) (*lineOfTime, error) {
+func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, error) {
 	l := &lineOfTime{line: row.Line, description: r.cell(row, "description")}
 	var ok bool
-	if l.day, ok = sheet.Day(r.cell(row, "date")); !ok {
+	if l.day, ok = csvfile.Day(r.cell(row, "date")); !ok {
 		return l, invalid("%s is not a date. Dates are read day first, such as 25/03/2026.", orNothing(r.cell(row, "date")))
 	}
 	if l.day.After(a.today()) {
@@ -762,7 +762,7 @@ func (a *App) readTime(r *reading, d *directory, row sheet.Row) (*lineOfTime, er
 	if typed == "" && r.has("minutes") {
 		typed, ofMinutes = r.cell(row, "minutes"), true
 	}
-	if l.minutes, ok = sheet.Minutes(typed, ofMinutes); !ok {
+	if l.minutes, ok = csvfile.Minutes(typed, ofMinutes); !ok {
 		return l, invalid("%s is not a length of time. Use 1.5 or 1:30.", orNothing(typed))
 	}
 	in := TimeInput{WorkedOn: l.day, Minutes: l.minutes, Description: l.description}
@@ -803,7 +803,7 @@ func orNothing(s string) string {
 	return shorten(s, 40)
 }
 
-func (a *App) findProject(r *reading, d *directory, row sheet.Row, l *lineOfTime, clients map[string]string, projects map[string][2]string) error {
+func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTime, clients map[string]string, projects map[string][2]string) error {
 	name := r.cell(row, "project")
 	client, err := d.client(r.cell(row, "client"))
 	if err != nil {
@@ -832,7 +832,7 @@ func (a *App) findProject(r *reading, d *directory, row sheet.Row, l *lineOfTime
 	default:
 		l.project = found[0]
 	}
-	switch yes, ok := sheet.YesNo(r.cell(row, "billable")); {
+	switch yes, ok := csvfile.YesNo(r.cell(row, "billable")); {
 	case r.cell(row, "billable") == "":
 		l.billable = l.project.AgreementID != nil
 	case !ok:

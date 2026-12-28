@@ -207,6 +207,23 @@ func (l *loader) load() {
 		}
 		l.close(priya, m, care, hosting)
 	}
+
+	// Tidewell gets one invoice for everything. Its project is waiting on a
+	// draft, for last month's advice to join.
+	if l.err == nil {
+		l.keep(a.UpdateClient(ctx, app.Client{
+			ID: tidewell, Name: "Tidewell", ContactName: "Joe Marsh", ContactEmail: "joe@tidewell.example", Active: true, CombineInvoices: true,
+		}))
+		draft, err := a.InvoiceFixedFee(ctx, launch)
+		l.keep(err)
+		if err == nil {
+			percent := int32(1000)
+			l.keep(a.ChangeDraft(ctx, draft.ID, app.DraftInput{
+				Revision: new(int32), Lines: []app.DraftLine{{Kind: app.LineDiscount, Description: "Welcome discount", Percent: &percent}},
+				Note: "This is for the design and build. Hosting is not included.",
+			}))
+		}
+	}
 }
 
 // email turns email and reminders on. The server is only for trying it out, so
@@ -356,7 +373,7 @@ func (l *loader) close(by app.User, m billing.Month, agreements ...int64) {
 			Month: m, Used: item.Line.Used, Balance: item.Window.Balance,
 		})
 		if err == nil && ref != nil {
-			if err = l.app.IssueInvoice(l.ctx, ref.ID, nil); err == nil && (item.Agreement.ClientName != "Brightwater" || m.Before(l.today.In().Add(-2))) {
+			if err = l.app.IssueInvoice(l.ctx, ref.ID, new(int32), nil); err == nil && (item.Agreement.ClientName != "Brightwater" || m.Before(l.today.In().Add(-2))) {
 				closed := l.now
 				l.now = closed.AddDate(0, 0, 3+int(ref.ID*5%11))
 				if today := l.today.Time(); today.Before(l.now) {

@@ -320,7 +320,7 @@ func (s *server) endAgreement(w http.ResponseWriter, r *http.Request) {
 }
 
 type invoiceBody struct {
-	Invoice *app.InvoiceRef `json:"invoice"`
+	Invoice *app.Drafted `json:"invoice"`
 }
 
 func (s *server) closeMonth(w http.ResponseWriter, r *http.Request) {
@@ -363,10 +363,11 @@ func (s *server) invoice(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) issueInvoice(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Email *app.InvoiceMail `json:"email"`
+		Revision *int32           `json:"revision"`
+		Email    *app.InvoiceMail `json:"email"`
 	}
 	if id, ok := id(w, r); ok && readIfAny(w, r, &in) {
-		s.reply(w, r, nil, s.app.IssueInvoice(r.Context(), id, in.Email))
+		s.reply(w, r, nil, s.app.IssueInvoice(r.Context(), id, in.Revision, in.Email))
 	}
 }
 

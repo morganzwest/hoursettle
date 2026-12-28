@@ -89,6 +89,12 @@ Off until an admin turns it on, and then on only for the clients you choose. One
 
 A preview shows what a client sees. You add your logo, a colour and a welcome message.
 
+## Invoices
+
+- Add lines, discounts and a note to a draft before you issue it. After that, nothing on it changes.
+- Put a client's retainers and projects on one invoice, each with its own hours worked out. Do it when you want, or every time for a client.
+- Hide a single invoice from the client portal, for as long as you need.
+
 ## Email
 
 Optional, through your own mail server:

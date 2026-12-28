@@ -502,25 +502,31 @@ func (a *App) KeyAgreements(ctx context.Context) ([]KeyAgreement, error) {
 
 // KeyInvoice is an invoice. A list leaves out the lines.
 type KeyInvoice struct {
-	ID          int64            `json:"id"`
-	Number      *int32           `json:"number"` // null for a draft
-	Status      string           `json:"status"`
-	ClientID    int64            `json:"clientId"`
-	ClientName  string           `json:"clientName"`
-	AgreementID *int64           `json:"agreementId,omitempty"`
-	Month       *billing.Month   `json:"month"`
-	IssuedOn    *billing.Date    `json:"issuedOn"`
-	DueOn       *billing.Date    `json:"dueOn"`
-	PaidOn      *billing.Date    `json:"paidOn"`
-	Reference   string           `json:"reference"`
-	Lines       []KeyInvoiceLine `json:"lines,omitempty"`
-	Subtotal    billing.Pence    `json:"subtotalPence"`
-	TaxRate     int32            `json:"taxRateBasisPoints"`
-	Tax         billing.Pence    `json:"taxPence"`
-	Total       billing.Pence    `json:"totalPence"`
+	ID         int64  `json:"id"`
+	Number     *int32 `json:"number"` // null for a draft
+	Status     string `json:"status"`
+	ClientID   int64  `json:"clientId"`
+	ClientName string `json:"clientName"`
+	// For is what it charges for. A list leaves it out.
+	For       []KeyInvoiceFor  `json:"for,omitempty"`
+	IssuedOn  *billing.Date    `json:"issuedOn"`
+	DueOn     *billing.Date    `json:"dueOn"`
+	PaidOn    *billing.Date    `json:"paidOn"`
+	Reference string           `json:"reference"`
+	Lines     []KeyInvoiceLine `json:"lines,omitempty"`
+	Subtotal  billing.Pence    `json:"subtotalPence"`
+	TaxRate   int32            `json:"taxRateBasisPoints"`
+	Tax       billing.Pence    `json:"taxPence"`
+	Total     billing.Pence    `json:"totalPence"`
 }
 
-// KeyInvoiceLine is one charge, before tax.
+// KeyInvoiceFor is a month of an agreement, or its fixed price.
+type KeyInvoiceFor struct {
+	AgreementID int64          `json:"agreementId"`
+	Month       *billing.Month `json:"month"` // null for a fixed price
+}
+
+// KeyInvoiceLine is one charge before tax, or a discount, which is below zero.
 type KeyInvoiceLine struct {
 	Description string        `json:"description"`
 	Amount      billing.Pence `json:"amountPence"`
@@ -538,7 +544,7 @@ func (a *App) KeyInvoices(ctx context.Context, client *int64, status string) ([]
 			continue
 		}
 		out = append(out, KeyInvoice{
-			ID: i.ID, Number: i.Number, Status: i.Status, ClientID: i.ClientID, ClientName: i.ClientName, Month: i.Month,
+			ID: i.ID, Number: i.Number, Status: i.Status, ClientID: i.ClientID, ClientName: i.ClientName,
 			IssuedOn: i.IssuedOn, DueOn: i.DueOn, PaidOn: i.PaidOn, Reference: i.Reference,
 			Subtotal: i.Subtotal, TaxRate: i.TaxRate, Tax: i.Tax, Total: i.Total,
 		})
@@ -554,12 +560,15 @@ func (a *App) KeyInvoice(ctx context.Context, id int64) (KeyInvoice, error) {
 	}
 	i, err := a.invoice(ctx, r)
 	out := KeyInvoice{
-		ID: i.ID, Number: i.Number, Status: i.Status, ClientID: r.ClientID, ClientName: i.BuyerName, AgreementID: &i.AgreementID, Month: i.Month,
+		ID: i.ID, Number: i.Number, Status: i.Status, ClientID: r.ClientID, ClientName: i.BuyerName,
 		IssuedOn: i.IssuedOn, DueOn: i.DueOn, PaidOn: i.PaidOn, Reference: i.Reference,
 		Subtotal: i.Subtotal, TaxRate: i.TaxRate, Tax: i.Tax, Total: i.Total,
 	}
+	for _, p := range i.Parts {
+		out.For = append(out.For, KeyInvoiceFor{p.AgreementID, p.Month})
+	}
 	for _, l := range i.Lines {
-		out.Lines = append(out.Lines, KeyInvoiceLine(l))
+		out.Lines = append(out.Lines, KeyInvoiceLine{l.label(), l.Amount})
 	}
 	return out, err
 }

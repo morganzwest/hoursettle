@@ -1,6 +1,6 @@
-// Package sheet reads CSV files as spreadsheets save them, and the dates and
+// Package csvfile reads CSV files as spreadsheets save them, and the dates and
 // lengths of time that people type into them.
-package sheet
+package csvfile
 
 import (
 	"bytes"

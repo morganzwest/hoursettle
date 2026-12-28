@@ -391,7 +391,7 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 	}
 	shares := books.ShareTax(amounts, full.Tax)
 	for i, line := range full.Lines {
-		want.Lines = append(want.Lines, books.Line{Description: line.Description, Amount: line.Amount, Tax: shares[i]})
+		want.Lines = append(want.Lines, books.Line{Description: line.label(), Amount: line.Amount, Tax: shares[i]})
 	}
 
 	if done, err := l.find(ctx, item, want, full.Total, move); err != nil {

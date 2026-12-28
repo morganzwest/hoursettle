@@ -168,6 +168,16 @@ Nothing goes to a client automatically unless an admin turns on late payment rem
 
 Payment terms and a reference can be set for each client. An invoice past its due date is shown as late.
 
+## Changing and combining invoices
+
+[What it does, rule by rule](features/invoices.md).
+
+- A draft can be given extra lines, discounts and a note. What came from an agreement cannot be edited, and an issued invoice never changes.
+- Discounts come off before tax, and an invoice cannot go below zero.
+- One invoice can cover several of a client's agreements, and shows how the hours of each were worked out. A client can be set to always get one invoice.
+- Each month of an agreement is on one invoice at a time. Voiding an invoice releases every month on it, and it can be drafted again.
+- A single invoice can be hidden from the client portal.
+
 ## Client portal
 
 - Off by default. An admin turns it on for the company, and a manager for each client.
@@ -244,7 +254,7 @@ compose.demo.yaml     sample data, nothing kept
 - `time_entries`
 - `periods` (one per closed month of an agreement: fee, allowed, used, balance)
 - `settlements` (one per window: balance, billed, waived, reason)
-- `invoices`, `invoice_lines`
+- `invoices`, `invoice_parts` (the agreements and months on an invoice), `invoice_lines` (charges, added lines and discounts)
 - `logo`, `portal_settings`, `client_portals` (a client's own settings), `contacts`
 - `saved_reports`, `events` (the activity log)
 - `email_settings`, `emails` (waiting and sent), `invoice_reminders`, `contact_resets` (password links that contacts asked for)
@@ -268,6 +278,7 @@ Each installation serves one company, so there is no `accounts` table.
 | 10. Client portal | Contacts, settings, logo, preview | A test shows that nothing switched off is ever sent |
 | 11. Reports | Grouping, saved reports, Excel | Every formula in an exported file is worked out and checked by a test |
 | 12. Email | Mail server, PDFs, invoices, links, late payment reminders | A test server that misbehaves loses nothing and sends nothing twice |
+| 13. Invoices | Drafts that can be changed, one invoice for several agreements, hiding an invoice | The same total appears on screen, in the PDF, in the portal, by email and in Excel |
 
 ## Not included
 
