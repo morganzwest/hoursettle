@@ -317,6 +317,8 @@ export interface MonthEndItem {
 export interface MonthEnd {
   month: string
   items: MonthEndItem[]
+  /** Whatever else was on an invoice that was voided, and is on no other. */
+  uninvoiced: { agreementId: number; clientName: string; name: string; invoice: InvoiceRef }[]
 }
 
 export interface InvoiceSummary extends InvoiceRef {
@@ -382,6 +384,7 @@ export interface OtherDraft {
   name: string
   subtotalPence: number
   percent?: boolean
+  hidden?: boolean
 }
 
 export interface Invoice extends InvoiceRef {

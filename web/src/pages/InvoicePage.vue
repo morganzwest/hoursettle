@@ -58,10 +58,16 @@ const issue = async () => {
 const redraft = () => run(async () => {
   const { id, leftOut } = await api.post<InvoiceRef & { leftOut: string[] }>(path + '/redraft')
   await router.push(`/invoices/${id}`)
+  keepFocus()
   if (leftOut.length) toast.warning(`Without ${listed(leftOut)}, reopened or invoiced since`)
 })
 const mailed = async () => {
   watchAgain()
+  await reload()
+  keepFocus()
+}
+/** Something moved off the draft or onto it, and maybe the button that did it. */
+const redrawn = async () => {
   await reload()
   keepFocus()
 }
@@ -112,7 +118,7 @@ const actions = computed<[string, () => unknown][]>(() => {
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mx-auto mb-3 max-w-3xl print:hidden" />
   <template v-if="inv">
-    <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" @changed="reload" />
+    <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" @changed="redrawn" />
     <InvoiceMailNote v-else-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload">
       <InvoicePortalSwitch :invoice="inv" :emails="emails" @changed="reload" />
     </InvoiceMailNote>

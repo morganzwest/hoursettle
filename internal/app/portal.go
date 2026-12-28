@@ -376,17 +376,13 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 }
 
 func (a *App) portalInvoices(ctx context.Context, clientID int64) ([]InvoiceSummary, error) {
-	rows, err := a.q.ListClientInvoices(ctx, clientID)
+	rows, err := a.q.ListInvoices(ctx, &clientID)
 	if err != nil {
 		return nil, err
 	}
-	list := []store.ListInvoicesRow{}
-	for _, r := range rows {
-		if r.InPortal && (r.Status == Issued || r.Status == Paid) {
-			list = append(list, store.ListInvoicesRow(r))
-		}
-	}
-	return a.invoiceSummaries(ctx, list)
+	return a.invoiceSummaries(ctx, slices.DeleteFunc(rows, func(r store.ListInvoicesRow) bool {
+		return !r.InPortal || (r.Status != Issued && r.Status != Paid)
+	}))
 }
 
 // PortalEntry is one piece of work, with only what the client may see.

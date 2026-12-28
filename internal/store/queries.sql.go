@@ -1769,7 +1769,7 @@ type FixDiscountParams struct {
 	Description string
 }
 
-// Turns a percentage into the amount it came to.
+// Makes a discount the amount that it came to.
 func (q *Queries) FixDiscount(ctx context.Context, arg FixDiscountParams) error {
 	_, err := q.db.Exec(ctx, fixDiscount, arg.ID, arg.Description)
 	return err
@@ -2460,23 +2460,6 @@ func (q *Queries) GetVoidInvoice(ctx context.Context, arg GetVoidInvoiceParams) 
 	return i, err
 }
 
-const getWaitingDraft = `-- name: GetWaitingDraft :one
-SELECT i.id FROM invoices i
-WHERE i.client_id = $1 AND i.status = 'draft' AND i.joins AND i.in_portal
-  AND NOT (EXISTS (SELECT 1 FROM invoice_parts p WHERE p.invoice_id = i.id AND p.drafted_at IS NULL)
-      AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.percent_bp IS NOT NULL))
-ORDER BY i.id LIMIT 1
-`
-
-// The draft that new charges join. One with a percentage off something whose
-// charges are not known yet has to wait.
-func (q *Queries) GetWaitingDraft(ctx context.Context, clientID int64) (int64, error) {
-	row := q.db.QueryRow(ctx, getWaitingDraft, clientID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
 const getWebhook = `-- name: GetWebhook :one
 SELECT id, url, events, enabled, secret, created_at FROM webhooks WHERE id = $1
 `
@@ -2937,71 +2920,6 @@ func (q *Queries) ListBookInvoices(ctx context.Context, arg ListBookInvoicesPara
 			&i.BuyerName,
 			&i.ClientID,
 			&i.Status,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listClientInvoices = `-- name: ListClientInvoices :many
-SELECT i.id, i.status, i.number, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
-    i.buyer_name, i.buyer_reference, i.client_id, i.in_portal,
-    ARRAY(SELECT p.name FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::text[] AS names,
-    ARRAY(SELECT coalesce(p.month, '0001-01-01') FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::date[] AS months,
-    coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
-FROM invoices i
-WHERE i.client_id = $1
-ORDER BY i.number DESC NULLS FIRST, i.id DESC
-`
-
-type ListClientInvoicesRow struct {
-	ID             int64
-	Status         string
-	Number         *int32
-	IssuedOn       *time.Time
-	DueOn          *time.Time
-	PaidOn         *time.Time
-	TaxRateBp      int32
-	TaxLabel       string
-	BuyerName      string
-	BuyerReference string
-	ClientID       int64
-	InPortal       bool
-	Names          []string
-	Months         []time.Time
-	SubtotalPence  int64
-}
-
-func (q *Queries) ListClientInvoices(ctx context.Context, clientID int64) ([]ListClientInvoicesRow, error) {
-	rows, err := q.db.Query(ctx, listClientInvoices, clientID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListClientInvoicesRow{}
-	for rows.Next() {
-		var i ListClientInvoicesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Status,
-			&i.Number,
-			&i.IssuedOn,
-			&i.DueOn,
-			&i.PaidOn,
-			&i.TaxRateBp,
-			&i.TaxLabel,
-			&i.BuyerName,
-			&i.BuyerReference,
-			&i.ClientID,
-			&i.InPortal,
-			&i.Names,
-			&i.Months,
-			&i.SubtotalPence,
 		); err != nil {
 			return nil, err
 		}
@@ -3650,6 +3568,7 @@ SELECT i.id, i.status, i.number, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp
     ARRAY(SELECT coalesce(p.month, '0001-01-01') FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::date[] AS months,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i
+WHERE $1::bigint IS NULL OR i.client_id = $1
 ORDER BY i.number DESC NULLS FIRST, i.id DESC
 `
 
@@ -3672,8 +3591,8 @@ type ListInvoicesRow struct {
 }
 
 // Months and names go together. A fixed price has no month, which is the year 1.
-func (q *Queries) ListInvoices(ctx context.Context) ([]ListInvoicesRow, error) {
-	rows, err := q.db.Query(ctx, listInvoices)
+func (q *Queries) ListInvoices(ctx context.Context, client *int64) ([]ListInvoicesRow, error) {
+	rows, err := q.db.Query(ctx, listInvoices, client)
 	if err != nil {
 		return nil, err
 	}
@@ -3701,6 +3620,31 @@ func (q *Queries) ListInvoices(ctx context.Context) ([]ListInvoicesRow, error) {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listJoinable = `-- name: ListJoinable :many
+SELECT id FROM invoices WHERE client_id = $1 AND status = 'draft' AND joins AND in_portal ORDER BY id
+`
+
+// The drafts that new charges could join, oldest first.
+func (q *Queries) ListJoinable(ctx context.Context, clientID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listJoinable, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -4762,6 +4706,57 @@ func (q *Queries) ListToCheck(ctx context.Context, arg ListToCheckParams) ([]Lis
 	for rows.Next() {
 		var i ListToCheckRow
 		if err := rows.Scan(&i.InvoiceID, &i.RemoteID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUninvoiced = `-- name: ListUninvoiced :many
+SELECT DISTINCT ON (p.agreement_id, p.month) p.agreement_id, c.name AS client_name, p.name, p.month, i.id, i.status, i.number
+FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id JOIN clients c ON c.id = i.client_id
+WHERE i.status = 'void' AND i.issued_on > $1::date AND p.drafted_at IS NOT NULL
+  AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
+      WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
+  AND NOT EXISTS (SELECT 1 FROM invoice_parts o
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+ORDER BY p.agreement_id, p.month, i.id DESC
+`
+
+type ListUninvoicedRow struct {
+	AgreementID int64
+	ClientName  string
+	Name        string
+	Month       *time.Time
+	ID          int64
+	Status      string
+	Number      *int32
+}
+
+// Every month and fixed price that is on a void invoice and no other, unless
+// it was opened again since.
+func (q *Queries) ListUninvoiced(ctx context.Context, after time.Time) ([]ListUninvoicedRow, error) {
+	rows, err := q.db.Query(ctx, listUninvoiced, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUninvoicedRow{}
+	for rows.Next() {
+		var i ListUninvoicedRow
+		if err := rows.Scan(
+			&i.AgreementID,
+			&i.ClientName,
+			&i.Name,
+			&i.Month,
+			&i.ID,
+			&i.Status,
+			&i.Number,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -6142,7 +6137,7 @@ func (q *Queries) SetImportUndone(ctx context.Context, arg SetImportUndoneParams
 }
 
 const setInvoiceOptions = `-- name: SetInvoiceOptions :exec
-UPDATE invoices SET in_portal = $2, joins = $3 WHERE id = $1
+UPDATE invoices SET in_portal = $2, joins = $3, revision = revision + (status = 'draft')::integer WHERE id = $1
 `
 
 type SetInvoiceOptionsParams struct {
@@ -6151,6 +6146,7 @@ type SetInvoiceOptionsParams struct {
 	Joins    bool
 }
 
+// Whoever issues a draft has to have seen how they are set.
 func (q *Queries) SetInvoiceOptions(ctx context.Context, arg SetInvoiceOptionsParams) error {
 	_, err := q.db.Exec(ctx, setInvoiceOptions, arg.ID, arg.InPortal, arg.Joins)
 	return err
@@ -6978,4 +6974,23 @@ func (q *Queries) UsedByMonth(ctx context.Context, ids []int64) ([]UsedByMonthRo
 		return nil, err
 	}
 	return items, nil
+}
+
+const wasHidden = `-- name: WasHidden :one
+SELECT coalesce((SELECT NOT i.in_portal FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
+    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM $2::date AND i.status = 'void'
+    ORDER BY i.id DESC LIMIT 1), false)::boolean
+`
+
+type WasHiddenParams struct {
+	AgreementID int64
+	Month       *time.Time
+}
+
+// Whether a month or a fixed price was last on an invoice that was hidden.
+func (q *Queries) WasHidden(ctx context.Context, arg WasHiddenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, wasHidden, arg.AgreementID, arg.Month)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

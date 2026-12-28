@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +17,17 @@ import (
 type MonthEnd struct {
 	Month billing.Month  `json:"month"` // the latest month to have finished
 	Items []MonthEndItem `json:"items"`
+	// Uninvoiced is whatever else was on an invoice that was voided in the
+	// last year or so, and is on no other.
+	Uninvoiced []Uninvoiced `json:"uninvoiced"`
+}
+
+// Uninvoiced is a closed month or a fixed price whose invoice was voided.
+type Uninvoiced struct {
+	AgreementID int64      `json:"agreementId"`
+	ClientName  string     `json:"clientName"`
+	Name        string     `json:"name"`
+	Invoice     InvoiceRef `json:"invoice"`
 }
 
 // MonthEndItem is one agreement's month: ready to close, or already closed.
@@ -66,7 +78,7 @@ func (l *ledger) month(m billing.Month) (billing.Window, billing.MonthLine, erro
 // MonthEnd lists every agreement with a finished month to close, then those
 // whose latest month is closed.
 func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
-	out := MonthEnd{Month: a.today().In().Add(-1), Items: []MonthEndItem{}}
+	out := MonthEnd{Month: a.today().In().Add(-1), Items: []MonthEndItem{}, Uninvoiced: []Uninvoiced{}}
 	ledgers, err := a.ledgers(ctx, nil)
 	if err != nil {
 		return out, err
@@ -91,7 +103,17 @@ func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 		}
 	}
 	out.Items = append(out.Items, closed...)
-	return out, nil
+	rows, err := a.q.ListUninvoiced(ctx, a.today().AddDays(-400).Time())
+	for _, r := range rows {
+		month := monthPtr(r.Month)
+		shown := slices.ContainsFunc(out.Items, func(i MonthEndItem) bool {
+			return i.Agreement.ID == r.AgreementID && month != nil && i.Month == *month
+		})
+		if !shown {
+			out.Uninvoiced = append(out.Uninvoiced, Uninvoiced{r.AgreementID, r.ClientName, partLabel(r.Name, month), InvoiceRef{r.ID, r.Status, r.Number}})
+		}
+	}
+	return out, err
 }
 
 func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (MonthEndItem, error) {
