@@ -367,14 +367,23 @@ func (e *exporter) agreements(r app.AgreementReport) {
 		{Title: "Earned per hour", Kind: workbook.PerHour, Of: "Total before tax", By: "Hours used"},
 		{Title: "Months still open", Kind: workbook.Number},
 	}
+	about := "Hours and fees for each agreement"
+	if r.Elsewhere {
+		about += ". Months invoiced elsewhere, before Hoursettle, are left out"
+		columns = append(columns, workbook.Column{Title: "Months left out, invoiced elsewhere", Kind: workbook.Number, Width: 20})
+	}
 	rows := [][]any{}
 	for _, a := range r.Rows {
-		rows = append(rows, []any{
+		row := []any{
 			a.ClientName, a.Name, kindNames[a.Kind], allowed(a.Unlimited, a.Allowed), a.Used, a.Billed, a.Waived,
 			a.Fees, a.Extra, a.Fees + a.Extra, nil, a.Open,
-		})
+		}
+		if r.Elsewhere {
+			row = append(row, a.Elsewhere)
+		}
+		rows = append(rows, row)
 	}
-	e.add("Agreements", "Hours and fees for each agreement", columns, rows)
+	e.add("Agreements", about, columns, rows)
 }
 
 func (e *exporter) agreementMonths(r app.AgreementReport) {

@@ -43,6 +43,7 @@ const margin = (r: ProfitRow) => (r.uncostedMinutes || r.invoicedPence <= 0 ? ''
 const gaps = (r: ProfitRow) =>
   [
     r.openMonths && `${r.openMonths} ${r.openMonths === 1 ? 'month' : 'months'} not invoiced yet`,
+    r.movedMonths && `${r.movedMonths} ${r.movedMonths === 1 ? 'month' : 'months'} invoiced elsewhere`,
     r.fixedPence && `${money(r.fixedPence)} fixed price not invoiced yet`,
     r.fixedElsewherePence && `${money(r.fixedElsewherePence)} fixed price invoiced in other months`,
     r.fixedOverlapPence && `${money(r.fixedOverlapPence)} fixed price also worked on in other months`,

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -58,6 +59,9 @@ type AgreementInput struct {
 	// Replaces is an agreement that ends the day before this one starts, and
 	// hands over its projects.
 	Replaces *int64 `json:"replaces"`
+	// InvoicedFrom is the first month to invoice, if the ones before it were
+	// invoiced somewhere else.
+	InvoicedFrom *billing.Month `json:"invoicedFrom"`
 }
 
 // Limits on what can be entered. They are far beyond any real agreement, and
@@ -110,6 +114,13 @@ func (in *AgreementInput) normalise() error {
 	}
 	in.Terms.From = in.Start
 	normaliseTerms(in.Kind, &in.Terms)
+	if !hasMonths(in.Kind) {
+		in.InvoicedFrom = nil
+	}
+	var err error
+	if in.InvoicedFrom, err = invoicedFrom(in.InvoicedFrom, in.Start); err != nil {
+		return err
+	}
 
 	switch in.Kind {
 	case PayAsYouGo:
@@ -133,6 +144,155 @@ func (in *AgreementInput) normalise() error {
 		}
 	}
 	return nil
+}
+
+// invoicedFrom checks the first month to invoice. It is nil if that is the
+// first month there is. It can be after the end, if none of it is invoiced here.
+func invoicedFrom(m *billing.Month, start billing.Date) (*billing.Month, error) {
+	switch {
+	case m == nil || !m.After(start.In()):
+		return nil, nil
+	case m.Year > latestYear:
+		return nil, invalid("Check the first month to invoice. It is after %d.", latestYear)
+	}
+	return m, nil
+}
+
+func monthTime(m *billing.Month) *time.Time {
+	if m == nil {
+		return nil
+	}
+	return new(m.First().Time())
+}
+
+// SetInvoicedFrom says which month is the first to invoice here, for an
+// agreement that nothing has been closed for yet.
+func (a *App) SetInvoicedFrom(ctx context.Context, id int64, m *billing.Month) error {
+	return a.tx(ctx, func(q *store.Queries) error {
+		others, err := lockWithOld(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		l, err := loadLedger(ctx, q, id)
+		if err != nil {
+			return missing(err, "agreement")
+		}
+		if err := a.quietly(ctx, q, l, func() error { return a.setInvoicedFrom(ctx, q, l, m) }); err != nil {
+			return err
+		}
+		return a.takeOver(ctx, q, others)
+	})
+}
+
+// lockWithOld locks an agreement, and any others that could take over the time
+// that it has because that was imported as already billed. It returns those.
+func lockWithOld(ctx context.Context, q *store.Queries, id int64) ([]int64, error) {
+	projects, err := q.ShareProjectsOfBilled(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[int64]bool{id: true}
+	for _, p := range projects {
+		if p.AgreementID != nil {
+			ids[*p.AgreementID] = true
+		}
+	}
+	list, err := withReplaced(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := q.LockAgreements(ctx, list); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list, func(other int64) bool { return other == id }), nil
+}
+
+// takeOver lets agreements that are locked have time that counts nowhere now.
+func (a *App) takeOver(ctx context.Context, q *store.Queries, ids []int64) error {
+	for _, id := range ids {
+		moved, err := a.placeOld(ctx, q, id)
+		if err != nil || moved == "" {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		l, err := loadLedger(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if err := a.record(ctx, q, AreaBilling, "Changed the hours of %s%s", l, moved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) setInvoicedFrom(ctx context.Context, q *store.Queries, l *ledger, m *billing.Month) error {
+	id := l.row.ID
+	if !hasMonths(l.row.Kind) {
+		return invalid("This type of agreement is not invoiced by the month.")
+	}
+	if l.lastClosed != nil {
+		return conflict("%s is closed. Reopen every closed month before you change this.", formatMonth(*l.lastClosed))
+	}
+	m, err := invoicedFrom(m, billing.DateOf(l.row.StartDate))
+	if err != nil {
+		return err
+	}
+	if err := q.SetInvoicedFrom(ctx, store.SetInvoicedFromParams{ID: id, InvoicedFrom: monthTime(m)}); err != nil {
+		return err
+	}
+	l.row.InvoicedFrom = monthTime(m)
+	if err := q.PutTimeBack(ctx, store.PutTimeBackParams{AgreementID: id, InvoicedFrom: l.nextToClose().First().Time()}); err != nil {
+		return err
+	}
+	moved, err := l.placeBilled(ctx, q)
+	if err != nil {
+		return err
+	}
+	if err := a.record(ctx, q, AreaBilling, "Set %s as the first month to invoice for %s%s", formatMonth(l.nextToClose()), l, moved); err != nil {
+		return err
+	}
+	// There is nothing left to agree about a period that is not charged here.
+	if r := l.waiting(); r != nil && l.agreement().Elsewhere(monthOf(r.LastMonth)) {
+		return a.withdraw(ctx, q, l, *r) // last, as it changes emails
+	}
+	return nil
+}
+
+// placeBilled makes time that was imported as already billed count, if it is
+// from a month that was invoiced elsewhere, and not if it is from any other. It
+// returns what that changed, to put after what caused it. Call it whenever a
+// project gets an agreement, or an agreement other months. Once a month has been
+// closed, it waits until that is reopened.
+func (l *ledger) placeBilled(ctx context.Context, q *store.Queries) (string, error) {
+	if !hasMonths(l.row.Kind) || l.lastClosed != nil {
+		return "", nil
+	}
+	n, err := q.PlaceBilledTime(ctx, store.PlaceBilledTimeParams{
+		ID: l.row.ID, InvoicedFrom: l.nextToClose().First().Time(), FirstDay: l.row.StartDate, LastDay: l.row.EndDate,
+	})
+	switch {
+	case n.Added > 0:
+		return fmt.Sprintf(", and counted %s that had been imported as already billed", formatMinutes(billing.Minutes(n.Added))), err
+	case n.Removed > 0:
+		return fmt.Sprintf(", and left out %s that had been imported as already billed", formatMinutes(billing.Minutes(n.Removed))), err
+	}
+	return "", err
+}
+
+// placeOld is placeBilled for an agreement that is locked, but not loaded.
+func (a *App) placeOld(ctx context.Context, q *store.Queries, id int64) (moved string, err error) {
+	l, err := loadLedger(ctx, q, id)
+	if err != nil {
+		return "", err
+	}
+	err = a.quietly(ctx, q, l, func() error {
+		moved, err = l.placeBilled(ctx, q)
+		return err
+	})
+	return moved, err
 }
 
 func normaliseTerms(kind string, t *Terms) {
@@ -165,6 +325,7 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		ClientID: in.ClientID, Name: in.Name, Kind: in.Kind,
 		StartDate: in.Start.Time(), EndDate: timePtr(in.End), WindowMonths: in.WindowMonths,
 		BillOverage: in.BillOverage, CarryUnused: in.CarryUnused, CarryCapMinutes: (*int64)(in.CarryCap), ReplacesID: in.Replaces,
+		InvoicedFrom: monthTime(in.InvoicedFrom),
 	}
 	if in.Kind == Fixed {
 		p.FixedFeePence, p.EstimateMinutes = (*int64)(&in.FixedFee), (*int64)(in.Estimate)
@@ -194,6 +355,9 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 			return 0, err
 		}
 		p.ReplacedEnd = before
+		if p.InvoicedFrom, err = stillElsewhere(ctx, q, in, datePtr(before)); err != nil {
+			return 0, err
+		}
 	}
 	id, err := q.CreateAgreement(ctx, p)
 	if err != nil {
@@ -214,7 +378,11 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		if err != nil {
 			return 0, err
 		}
-		if err := a.record(ctx, q, AreaBilling, "Moved %s from %s, %s to %s", plural(n, "project"), client.Name, old.Agreement.Name, in.Name); err != nil {
+		moved, err := a.placeOld(ctx, q, id)
+		if err != nil {
+			return 0, err
+		}
+		if err := a.record(ctx, q, AreaBilling, "Moved %s from %s, %s to %s%s", plural(n, "project"), client.Name, old.Agreement.Name, in.Name, moved); err != nil {
 			return 0, err
 		}
 	}
@@ -227,6 +395,22 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 	}
 	in.Block.From = in.Start
 	return id, a.addBlock(ctx, q, l, *in.Block)
+}
+
+// stillElsewhere is the first month to invoice for an agreement that takes over
+// from another. It is no earlier than it was, or months that were invoiced
+// elsewhere would be invoiced again. If all of the old one was, up to the end it
+// had already, that says nothing about the rest of its last month.
+func stillElsewhere(ctx context.Context, q *store.Queries, in AgreementInput, end *billing.Date) (*time.Time, error) {
+	old, err := q.GetAgreement(ctx, *in.Replaces)
+	if err != nil {
+		return nil, missing(err, "agreement")
+	}
+	if m := monthPtr(old.Agreement.InvoicedFrom); m != nil && (end == nil || !end.Before(in.Start) || *m != end.In().Add(1)) && hasMonths(in.Kind) && (in.InvoicedFrom == nil || m.After(*in.InvoicedFrom)) {
+		in.InvoicedFrom = m
+	}
+	m, err := invoicedFrom(in.InvoicedFrom, in.Start)
+	return monthTime(m), err
 }
 
 // moveProjects bills every project under another agreement.
@@ -267,7 +451,18 @@ func (a *App) endForNext(ctx context.Context, q *store.Queries, id int64, next A
 	case l.row.EndDate != nil && !billing.DateOf(*l.row.EndDate).After(last):
 		return l.row.EndDate, nil // it ends by then anyway
 	}
-	return l.row.EndDate, a.quietly(ctx, q, l, func() error { return a.endAgreement(ctx, q, l, &last) })
+	was := l.row.EndDate
+	if hasMonths(l.row.Kind) && hasMonths(next.Kind) && l.lastClosed == nil {
+		// Time that was imported as already billed goes along with its project.
+		if n, err := q.FreeBilledTime(ctx, store.FreeBilledTimeParams{AgreementID: id, LastDay: last.Time(), NextLast: timePtr(next.End)}); err != nil {
+			return nil, err
+		} else if n > 0 {
+			if l, err = loadLedger(ctx, q, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return was, a.quietly(ctx, q, l, func() error { return a.endAgreement(ctx, q, l, &last) })
 }
 
 func termsParams(id int64, t Terms) store.PutTermsParams {
@@ -286,16 +481,14 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 			return missing(err, "agreement")
 		}
 		before := row.Agreement.ReplacesID // which cannot change
-		if before != nil {                 // which was there first, so its ID is lower
+		if before != nil {
 			if _, err := q.LockProjectsOf(ctx, id); err != nil {
 				return err
 			}
-			if _, err := q.LockAgreement(ctx, *before); err != nil {
-				return missing(err, "agreement")
-			}
 		}
-		if _, err := q.LockAgreement(ctx, id); err != nil {
-			return missing(err, "agreement")
+		others, err := lockWithOld(ctx, q, id) // and the one before it
+		if err != nil {
+			return err
 		}
 		l, err := loadLedger(ctx, q, id)
 		if err != nil {
@@ -312,6 +505,12 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 			if err := a.removeBlock(ctx, q, l, b); err != nil {
 				return err
 			}
+		}
+		// Time that came to it by itself is no reason to keep it.
+		none := *l
+		none.row.InvoicedFrom = nil
+		if _, err := none.placeBilled(ctx, q); err != nil {
+			return err
 		}
 		var moved int
 		if before != nil {
@@ -332,7 +531,10 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		} else if err != nil {
 			return err
 		}
-		if err := a.record(ctx, q, AreaBilling, "Deleted the agreement %s", l); err != nil || before == nil {
+		if err := a.record(ctx, q, AreaBilling, "Deleted the agreement %s", l); err != nil {
+			return err
+		}
+		if err := a.takeOver(ctx, q, others); err != nil || before == nil {
 			return err
 		}
 		old, err := loadLedger(ctx, q, *before)
@@ -448,7 +650,7 @@ func (l *ledger) agreement() billing.Agreement {
 		Unlimited:    l.row.Kind == Retainer || !hasMonths(l.row.Kind),
 		WindowMonths: int(l.row.WindowMonths), Overage: billing.AbsorbOverage,
 		CarryCap: (*billing.Minutes)(l.row.CarryCapMinutes), AllowanceOverrides: l.overrides,
-		Extras: l.extras(),
+		Extras: l.extras(), InvoicedFrom: monthPtr(l.row.InvoicedFrom),
 	}
 	if l.row.BillOverage {
 		b.Overage = billing.BillOverage
@@ -476,6 +678,26 @@ func (l *ledger) firstOpen() billing.Month {
 		return l.lastClosed.Add(1)
 	}
 	return monthOf(l.row.StartDate)
+}
+
+// nextToClose is the month to close next. Those that were invoiced elsewhere
+// are closed with the first one that was not.
+func (l *ledger) nextToClose() billing.Month {
+	next := l.firstOpen()
+	if from := monthPtr(l.row.InvoicedFrom); from != nil && from.After(next) {
+		return *from
+	}
+	return next
+}
+
+// settlesFrom is the first month that a close decides anything about. That is
+// the month being closed, unless ones that were invoiced elsewhere go with it.
+func (l *ledger) settlesFrom(w billing.Window) billing.Month {
+	first := l.firstOpen()
+	if !l.row.CarryUnused && w.First.After(first) {
+		return w.First // the periods before it make no difference
+	}
+	return first
 }
 
 // changeAgreement locks an agreement so its time and months stay still, then
@@ -712,10 +934,16 @@ func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end
 	if err := a.endWhileWaiting(ctx, q, l, end); err != nil {
 		return err
 	}
-	if end == nil {
-		return a.record(ctx, q, AreaBilling, "Removed the end date of %s", l)
+	then := *l
+	then.row.EndDate = timePtr(end)
+	moved, err := then.placeBilled(ctx, q) // it may cover more days
+	if err != nil {
+		return err
 	}
-	return a.record(ctx, q, AreaBilling, "Set %s to end on %s", l, formatDate(*end))
+	if end == nil {
+		return a.record(ctx, q, AreaBilling, "Removed the end date of %s%s", l, moved)
+	}
+	return a.record(ctx, q, AreaBilling, "Set %s to end on %s%s", l, formatDate(*end), moved)
 }
 
 // keepsClosed reports whether another end date leaves every closed month as it
@@ -772,6 +1000,8 @@ type MonthView struct {
 	Used     billing.Minutes `json:"usedMinutes"`
 	Variance billing.Minutes `json:"varianceMinutes"`
 	Balance  billing.Minutes `json:"balanceMinutes"`
+	// Elsewhere means it was not invoiced here, but before.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 }
 
 // WindowView is a run of months settled together.
@@ -827,7 +1057,7 @@ func (l *ledger) view(w billing.Window) WindowView {
 		Parts: viewParts(w.Split(0)), Included: w.Included(), Extra: l.agreedExtra(w), CanAsk: l.canAsk(w),
 	}
 	for _, m := range w.Months {
-		v.Months = append(v.Months, MonthView{m.Month, l.closed(m.Month), m.Fee, m.Allowed, m.Used, m.Variance, m.Balance})
+		v.Months = append(v.Months, MonthView{m.Month, l.closed(m.Month), m.Fee, m.Allowed, m.Used, m.Variance, m.Balance, l.agreement().Elsewhere(m.Month)})
 	}
 	return v
 }
@@ -848,6 +1078,8 @@ type AgreementSummary struct {
 	FixedFee     *billing.Pence   `json:"fixedFeePence"`
 	Estimate     *billing.Minutes `json:"estimateMinutes"`
 	Terms        []Terms          `json:"terms"`
+	// InvoicedFrom is the first month invoiced here, if not the first there is.
+	InvoicedFrom *billing.Month `json:"invoicedFrom,omitempty"`
 	// Succeeded is whether another has taken over from it. Only in the list.
 	Succeeded bool `json:"succeeded,omitempty"`
 }
@@ -859,6 +1091,7 @@ func (l *ledger) summary() AgreementSummary {
 		Start: billing.DateOf(r.StartDate), End: datePtr(r.EndDate), WindowMonths: r.WindowMonths,
 		BillOverage: r.BillOverage, CarryUnused: r.CarryUnused, CarryCap: (*billing.Minutes)(r.CarryCapMinutes),
 		FixedFee: (*billing.Pence)(r.FixedFeePence), Estimate: (*billing.Minutes)(r.EstimateMinutes), Terms: l.terms,
+		InvoicedFrom: monthPtr(l.row.InvoicedFrom),
 	}
 }
 

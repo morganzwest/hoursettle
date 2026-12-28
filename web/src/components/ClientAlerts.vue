@@ -38,7 +38,7 @@ async function stop() {
       <p class="min-w-0 wrap-anywhere">
         <RouterLink v-if="named" :to="`/clients/${a.clientId}`" class="font-medium hover:underline">{{ a.clientName }}</RouterLink>{{ named ? ': ' : '' }}{{ a.to }} will be emailed {{ day(a.on) }}. {{ a.agreementName }}: {{ about(a) }}.
       </p>
-      <Button v-if="a.canStop" variant="outline" size="sm" :aria-label="`Do not email ${a.clientName} about ${a.agreementName}`" @click="ask(a)">Do not send</Button>
+      <Button v-if="a.canStop" variant="outline" size="sm" :aria-label="`Do not send ${a.clientName} the email about ${a.agreementName}`" @click="ask(a)">Do not send</Button>
     </li>
   </ul>
   <ConfirmDialog

@@ -30,6 +30,10 @@ type Window struct {
 	// Balance is time used, less time allowed, less CarriedIn.
 	Balance Minutes
 
+	// Elsewhere means that all of it was invoiced somewhere else, so nothing
+	// is Billed however far over it is.
+	Elsewhere bool
+
 	// Settled is false while the window still has months to run. The fields
 	// below stay zero until then.
 	Settled bool
@@ -102,8 +106,9 @@ func (a Agreement) window(first Month, carriedIn Minutes, used map[Month]Minutes
 	if w.Last.After(through) {
 		return w
 	}
-	w.Settled = true
+	w.Settled, w.Elsewhere = true, a.Elsewhere(w.Last)
 	switch {
+	case w.Balance > 0 && w.Elsewhere:
 	case w.Balance > 0 && a.Overage == AbsorbOverage:
 		w.Absorbed = w.Balance
 	case w.Balance > 0:

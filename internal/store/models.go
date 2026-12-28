@@ -45,6 +45,7 @@ type Agreement struct {
 	AlertsReady     bool
 	ReplacesID      *int64
 	ReplacedEnd     *time.Time
+	InvoicedFrom    *time.Time
 }
 
 type AgreementTerm struct {
@@ -412,6 +413,13 @@ type Passkey struct {
 	LastUsedAt   *time.Time
 }
 
+type PastWaiver struct {
+	AgreementID int64
+	Month       time.Time
+	Minutes     int64
+	Reason      string
+}
+
 type Payment struct {
 	ID            pgtype.UUID
 	InvoiceID     *int64
@@ -567,17 +575,18 @@ type TeamMember struct {
 }
 
 type TimeEntry struct {
-	ID          int64
-	UserID      int64
-	ProjectID   int64
-	AgreementID *int64
-	WorkedOn    time.Time
-	CountsIn    time.Time
-	Minutes     int64
-	Description string
-	CreatedAt   time.Time
-	ImportID    *int64
-	ImportKey   []byte
+	ID           int64
+	UserID       int64
+	ProjectID    int64
+	AgreementID  *int64
+	WorkedOn     time.Time
+	CountsIn     time.Time
+	Minutes      int64
+	Description  string
+	CreatedAt    time.Time
+	ImportID     *int64
+	ImportKey    []byte
+	BilledBefore bool
 }
 
 type TimeSetting struct {

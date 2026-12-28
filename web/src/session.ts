@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { api } from './api'
+import { leaveTo, mayLeave } from './leaving'
 import type { Role, Scope, Session, TeamKind } from './types'
 
 export const session = ref<Session | null>(null)
@@ -16,7 +17,8 @@ export async function loadSession(): Promise<Session> {
 }
 
 export async function signOut(next = '') {
+  if (!(await mayLeave())) return // first, as nothing can be saved afterwards
   await api.post('/logout')
   // A full load clears everything the last person was looking at.
-  location.assign('/login' + (next && '?next=' + encodeURIComponent(next)))
+  leaveTo('/login' + (next && '?next=' + encodeURIComponent(next)))
 }

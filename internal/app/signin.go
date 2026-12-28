@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexedwards/argon2id"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/morganzwest/hoursettle/internal/store"
@@ -290,7 +289,7 @@ func (a *App) Login(ctx context.Context, email, password string) (User, error) {
 	if row.PasswordHash != nil {
 		hash = *row.PasswordHash
 	}
-	match, err := argon2id.ComparePasswordAndHash(password, hash)
+	match, err := matches(ctx, password, hash)
 	if err != nil {
 		return User{}, err
 	}
@@ -309,7 +308,7 @@ func (a *App) ChangePassword(ctx context.Context, u User, current, next string) 
 	} else if err != nil {
 		return u, err
 	}
-	hash, err := hashPassword(next)
+	hash, err := hashPassword(ctx, next)
 	if err != nil {
 		return u, err
 	}
@@ -380,6 +379,19 @@ func (a *App) ResetSignIn(ctx context.Context, id int64) error {
 		}
 		return errors.Join(q.DeletePasskeysOf(ctx, id), q.DeleteAuthenticator(ctx, id), q.DeleteRecoveryCodes(ctx, id), q.SignOutEverywhere(ctx, id),
 			a.record(ctx, q, AreaPeople, "Removed the passkeys and authenticator app of %s", row.Name))
+	})
+}
+
+// SignOutEveryone ends every session, of staff and of clients, and cancels every
+// invite and password link. A backup that is restored brings old ones back.
+func (a *App) SignOutEveryone(ctx context.Context) error {
+	return a.tx(ctx, func(q *store.Queries) error {
+		for _, forget := range []func(context.Context) error{q.DeleteSessions, q.DeleteLinks, q.DeleteEveryContactReset, q.ForgetContactLinks} {
+			if err := forget(ctx); err != nil {
+				return err
+			}
+		}
+		return a.record(ctx, q, AreaAccess, "Signed everyone out, and cancelled every invite and password link")
 	})
 }
 

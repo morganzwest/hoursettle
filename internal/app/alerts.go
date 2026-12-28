@@ -116,7 +116,7 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 	}
 	out := []measure{}
 	for i, w := range windows {
-		if l.closed(w.Last) {
+		if l.closed(w.Last) || w.Elsewhere {
 			continue
 		}
 		last := w.Last.Last()

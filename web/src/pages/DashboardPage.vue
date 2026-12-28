@@ -80,7 +80,7 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
       <Button size="sm" as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
     </div>
 
-    <EmptyState v-if="!data.clients.length" title="No clients yet" :description="team ? 'Clients appear here once they are given to this team.' : 'Add a client, then a retainer or a project for them.'">
+    <EmptyState v-if="!data.clients.length" title="No clients yet" :description="team ? 'Clients appear here once they are given to this team.' : 'Add a client, then an agreement or a project for them.'">
       <Button v-if="can('billing')" as-child><RouterLink to="/clients">Go to clients</RouterLink></Button>
     </EmptyState>
     <div v-else class="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_18rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]">

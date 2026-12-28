@@ -520,3 +520,44 @@ func TestNumberForAnAddress(t *testing.T) {
 		t.Error("started signing in with a passkey")
 	}
 }
+
+// Checking a password takes a lot of memory, and lets somebody at an open
+// session guess, so neither staff nor clients can do it quickly.
+func TestOwnPasswordCannotBeGuessed(t *testing.T) {
+	w := newWorld(t, "2026-02-10")
+	priya := w.admin()
+	client := priya.add("/api/clients", obj{"name": "Harbour"})
+	ana := priya.contact(client, "ana@example.com")
+	for who, path := range map[*person]string{w.join(priya, "sam@example.com", "member"): "/api/account/password", ana: "/api/portal/password"} {
+		for range 5 {
+			who.call("POST", path, obj{"current": "not this one", "new": password}, 422)
+		}
+		who.call("POST", path, obj{"current": password, "new": password}, 429)
+	}
+}
+
+// After a backup is restored, whoever could get in with what was in it has to
+// sign in again, and no old link works.
+func TestSignOutEveryone(t *testing.T) {
+	w := newWorld(t, "2026-02-10")
+	priya := w.admin()
+	client := priya.add("/api/clients", obj{"name": "Harbour"})
+	priya.contact(client, "ana@example.com") // so that the portal is on
+	invite := at(priya.call("POST", "/api/invites", obj{"email": "kim@example.com", "role": "member"}, 200), "secret").(string)
+	w.visitor().get("/api/links/" + invite)
+	reset := at(priya.call("POST", "/api/clients/"+client+"/contacts", obj{"name": "Bo", "email": "bo@example.com"}, 200), "secret").(string)
+	w.visitor().get("/api/portal/links/" + reset)
+	// Tests keep sessions in memory, so this one stands for the real ones.
+	if _, err := w.pool.Exec(t.Context(), `INSERT INTO sessions VALUES ('one', '', now() + interval '1 day')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.app.SignOutEveryone(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := w.pool.QueryRow(t.Context(), `SELECT count(*) FROM sessions`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d sessions left, %v", left, err)
+	}
+	w.visitor().call("GET", "/api/links/"+invite, nil, 404)
+	w.visitor().call("GET", "/api/portal/links/"+reset, nil, 404)
+}

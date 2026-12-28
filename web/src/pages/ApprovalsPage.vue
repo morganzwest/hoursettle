@@ -7,6 +7,7 @@ import ApprovalRow from '../components/ApprovalRow.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import { features, loadTodo, range } from '../time'
 import type { ApprovalDetail, Approvals, ApprovalWeek } from '../types'
 
@@ -74,7 +75,8 @@ async function decided(w: ApprovalWeek) {
     <template #badges><span v-if="data?.submitted.length" class="ml-1.5 whitespace-nowrap text-muted-foreground">{{ data.submitted.length }} waiting</span></template>
   </PageHeader>
   <ErrorNote class="mb-3" :message="error || otherError" />
-  <EmptyState v-if="!features.approver" title="Nothing to approve" description="Weekly approval is off, or you do not lead a team." />
+  <PageLoading v-if="!data && !error" />
+  <EmptyState v-else-if="!features.approver" title="Nothing to approve" description="Weekly approval is off, or you do not lead a team." />
   <div v-else-if="data" ref="page" class="space-y-3">
     <EmptyState v-if="empty" title="Nothing is waiting" description="Weeks show here when people submit them." />
     <Card v-if="data.other" class="gap-1">

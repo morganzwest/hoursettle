@@ -121,23 +121,23 @@ Every route in the API needs exactly one scope. A test tries each of them as eac
 |---|---|---|
 | Work | Own time, assigned projects, own account | Everyone |
 | Clients | Dashboards, clients and teams, limited to the clients of their own teams | Anyone on a team, managers, admins |
-| Billing | Every client, agreements, projects, teams, month end, invoices | Managers, admins |
-| Admin | People, roles, company details, time settings, email, the client portal, online payment, costs and profit, authentication, activity | Admins |
+| Billing | Every client, agreements, projects, teams, month end, invoices, reports and import | Managers, admins |
+| Admin | People, roles, company details, time settings, email, the client portal, online payment, connections, costs and profit, authentication, activity | Admins |
 | Portal | One client's own time and invoices, as far as the portal's settings allow. Answering requests for extra hours, and paying | That client's contacts, who have no other access |
 
 ### Teams
 
 - A team is either **sales** or **customer success**, and has members and leads.
 - A client can be given to several teams. On each team, one person can look after it.
-- Members see the team's dashboard and its clients: hours, projects, retainers, latest work and what needs attention.
+- Members see the team's dashboard and its clients: hours, projects, agreements, latest work and what needs attention.
 - Each team either sees money or does not. If it does, its members can open the agreements and invoices of its clients, but not change them.
 - A lead chooses who on the team looks after each client. Only a manager can give a client to a team or take it away.
 
 A client needs attention when it is over its hours, is heading over them, has used 85% of them, has an agreement or prepaid hours ending within 60 days, has had no work for 30 days, or has no agreement.
 
-### Clients, retainers and projects
+### Clients, agreements and projects
 
-A client can have any number of retainers and projects. A project either counts towards one of the client's retainers, has its own fixed price, or is not billed.
+A client can have any number of agreements and projects. A project either counts towards one of the client's agreements, has its own fixed price, or is not billed.
 
 ### By role
 
@@ -178,9 +178,10 @@ Everything here is set on the Authentication page, and everything but passwords 
 3. While closing, the manager can waive some or all of the overage, with a reason that is kept private.
 4. Hoursettle drafts an invoice for that agreement and month, with the monthly fee and, at the end of a window, any overage.
 5. The invoice includes the month-by-month variance table, so the client can see why they are being charged.
-6. The manager issues it, which gives it the next number and fixes its contents, then emails it or downloads it as a PDF, and later marks it paid.
+6. If the invoice would have no address or payment details on it, Hoursettle says so first.
+7. The manager issues it, which gives it the next number and fixes its contents, then emails it or downloads it as a PDF, and later marks it paid.
 
-A mistake can be undone. The latest closed month of an agreement can be reopened, which discards its draft. If the invoice was already issued, it has to be voided first, and its number is never used again.
+A mistake can be undone. The latest closed month of an agreement can be reopened, which discards its draft. What was waived is offered again when it is closed. If the invoice was already issued, it has to be voided first, and its number is never used again.
 
 Nothing goes to a client automatically unless an admin turns on late payment reminders or alerts about hours. Invoices carry one optional tax rate, so VAT works without being required.
 
@@ -353,6 +354,6 @@ Each installation serves one company, so there is no `accounts` table.
 | Part payments, and invoices that start in Xero or QuickBooks | An invoice is paid or it is not. The accounts can say more |
 | Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |
-| Credit notes, part payments | A wrong invoice is voided and issued again. An invoice is paid in full or not at all |
+| Credit notes | A wrong invoice is voided and issued again |
 | Codes, passkeys or SSO for clients' contacts | They sign in with a password |
 | Several currencies | GBP only |

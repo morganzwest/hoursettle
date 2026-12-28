@@ -391,6 +391,13 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 			// Without months to close, finished ones count.
 			used := map[billing.Month]billing.Minutes{}
 			last := l.lastClosed
+			if next := l.nextToClose(); l.agreement().Elsewhere(next.Add(-1)) {
+				// Those invoiced elsewhere are as good as closed, if they are over.
+				if now := today.In(); now.Before(next) {
+					next = now
+				}
+				last = new(next.Add(-1))
+			}
 			if !hasMonths(l.row.Kind) {
 				m := today.In().Add(-1)
 				last = &m
@@ -405,7 +412,9 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 			shown.days = slices.DeleteFunc(slices.Clone(l.days), func(d billing.Day) bool { return last == nil || d.Counts.After(*last) })
 			// Hours that have expired since are gone, whatever was worked.
 			if hasMonths(l.row.Kind) {
-				today = l.firstOpen().First()
+				if today = l.firstOpen().First(); last != nil {
+					today = last.Add(1).First()
+				}
 			}
 			l = &shown
 		}

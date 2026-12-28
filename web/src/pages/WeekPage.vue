@@ -308,7 +308,7 @@ const remove = () =>
         <button
           class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm whitespace-nowrap md:h-8 md:py-0 md:max-lg:px-1 outline-none hover:bg-muted/60 focus-visible:bg-muted"
           :class="[d.date === form.date && 'shadow-[inset_0_-2px_0_var(--primary)]', d.slim && 'text-muted-foreground']"
-          :aria-label="`Log time on ${longDate(d.date)}`"
+          :aria-label="`${shortWeekday(d.date)} ${dayNumber(d.date)}${d.total ? ` ${clock(d.total)}` : ''}, log time on ${longDate(d.date)}`"
           :aria-pressed="d.date === form.date"
           @click="addTo(d.date)"
         >
@@ -394,7 +394,7 @@ const remove = () =>
               <Button type="button" variant="destructive" size="sm" :disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined" @click="remove">Delete this entry</Button>
             </template>
             <Button v-else-if="form.meeting" type="button" variant="outline" size="sm" @click="cancel">Cancel</Button>
-            <span v-if="!form.id && projects && !options.length">You are not on any projects yet. Ask a manager to add you to one.</span>
+            <span v-if="!form.id && projects && !options.length"><template v-if="can('billing')">There are no projects yet. <RouterLink to="/projects" class="underline underline-offset-4">Add one</RouterLink> to log time to it.</template><template v-else>You are not on any projects yet. Ask a manager to add you to one.</template></span>
           </div>
           <ErrorNote class="col-span-full" :message="error" />
         </CardContent>

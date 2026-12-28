@@ -503,9 +503,11 @@ type KeyAgreement struct {
 	Start      billing.Date   `json:"start"`
 	End        *billing.Date  `json:"end"`
 	LastClosed *billing.Month `json:"lastClosedMonth"`
-	FixedFee   *billing.Pence `json:"fixedFeePence"`
-	Terms      []KeyTerms     `json:"terms"`
-	Prepaid    *KeyPrepaid    `json:"prepaid"` // null for any other kind
+	// InvoicedFrom is null if every month there is was invoiced here.
+	InvoicedFrom *billing.Month `json:"invoicedFromMonth"`
+	FixedFee     *billing.Pence `json:"fixedFeePence"`
+	Terms        []KeyTerms     `json:"terms"`
+	Prepaid      *KeyPrepaid    `json:"prepaid"` // null for any other kind
 }
 
 // KeyPrepaid is how prepaid hours stand today.
@@ -556,7 +558,7 @@ func (a *App) KeyAgreements(ctx context.Context) ([]KeyAgreement, error) {
 	for _, l := range list {
 		g := KeyAgreement{
 			ID: l.row.ID, ClientID: l.row.ClientID, Name: l.row.Name, Kind: l.row.Kind, Start: billing.DateOf(l.row.StartDate),
-			End: datePtr(l.row.EndDate), LastClosed: l.lastClosed, FixedFee: (*billing.Pence)(l.row.FixedFeePence), Terms: []KeyTerms{},
+			End: datePtr(l.row.EndDate), LastClosed: l.lastClosed, InvoicedFrom: monthPtr(l.row.InvoicedFrom), FixedFee: (*billing.Pence)(l.row.FixedFeePence), Terms: []KeyTerms{},
 		}
 		if l.row.Kind == Prepaid {
 			g.Prepaid = l.keyPrepaid(a.today()) // and it has no terms

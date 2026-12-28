@@ -16,6 +16,7 @@ import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoicePortalSwitch from '../components/InvoicePortalSwitch.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import PaymentNote from '../components/PaymentNote.vue'
 import { invoiceNumber, listed, words } from '../format'
 import { can, session } from '../session'
@@ -25,12 +26,13 @@ const props = defineProps<{ id: string }>()
 const router = useRouter()
 const path = '/invoices/' + props.id
 const loading = useLoad(async () => {
-  const billing = can('billing')
+  // The invoice is still worth showing without these.
+  const absent: string[] = []
+  const beside = <T,>(what: string, from: string) => can('billing') ? api.get<T>(path + from).catch(() => void absent.push(what)) : undefined
   const [inv, emails, book, payments] = await Promise.all([
-    api.get<Invoice>(path), billing ? api.get<InvoiceEmails>(path + '/email') : null, billing ? api.get<InvoiceBook>(path + '/books') : null,
-    billing ? api.get<Payment[]>(path + '/payments') : [],
+    api.get<Invoice>(path), beside<InvoiceEmails>('email', '/email'), beside<InvoiceBook>('the accounts', '/books'), beside<Payment[]>('online payments', '/payments'),
   ])
-  return { inv, emails, book, payments }
+  return { inv, emails, book, payments: payments ?? [], absent }
 })
 const { data, error: loadError, reload } = loading
 const watchAgain = useWatching(loading, (d) =>
@@ -50,6 +52,9 @@ const voidThere = computed(() => {
   return there + (b?.old.length ? `It stays in ${listed(b.old.map((o) => `${o.service} for ${o.name}`))}, which is no longer connected. Void it there yourself. ` : '')
 })
 
+/** What a client would look for on an invoice, and would not find. */
+const lacks = computed(() => (inv.value?.status !== 'draft' ? [] : [!inv.value.sellerAddress.trim() && 'your address', inv.value.totalPence > 0 && !inv.value.paymentDetails.trim() && 'payment details'].filter((s) => s !== false)))
+const bare = ref(false)
 const { busy, error, run } = useAction()
 const voiding = ref(false)
 const paying = ref(false)
@@ -72,6 +77,7 @@ const issue = async () => {
   })
   keepFocus()
 }
+const proceed = () => (emails.value?.on ? (mailing.value = true) : issue())
 const redraft = () => run(async () => {
   const { id, leftOut } = await api.post<InvoiceRef & { leftOut: string[] }>(path + '/redraft')
   await router.push(`/invoices/${id}`)
@@ -103,7 +109,7 @@ const actions = computed<[string, () => unknown][]>(() => {
   const status = inv.value?.status
   const email = emails.value?.on
   if (!status) return []
-  if (status === 'draft') return can('billing') ? [['Edit', () => (editing.value = true)], ['Issue invoice', email ? () => (mailing.value = true) : issue]] : []
+  if (status === 'draft') return can('billing') ? [['Edit', () => (editing.value = true)], ['Issue invoice', () => (lacks.value.length ? (bare.value = true) : proceed())]] : []
   const all: [string, () => unknown, boolean][] = [
     // One for nothing was paid from the start.
     ['Void', () => (voiding.value = true), status === 'issued' || (status === 'paid' && !inv.value!.totalPence)],
@@ -131,11 +137,16 @@ const actions = computed<[string, () => unknown][]>(() => {
         <DropdownMenuItem v-for="[label, act] in actions.slice(0, -1)" :key="label" :disabled="busy" @select="act()">{{ label }}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    <Button v-for="([label, act], i) in actions" :key="label" :variant="i === actions.length - 1 && inv?.status !== 'paid' && inv?.status !== 'void' ? 'default' : 'outline'" :class="{ 'max-sm:hidden': i < actions.length - 1 }" :disabled="busy || (label === 'Issue invoice' && !!inv?.problem)" @click="act()">{{ label }}</Button>
+    <Button v-for="([label, act], i) in actions" :key="label" :variant="i === actions.length - 1 && inv?.status !== 'paid' && inv?.status !== 'void' ? 'default' : 'outline'" :class="{ 'max-sm:hidden': i < actions.length - 1 }" :disabled="busy || (label === 'Issue invoice' && (!!inv?.problem || !emails))" @click="act()">{{ label }}</Button>
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mx-auto mb-3 max-w-3xl print:hidden" />
+  <PageLoading v-if="!inv && !loadError" class="mx-auto max-w-3xl" />
   <template v-if="inv">
-    <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" @changed="redrawn" />
+    <div v-if="data?.absent.length" class="mx-auto mb-3 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm print:hidden">
+      <p class="text-destructive">Could not load {{ listed(data.absent) }}, so {{ inv.status === 'draft' && !emails ? 'it cannot be issued yet' : 'something may be missing here' }}.</p>
+      <Button variant="outline" size="sm" @click="redrawn">Try again</Button>
+    </div>
+    <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" :lacks="lacks" @changed="redrawn" />
     <InvoiceMailNote v-else-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload">
       <InvoicePortalSwitch :invoice="inv" :emails="emails" @changed="reload" />
     </InvoiceMailNote>
@@ -145,6 +156,7 @@ const actions = computed<[string, () => unknown][]>(() => {
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
     <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" @stale="reload" />
     <DraftDialog v-if="inv.status === 'draft'" v-model:open="editing" :invoice="inv" @saved="reload" @stale="reload" />
+    <ConfirmDialog v-model:open="bare" :title="`Issue it without ${listed(lacks)}?`" :description="`It cannot be changed once it is issued.${inv.taxRateBasisPoints ? '' : ' It charges no tax either.'} ${can('admin') ? 'You can fill these in under Company first.' : 'An admin can fill these in first.'}`" confirm="Issue anyway" :action="async () => { bare = false; await proceed() }" />
     <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="voidThere + voided" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
     <ConfirmDialog v-model:open="paying" title="Mark it as paid?" description="A payment is on its way in Stripe, and will mark this as paid by itself when it arrives. Mark it now only if it was paid in another way. One of the two then has to be sent back." confirm="Mark as paid" :action="async () => { await change('paid'); keepFocus() }" />
   </template>

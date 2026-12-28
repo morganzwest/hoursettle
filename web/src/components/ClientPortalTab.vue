@@ -7,7 +7,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { DialogFooter } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useAction, useLoad, useWatching } from '../api'
+import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import { mediumDate } from '../format'
 import { can, session } from '../session'
 import type { Client, ClientPortal, Contact, PortalView } from '../types'
@@ -15,6 +15,7 @@ import AppDialog from './AppDialog.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import CopyField from './CopyField.vue'
 import ErrorNote from './ErrorNote.vue'
+import LeaveGuard from './LeaveGuard.vue'
 import PortalViewForm from './PortalViewForm.vue'
 import SwitchField from './SwitchField.vue'
 import TextField from './TextField.vue'
@@ -35,9 +36,14 @@ watch(portal, (p, before) => {
 })
 const { busy, error, run } = useAction()
 const save = async () => {
-  if (!(await run(() => api.put(path, wanted.value)))) return
-  await reload()
-  toast.success('Portal saved')
+  if (busy.value) return
+  if (await run(() => api.put(path, wanted.value))) {
+    await reload()
+    toast.success('Portal saved')
+  } else {
+    toast.error(error.value) // on a phone the note is out of sight
+  }
+  keepFocus()
 }
 
 const inviting = ref(false)
@@ -84,6 +90,7 @@ const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.e
 </script>
 
 <template>
+  <LeaveGuard :changed="!!changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
   <p v-if="portal && !portal.companyOn" class="mb-3 rounded-lg bg-muted px-3 py-2">
     The client portal is off for the whole company, so nobody can use it yet.
@@ -127,7 +134,7 @@ const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.e
           <SwitchField v-model="form.enabled" :label="`On for ${client.name}`" />
           <SwitchField v-model="form.own" label="Settings of their own" hint="Otherwise they see what every client sees." />
           <PortalViewForm v-if="form.own" v-model="form.view" class="border-t pt-4" />
-          <Button :disabled="busy || !changed">Save changes</Button>
+          <Button :disabled="!changed" :aria-disabled="busy">Save changes</Button>
         </form>
       </CardContent>
     </Card>

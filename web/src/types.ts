@@ -313,6 +313,8 @@ export interface Agreement {
   fixedFeePence: number | null
   estimateMinutes: number | null
   terms: Terms[]
+  /** The first month that is invoiced here, if that is not the one it starts in. */
+  invoicedFrom?: string
   /** Another has taken over from it. Only in the list. */
   succeeded?: boolean
 }
@@ -325,6 +327,8 @@ export interface MonthLine {
   usedMinutes: number
   varianceMinutes: number
   balanceMinutes: number
+  /** It was invoiced somewhere else, before. */
+  elsewhere?: boolean
 }
 
 export interface Window {
@@ -501,6 +505,8 @@ export interface Replay {
   other: ReplaySide | null
   /** What was charged up to the last closed period, and what the agreed terms come to for the same months, if that differs. */
   charged: { to: string; billedPence: number; agreedPence: number } | null
+  /** The last month that was invoiced elsewhere, if any was. */
+  elsewhere?: string
   /** The last month of the last closed period, if any is. */
   closed: string | null
   /** Taken off the invoices for these months, and in none of the figures. */
@@ -552,6 +558,10 @@ export interface MonthEndItem {
   unsubmitted: PersonWeek[]
   /** It cannot be closed until they are approved. */
   blocked: boolean
+  /** What was waived when it was last closed. */
+  waivedBefore?: { minutes: number; reason: string }
+  /** Months invoiced elsewhere that have no time, though they make a difference here. */
+  empty?: { months: string[]; allowedMinutes: number; now: boolean; later: boolean }
 }
 
 export interface MonthEnd {
@@ -749,6 +759,8 @@ export interface ProfitRow {
   /** By people with no cost. */
   uncostedMinutes: number
   openMonths: number
+  /** Months that were invoiced somewhere else, before. */
+  movedMonths: number
   /** Worked on, but not invoiced yet. */
   fixedPence: number
   /** Worked on in these months, and invoiced in others. */
@@ -829,6 +841,8 @@ export interface AgreementReport {
   extraPence: number
   usedMinutes: number
   waivedMinutes: number
+  /** Months invoiced somewhere else are left out. */
+  elsewhere: boolean
 }
 
 export interface Owed {
@@ -1196,6 +1210,12 @@ export interface ImportPreview {
   unbillable: number
   /** From months that have finished. Prepaid is for time taken from hours they have bought. */
   willBill: { id: number; agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
+  /** Billed already, but under agreements that would still invoice those months. */
+  willAsk: { id: number; agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
+  /** From closed months that were invoiced elsewhere, so it does not count. */
+  tooLate: ImportPreview['willAsk']
+  /** Named by project. */
+  without: ImportPreview['willAsk']
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number

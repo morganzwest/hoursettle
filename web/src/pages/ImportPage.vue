@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { DownloadIcon, FileUpIcon } from '@lucide/vue'
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -26,7 +27,7 @@ const kinds: Record<ImportKind, { label: string; columns: string; more: string }
 }
 const biggest = 5 * 1024 * 1024
 
-const kind = ref<ImportKind>('clients')
+const kind = ref<ImportKind>(useRoute().query.kind === 'time' ? 'time' : 'clients')
 /** Read once, so that changing the file on disk cannot change what is saved. */
 const file = ref<{ name: string; body: Blob }>()
 const options = reactive({ notBillable: false, billedTo: '', addPeople: false })
@@ -45,6 +46,8 @@ const path = (what: string, more: Record<string, string> = {}) =>
 const oldTime = computed(() => {
   const all = preview.value?.willBill ?? []
   const boxes: [string, string, typeof all][] = [
+    ['Some hours will not count yet', 'They are from months that were invoiced elsewhere, which are closed. To count them, reopen every closed month from the latest back to the first one invoiced here. You can do that after saving this.', preview.value?.tooLate ?? []],
+    ['Some hours are for projects without an agreement', 'They count towards nothing yet. Once a project has an agreement, they count if they are from before the first month to invoice here.', preview.value?.without ?? []],
     ['Some of this will be billed', 'It is billable, and from months that have finished but are not closed. If it has been billed already, say so above.', all.filter((b) => !b.prepaid)],
     ['Some of this uses up prepaid hours', 'It is billable, and from months that have finished. It comes off what they have bought, whichever day you choose above.', all.filter((b) => b.prepaid)],
   ]
@@ -210,7 +213,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     <Card v-if="kind === 'time'">
       <CardHeader><CardTitle>How to save it</CardTitle></CardHeader>
       <CardContent class="space-y-4">
-        <FormField v-slot="{ id, hintId }" label="Already billed up to" hint="Time up to this day is saved as not billable, so nobody is charged again.">
+        <FormField v-slot="{ id, hintId }" label="Already billed up to" hint="Time up to this day is not charged again.">
           <DatePicker :id="id" v-model="options.billedTo" :max="today()" :aria-describedby="hintId" optional placeholder="None of it" class="sm:max-w-60" />
         </FormField>
         <SwitchField
@@ -221,6 +224,13 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
           v-if="can('admin') && (preview.canAdd || options.addPeople)" v-model="options.addPeople" label="Add the people who are missing"
           :hint="options.addPeople && preview.newPeople.length ? `Adds ${preview.newPeople.join(', ')}. They cannot sign in unless you turn their accounts on.` : 'They are added as people who have left. They cannot sign in unless you turn their accounts on.'"
         />
+        <div v-if="preview.willAsk.length" class="rounded-lg border px-3 py-2">
+          <p class="font-medium">These agreements would still be invoiced for those months</p>
+          <p class="text-muted-foreground">The fee, and any other time over, of a month that is not closed is still charged. If the whole month was invoiced already, set the first month to invoice here, before or after you save this. The hours then count towards the agreement.</p>
+          <ul class="mt-1">
+            <li v-for="b in preview.willAsk" :key="b.id" class="wrap-anywhere"><RouterLink :to="`/agreements/${b.id}?invoicing`" class="underline underline-offset-4">{{ b.agreement }}</RouterLink>: {{ b.from === b.to ? longMonth(b.from) : `${longMonth(b.from)} to ${longMonth(b.to)}` }}</li>
+          </ul>
+        </div>
         <div v-for="[title, about, list] in oldTime" :key="title" class="rounded-lg border px-3 py-2">
           <p class="font-medium">{{ title }}</p>
           <p class="text-muted-foreground">{{ about }}</p>

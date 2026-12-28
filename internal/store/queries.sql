@@ -82,6 +82,18 @@ DELETE FROM links WHERE id = $1 AND user_id IS NULL RETURNING email;
 -- name: DeleteLinksFor :exec
 DELETE FROM links WHERE lower(email) = lower($1) OR user_id = sqlc.narg(user_id);
 
+-- name: DeleteSessions :exec
+DELETE FROM sessions;
+
+-- name: DeleteLinks :exec
+DELETE FROM links;
+
+-- name: DeleteEveryContactReset :exec
+DELETE FROM contact_resets;
+
+-- name: ForgetContactLinks :exec
+UPDATE contacts SET link_hash = NULL, link_expires_at = NULL WHERE link_hash IS NOT NULL;
+
 -- name: LinkWorks :one
 SELECT (EXISTS (SELECT 1 FROM links WHERE token_hash = $1 AND links.expires_at > $2)
     OR EXISTS (SELECT 1 FROM contacts WHERE link_hash = $1 AND link_expires_at > $2)
@@ -137,8 +149,11 @@ ORDER BY id FOR UPDATE;
 
 -- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id;
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end, invoiced_from)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id;
+
+-- name: SetInvoicedFrom :exec
+UPDATE agreements SET invoiced_from = $2 WHERE id = $1;
 
 -- name: SetAgreementEnd :exec
 UPDATE agreements SET end_date = $2 WHERE id = $1;
@@ -223,12 +238,12 @@ WHERE t.worked_on BETWEEN sqlc.arg(from_date) AND sqlc.arg(to_date)
   AND (sqlc.narg(billable)::boolean IS NULL OR (t.agreement_id IS NOT NULL) = sqlc.narg(billable))
 ORDER BY t.worked_on DESC, t.id DESC;
 
--- name: ListTimeForMonth :many
+-- name: ListTimeForMonths :many
 SELECT t.*, u.name AS user_name, p.name AS project_name
 FROM time_entries t
 JOIN users u ON u.id = t.user_id
 JOIN projects p ON p.id = t.project_id
-WHERE t.agreement_id = $1 AND t.counts_in = $2
+WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in BETWEEN sqlc.arg(first_month)::date AND sqlc.arg(last_month)::date
 ORDER BY t.worked_on, t.id;
 
 -- Lock its owner first, then its agreement. An agreement that ends can move the
@@ -242,8 +257,30 @@ VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
 
 -- name: UpdateTime :exec
 UPDATE time_entries SET project_id = $2, agreement_id = $3, worked_on = $4, counts_in = $5, minutes = $6,
-    description = $7
+    description = $7,
+    billed_before = billed_before AND project_id = $2 AND agreement_id IS NOT DISTINCT FROM $3 AND worked_on = $4
 WHERE id = $1;
+
+-- Time that was imported as already billed counts in months before the first
+-- that is invoiced here, and in no others. None of them may be closed. Projects
+-- that have moved on to a later agreement still have this one for its days.
+-- name: PlaceBilledTime :one
+WITH RECURSIVE later AS (
+    SELECT sqlc.arg(id)::bigint AS id
+    UNION ALL
+    SELECT a.id FROM agreements a JOIN later l ON a.replaces_id = l.id
+), changed AS (
+    UPDATE time_entries t SET agreement_id = CASE WHEN t.agreement_id IS NULL THEN sqlc.arg(id)::bigint END,
+        counts_in = date_trunc('month', t.worked_on)::date
+    WHERE t.billed_before AND CASE WHEN t.worked_on < sqlc.arg(invoiced_from)::date
+        THEN t.agreement_id IS NULL AND t.worked_on BETWEEN sqlc.arg(first_day)::date AND coalesce(sqlc.narg(last_day)::date, 'infinity')
+            AND t.project_id IN (SELECT p.id FROM projects p JOIN later l ON p.agreement_id = l.id)
+        ELSE t.agreement_id = sqlc.arg(id)::bigint END
+    RETURNING t.minutes, t.agreement_id
+)
+SELECT coalesce(sum(minutes) FILTER (WHERE agreement_id IS NOT NULL), 0)::bigint AS added,
+    coalesce(sum(minutes) FILTER (WHERE agreement_id IS NULL), 0)::bigint AS removed
+FROM changed;
 
 -- name: DeleteTime :exec
 DELETE FROM time_entries WHERE id = $1;
@@ -258,8 +295,19 @@ WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) GROUP BY agreement_id;
 INSERT INTO periods (agreement_id, month, fee_pence, allowed_minutes, used_minutes, balance_minutes, closed_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7);
 
--- name: DeletePeriod :exec
-DELETE FROM periods WHERE agreement_id = $1 AND month = $2;
+-- name: DeletePeriodsFrom :exec
+DELETE FROM periods WHERE agreement_id = $1 AND month >= $2;
+
+-- name: KeepWaiver :exec
+INSERT INTO past_waivers (agreement_id, month, minutes, reason)
+SELECT s.agreement_id, s.month, s.waived_minutes, s.waived_reason FROM settlements s WHERE s.agreement_id = $1 AND s.month = $2 AND s.waived_minutes > 0
+ON CONFLICT (agreement_id, month) DO UPDATE SET minutes = excluded.minutes, reason = excluded.reason;
+
+-- name: GetPastWaiver :one
+SELECT * FROM past_waivers WHERE agreement_id = $1 AND month = $2;
+
+-- name: ForgetWaiver :exec
+DELETE FROM past_waivers WHERE agreement_id = $1 AND month = $2;
 
 -- name: CreateSettlement :exec
 INSERT INTO settlements (agreement_id, month, first_month, balance_minutes, billed_minutes, waived_minutes,
@@ -337,6 +385,12 @@ DELETE FROM invoice_lines WHERE part_id = $1;
 
 -- name: ListParts :many
 SELECT * FROM invoice_parts WHERE invoice_id = $1 ORDER BY position, id;
+
+-- name: ListPartsOf :many
+SELECT * FROM invoice_parts WHERE invoice_id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY position, id;
+
+-- name: ListLinesOf :many
+SELECT * FROM invoice_lines WHERE invoice_id = ANY(sqlc.arg(ids)::bigint[]);
 
 -- The one invoice that a month or a fixed price is on, unless that is void.
 -- name: GetLivePart :one
@@ -753,6 +807,7 @@ DELETE FROM contacts WHERE id = $1;
 -- What a client may see of its time. Work under an agreement is settled once
 -- its month is closed, and any other work once the month is over.
 
+-- Months that were invoiced elsewhere are as good as closed.
 -- name: PortalTime :many
 SELECT t.id, t.worked_on, t.minutes, t.description, t.agreement_id, u.name AS user_name, p.name AS project_name
 FROM time_entries t
@@ -763,6 +818,7 @@ WHERE p.client_id = sqlc.arg(client_id) AND t.counts_in = sqlc.arg(month)
   AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
   AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+        OR t.counts_in < least(a.invoiced_from, sqlc.arg(this_month)::date) AND a.invoiced_from IS NOT NULL
       ELSE t.counts_in < sqlc.arg(this_month)::date END)
 ORDER BY t.worked_on, t.id;
 
@@ -775,6 +831,7 @@ WHERE p.client_id = sqlc.arg(client_id)
   AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
   AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+        OR t.counts_in < least(a.invoiced_from, sqlc.arg(this_month)::date) AND a.invoiced_from IS NOT NULL
       ELSE t.counts_in < sqlc.arg(this_month)::date END)
 GROUP BY t.counts_in ORDER BY t.counts_in;
 
@@ -1010,6 +1067,25 @@ SELECT * FROM agreements WHERE replaces_id = $1;
 -- name: PullTimeBack :exec
 UPDATE time_entries SET counts_in = sqlc.arg(last_month)::date WHERE agreement_id = $1 AND counts_in > sqlc.arg(last_month)::date;
 
+-- Time that was logged late, while its month was closed for a while, does not
+-- count in a later one if that month was invoiced elsewhere.
+-- name: PutTimeBack :exec
+UPDATE time_entries SET counts_in = date_trunc('month', worked_on)::date
+WHERE agreement_id = sqlc.arg(agreement_id)::bigint AND worked_on < sqlc.arg(invoiced_from)::date AND counts_in <> date_trunc('month', worked_on)::date;
+
+-- The projects whose time was imported as already billed and counts towards an
+-- agreement. They may have moved to others since, which could take it over.
+-- name: ShareProjectsOfBilled :many
+SELECT id, agreement_id FROM projects
+WHERE id IN (SELECT t.project_id FROM time_entries t WHERE t.billed_before AND t.agreement_id = sqlc.arg(agreement_id)::bigint)
+ORDER BY id FOR SHARE;
+
+-- For the agreement that replaces another, which its projects move to.
+-- name: FreeBilledTime :execrows
+UPDATE time_entries t SET agreement_id = NULL, counts_in = date_trunc('month', t.worked_on)::date
+WHERE t.billed_before AND t.agreement_id = sqlc.arg(agreement_id)::bigint AND t.worked_on > sqlc.arg(last_day)::date AND t.worked_on <= coalesce(sqlc.narg(next_last)::date, 'infinity')
+  AND t.project_id IN (SELECT p.id FROM projects p WHERE p.agreement_id = sqlc.arg(agreement_id)::bigint);
+
 -- Whoever issues the draft has to have seen it.
 -- name: RenameTopUp :exec
 WITH changed AS (UPDATE invoices SET revision = revision + 1 WHERE id = sqlc.arg(invoice_id)::bigint)
@@ -1204,6 +1280,10 @@ UPDATE payments SET undone = true WHERE invoice_id = $1 AND status = 'paid';
 -- name: PaidOnline :one
 SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem IN ('', 'part', 'twice', 'removed'));
 
+-- Whether any that arrived was then said not to count.
+-- name: PaymentsUndone :one
+SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND undone);
+
 -- Paid twice, until one of the two was removed in the accounts. It may be that
 -- this is the one that was sent back.
 -- name: FlagPaymentsLeft :exec
@@ -1215,11 +1295,12 @@ UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = ''
 
 -- The accounts say that it was paid. It was paid twice if theirs was removed
 -- before, or if the day they give cannot be that of the payment online: before
--- the page was opened, or while the money was on its way.
+-- the page was opened, or while the money was on its way. Once somebody has
+-- dealt with theirs being removed, only the day counts, if there is one.
 -- name: FlagPaymentsTwice :execrows
 UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
-WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' OR problem = ''
-    AND (created_at >= sqlc.narg(day_after)::timestamptz OR processing_at < sqlc.narg(day)::timestamptz AND finished_at >= sqlc.narg(day_after)));
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' AND (dealt_with_at IS NULL OR sqlc.narg(day)::timestamptz IS NULL)
+    OR problem IN ('', 'removed') AND (created_at >= sqlc.narg(day_after)::timestamptz OR processing_at < sqlc.narg(day)::timestamptz AND finished_at >= sqlc.narg(day_after)));
 
 -- Whether a payment page or a reminder would ask for too much. What was paid in accounts
 -- that are no longer connected still counts.
@@ -1430,36 +1511,46 @@ FROM time_entries t
 JOIN users u ON u.id = t.user_id
 CROSS JOIN LATERAL (SELECT greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day) w
 LEFT JOIN timesheets s ON s.user_id = t.user_id AND s.first_day = w.first_day
-WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in = sqlc.arg(month)
+WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in BETWEEN sqlc.arg(first_month)::date AND sqlc.arg(last_month)::date
   AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= sqlc.arg(starts)::date)
 ORDER BY 3, 2, 1;
 
--- People on an agreement's projects with a week in the month they have not
--- submitted. A week whose billable time is all in closed months is finished.
--- Projects move on to an agreement that takes over, and to any after that.
+-- People on the projects of some agreements, each with days to look at, who have
+-- not submitted a week in them. A week whose billable time is all in closed
+-- months is finished. Projects move on to an agreement that takes over, and to
+-- any after that.
 -- name: ListUnsubmitted :many
-WITH RECURSIVE later AS (
-    SELECT g.id FROM agreements g WHERE g.id = sqlc.arg(agreement_id)::bigint
-    UNION ALL SELECT g.id FROM agreements g JOIN later ON g.replaces_id = later.id
+WITH RECURSIVE asked AS (
+    SELECT unnest(sqlc.arg(agreement_ids)::bigint[]) AS id, unnest(sqlc.arg(first_days)::date[]) AS first_day, unnest(sqlc.arg(last_days)::date[]) AS last_day
+), later AS (
+    SELECT k.id AS asked, k.id FROM asked k
+    UNION ALL SELECT l.asked, g.id FROM agreements g JOIN later l ON g.replaces_id = l.id
+), weeks AS (
+    SELECT k.id AS asked, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day, max(d.day)::date AS last_workday
+    FROM asked k CROSS JOIN generate_series(k.first_day::timestamp, k.last_day::timestamp, interval '1 day') AS d(day)
+    WHERE extract(isodow FROM d.day) < 6
+    GROUP BY 1, 2
+), expected AS (
+    SELECT DISTINCT l.asked, m.user_id, w.first_day
+    FROM later l
+    JOIN projects p ON p.agreement_id = l.id AND p.active
+    JOIN project_members m ON m.project_id = p.id
+    JOIN users u ON u.id = m.user_id AND u.active
+    JOIN weeks w ON w.asked = l.asked AND w.last_workday >= greatest(u.created_at::date, m.added_on)
+), finished AS (
+    SELECT t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day
+    FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+    WHERE t.agreement_id IS NOT NULL AND t.worked_on BETWEEN (SELECT min(w.first_day) FROM weeks w) AND (SELECT max(w.first_day) + 6 FROM weeks w)
+    GROUP BY 1, 2 HAVING bool_and(x.month IS NOT NULL)
 )
-SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day,
-    coalesce((SELECT s.status FROM timesheets s WHERE s.user_id = u.id
-        AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date), 'open')::text AS status
-FROM projects p
-JOIN project_members m ON m.project_id = p.id
-JOIN users u ON u.id = m.user_id
-CROSS JOIN generate_series(sqlc.arg(first_day)::date::timestamp, sqlc.arg(last_day)::date::timestamp, interval '1 day') AS d(day)
-WHERE p.agreement_id IN (SELECT id FROM later) AND p.active AND u.active AND extract(isodow FROM d.day) < 6
-  AND d.day >= greatest(u.created_at::date, m.added_on)
-  AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
-  AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
-      AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
-  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
-      WHERE t.user_id = u.id AND t.agreement_id IS NOT NULL
-        AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
-            AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
-      HAVING bool_and(x.month IS NOT NULL))
-ORDER BY 1, 2, 4;
+SELECT e.asked::bigint AS agreement_id, lower(u.name) AS sorted, u.id, u.name, e.first_day::date AS first_day, coalesce(s.status, 'open')::text AS status
+FROM expected e
+JOIN users u ON u.id = e.user_id
+LEFT JOIN timesheets s ON s.user_id = e.user_id AND s.first_day = e.first_day
+LEFT JOIN finished f ON f.user_id = e.user_id AND f.first_day = e.first_day
+WHERE f.user_id IS NULL AND coalesce(s.status, 'open') NOT IN ('submitted', 'approved')
+  AND NOT EXISTS (SELECT 1 FROM expected_hours h WHERE h.user_id = e.user_id AND h.week_minutes = 0)
+ORDER BY 1, 2, 3, 5;
 
 -- name: MinutesByDay :many
 SELECT worked_on, sum(minutes)::bigint AS minutes FROM time_entries
@@ -1611,13 +1702,13 @@ FROM (SELECT unnest(sqlc.arg(ids)::bigint[]) AS id, unnest(sqlc.arg(keys)::bytea
 
 -- An agreement of 0 means none.
 -- name: ImportTime :exec
-INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key)
+INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key, billed_before)
 SELECT x.user_id, x.project_id, nullif(x.agreement_id, 0), x.worked_on, date_trunc('month', x.worked_on)::date, x.minutes, x.description,
-    sqlc.arg(import_id)::bigint, x.key
+    sqlc.arg(import_id)::bigint, x.key, x.billed_before
 FROM (SELECT unnest(sqlc.arg(users)::bigint[]) AS user_id, unnest(sqlc.arg(projects)::bigint[]) AS project_id,
     unnest(sqlc.arg(agreements)::bigint[]) AS agreement_id, unnest(sqlc.arg(days)::date[]) AS worked_on,
     unnest(sqlc.arg(minutes)::bigint[]) AS minutes, unnest(sqlc.arg(descriptions)::text[]) AS description,
-    unnest(sqlc.arg(keys)::bytea[]) AS key) x;
+    unnest(sqlc.arg(keys)::bytea[]) AS key, unnest(sqlc.arg(billed_before)::boolean[]) AS billed_before) x;
 
 -- Connections: API keys
 

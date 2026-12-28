@@ -12,7 +12,9 @@ import AppSelect from '../components/AppSelect.vue'
 import DatePicker from '../components/DatePicker.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
+import LeaveGuard from '../components/LeaveGuard.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import SwitchField from '../components/SwitchField.vue'
 import TextField from '../components/TextField.vue'
 import { clock, dayMonth, monday, parseTime } from '../format'
@@ -34,7 +36,7 @@ const { data: panel, error: loadError, reload } = useLoad(async () => {
   saved.value = JSON.stringify(form)
   return p
 })
-const changed = computed(() => JSON.stringify(form) !== saved.value)
+const changed = computed(() => !!panel.value && JSON.stringify(form) !== saved.value)
 
 const { data: users } = useLoad(async () => (await api.get<People>('/people')).users)
 const nameOf = (id: number) => users.value?.find((u) => u.id === id)?.name ?? ''
@@ -66,6 +68,7 @@ const wrong = (hours: string) => !!hours.trim() && parseTime(hours) === null
 const hoursError = ref('')
 watch(form, () => wrong(form.hours) || form.people.some((p) => wrong(p.hours)) || (hoursError.value = ''))
 const save = async () => {
+  if (busy.value) return
   const weekMinutes = form.hours.trim() ? parseTime(form.hours) : null
   const people = form.people.map((p) => ({ userId: p.userId, weekMinutes: p.hours.trim() ? parseTime(p.hours) : 0 }))
   if ((form.hours.trim() && weekMinutes === null) || people.some((p) => p.weekMinutes === null)) {
@@ -92,9 +95,11 @@ const refused = (hours: string) => (hoursError.value && wrong(hours) ? { 'aria-i
 
 <template>
   <PageHeader title="Time settings" description="Get time logged and checked before it is billed. Turn on what suits your company.">
-    <Button v-if="panel" form="time-settings" :disabled="busy || !changed">Save changes</Button>
+    <Button v-if="panel" form="time-settings" :disabled="!changed" :aria-disabled="busy">Save changes</Button>
   </PageHeader>
+  <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
+  <PageLoading v-if="!panel && !loadError" />
   <form v-if="panel" id="time-settings" class="grid items-start gap-3 *:min-w-0 lg:grid-cols-2" @submit.prevent="save">
     <div class="space-y-3">
       <Card>

@@ -73,16 +73,25 @@ type ImportPreview struct {
 	Saved bool   `json:"saved"`
 
 	// For time only.
-	Minutes     billing.Minutes `json:"minutes"`
-	From        *billing.Date   `json:"from"`
-	To          *billing.Date   `json:"to"`
-	Unbillable  int             `json:"unbillable"` // lines that can no longer be billed
-	WillBill    []ImportBill    `json:"willBill"`
-	NewPeople   []string        `json:"newPeople"`
-	CanAdd      int             `json:"canAdd"`    // people missing who could be added
-	ToApprove   int             `json:"toApprove"` // the importer's own weeks that need approving after this
-	NewClients  []string        `json:"newClients"`
-	NewProjects [][2]string     `json:"newProjects"` // client and name
+	Minutes    billing.Minutes `json:"minutes"`
+	From       *billing.Date   `json:"from"`
+	To         *billing.Date   `json:"to"`
+	Unbillable int             `json:"unbillable"` // lines that can no longer be billed
+	WillBill   []ImportBill    `json:"willBill"`
+	// WillAsk is time that is marked as already billed, under agreements that
+	// would still invoice those months.
+	WillAsk []ImportBill `json:"willAsk"`
+	// TooLate is time from months that were invoiced elsewhere, which would count
+	// if they had not been closed.
+	TooLate []ImportBill `json:"tooLate"`
+	// Without is time that is marked as already billed, by project, where the
+	// project has no agreement that it could count towards yet.
+	Without     []ImportBill `json:"without"`
+	NewPeople   []string     `json:"newPeople"`
+	CanAdd      int          `json:"canAdd"`    // people missing who could be added
+	ToApprove   int          `json:"toApprove"` // the importer's own weeks that need approving after this
+	NewClients  []string     `json:"newClients"`
+	NewProjects [][2]string  `json:"newProjects"` // client and name
 }
 
 // ImportProblem is something wrong with some lines.
@@ -218,7 +227,7 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 	r := &reading{column: map[string]int{}, problems: map[string]int{}, shown: map[bool]int{}, check: sha256.New()}
 	r.out = &ImportPreview{
 		Kind: kind, File: file, Unused: []string{}, Problems: []ImportProblem{}, Columns: []string{}, Rows: []ImportRow{},
-		WillBill: []ImportBill{}, NewPeople: []string{}, NewClients: []string{}, NewProjects: [][2]string{},
+		WillBill: []ImportBill{}, WillAsk: []ImportBill{}, TooLate: []ImportBill{}, NewPeople: []string{}, NewClients: []string{}, NewProjects: [][2]string{},
 	}
 	at := map[string]int{}
 	for i, h := range table.Headings {
@@ -698,6 +707,7 @@ type lineOfTime struct {
 	person      string
 	project     store.ListProjectsRow
 	agreement   int64 // what it is billed under, if it is billable
+	before      bool  // it was billed already, before it came here
 	day         billing.Date
 	minutes     billing.Minutes
 	description string
@@ -797,7 +807,7 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 		}
 		// Even if the line is wrong already, so that all that is missing is listed
 		// at once.
-		if other := a.findProject(r, d, row, l, missingClients, missingProjects); err == nil {
+		if other := a.findProject(r, d, row, l, o, missingClients, missingProjects); err == nil {
 			err = other
 		}
 		if err != nil {
@@ -1000,7 +1010,7 @@ func orNothing(s string) string {
 	return shorten(s, 40)
 }
 
-func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTime, clients map[string]string, projects map[string][2]string) error {
+func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTime, o ImportOptions, clients map[string]string, projects map[string][2]string) error {
 	name := r.cell(row, "project")
 	client, err := d.client(r.cell(row, "client"))
 	if err != nil {
@@ -1034,7 +1044,9 @@ func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTi
 	}
 	switch yes, ok := csvfile.YesNo(r.cell(row, "billable")); {
 	case r.cell(row, "billable") == "":
-		l.billable = l.project.AgreementID != nil
+		// It is for a client, so it may have been billed.
+		old := o.BilledTo != nil && !l.day.After(*o.BilledTo)
+		l.billable = l.project.AgreementID != nil || old && l.project.ClientID != nil
 	case !ok:
 		return invalid("%s is not yes or no, for whether time is billable.", shorten(r.cell(row, "billable"), 40))
 	default:
@@ -1043,7 +1055,12 @@ func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTi
 	return nil
 }
 
-// billable says why time cannot be billed any more, if it cannot.
+// covers reports whether an agreement runs on a day.
+func (l *ledger) covers(d billing.Date) bool {
+	return !d.Before(billing.DateOf(l.row.StartDate)) && (l.row.EndDate == nil || !d.After(billing.DateOf(*l.row.EndDate)))
+}
+
+// stillBills says why time cannot be billed any more, if it cannot.
 func (l *ledger) stillBills(d billing.Date) error {
 	start, end := billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate)
 	switch {
@@ -1105,7 +1122,7 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 	}
 
 	var add []*lineOfTime
-	keep, bills := map[int64][]byte{}, map[int64]*ImportBill{}
+	keep, bills, asks, late, without := map[int64][]byte{}, map[int64]*ImportBill{}, map[int64]*ImportBill{}, map[int64]*ImportBill{}, map[int64]*ImportBill{}
 	for i, l := range lines {
 		c, existing := l.content(), imported[string(keys[i])]
 		if !existing && len(typed[c]) > 0 {
@@ -1127,9 +1144,24 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 				err = invalid("%s is not billed under an agreement. Choose one for it in Projects first, if this time is to be billed.", l.project.Name)
 				note = "The project has no agreement"
 			}
+			if l.before = o.BilledTo != nil && !l.day.After(*o.BilledTo); l.before {
+				switch {
+				case ledger == nil:
+					if l.project.ClientID != nil {
+						within(without, l.project.ID, ImportBill{Agreement: l.project.ClientName + ", " + l.project.Name}, l.day.In()).Minutes += l.minutes
+					}
+				case err != nil && hasMonths(ledger.row.Kind) && ledger.covers(l.day) && ledger.agreement().Elsewhere(l.day.In()):
+					among(late, ledger, l.day.In()).Minutes += l.minutes
+				}
+			}
 			switch {
-			// Hours that were bought are used up by it all the same.
-			case o.BilledTo != nil && !l.day.After(*o.BilledTo) && (err != nil || ledger.row.Kind != Prepaid):
+			// Hours that were bought are used up by it all the same, and those of
+			// months that were invoiced elsewhere count towards their period.
+			case l.before && (err != nil || ledger.row.Kind != Prepaid && !ledger.agreement().Elsewhere(l.day.In())):
+				if err == nil && hasMonths(ledger.row.Kind) && ledger.row.Kind != PayAsYouGo { // which has no fee
+					b := among(asks, ledger, l.day.In())
+					b.Minutes += l.minutes
+				}
 				l.billable, l.note = false, joinNotes(l.note, "Already billed")
 			case err != nil:
 				r.out.Unbillable++
@@ -1138,19 +1170,9 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 					continue
 				}
 				l.billable, l.note = false, joinNotes(l.note, note)
-			case ledger.row.Kind != Fixed && l.day.In().Before(a.today().In()):
-				b := bills[ledger.row.ID]
-				if b == nil {
-					b = &ImportBill{ID: ledger.row.ID, Agreement: ledger.String(), From: l.day.In(), To: l.day.In(), Prepaid: ledger.row.Kind == Prepaid}
-					bills[ledger.row.ID] = b
-				}
+			case ledger.row.Kind != Fixed && l.day.In().Before(a.today().In()) && !ledger.agreement().Elsewhere(l.day.In()):
+				b := among(bills, ledger, l.day.In())
 				b.Minutes += l.minutes
-				if l.day.In().Before(b.From) {
-					b.From = l.day.In()
-				}
-				if l.day.In().After(b.To) {
-					b.To = l.day.In()
-				}
 			}
 		}
 		client, billable := "Internal", "No"
@@ -1177,16 +1199,44 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 		if l.billable {
 			agreement = l.agreement
 		}
-		r.decide(l.line, existing, l.person, l.user, l.project.ID, agreement, l.day, l.minutes, l.description, l.nth)
+		r.decide(l.line, existing, l.person, l.user, l.project.ID, agreement, l.before, l.day, l.minutes, l.description, l.nth)
 		r.show(l.line, existing, l.note, formatDate(l.day), l.person, client, l.project.Name, shortTime(l.minutes), l.description, billable)
 	}
-	for _, b := range bills {
-		r.out.WillBill = append(r.out.WillBill, *b)
+	r.out.WillBill, r.out.WillAsk, r.out.TooLate = sortedBills(bills), sortedBills(asks), sortedBills(late)
+	r.out.Without = sortedBills(without)
+	return add, keep, nil
+}
+
+// among finds an agreement's own line, or adds it, and stretches it to a month.
+func among(bills map[int64]*ImportBill, l *ledger, m billing.Month) *ImportBill {
+	return within(bills, l.row.ID, ImportBill{Agreement: l.String(), Prepaid: l.row.Kind == Prepaid}, m)
+}
+
+func within(bills map[int64]*ImportBill, id int64, from ImportBill, m billing.Month) *ImportBill {
+	b := bills[id]
+	if b == nil {
+		b = &from
+		b.ID, b.From, b.To = id, m, m
+		bills[id] = b
 	}
-	slices.SortFunc(r.out.WillBill, func(a, b ImportBill) int {
+	if m.Before(b.From) {
+		b.From = m
+	}
+	if m.After(b.To) {
+		b.To = m
+	}
+	return b
+}
+
+func sortedBills(bills map[int64]*ImportBill) []ImportBill {
+	out := []ImportBill{}
+	for _, b := range bills {
+		out = append(out, *b)
+	}
+	slices.SortFunc(out, func(a, b ImportBill) int {
 		return cmp.Or(strings.Compare(a.Agreement, b.Agreement), cmp.Compare(a.ID, b.ID))
 	})
-	return add, keep, nil
+	return out
 }
 
 func joinNotes(a, b string) string {
@@ -1228,6 +1278,7 @@ func (a *App) saveTime(ctx context.Context, q *store.Queries, u User, id int64, 
 		p.Users, p.Projects, p.Agreements = append(p.Users, l.user), append(p.Projects, l.project.ID), append(p.Agreements, agreement)
 		p.Days, p.Minutes = append(p.Days, l.day.Time()), append(p.Minutes, int64(l.minutes))
 		p.Descriptions, p.Keys = append(p.Descriptions, l.description), append(p.Keys, l.key())
+		p.BilledBefore = append(p.BilledBefore, l.before)
 	}
 	if err := a.inBulk(ctx, q, slices.Sorted(maps.Keys(moved)), func() error { return q.ImportTime(ctx, p) }); err != nil {
 		return err
