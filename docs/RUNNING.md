@@ -51,7 +51,7 @@ Email is optional. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to
 
 Use a from address that your mail server is allowed to send for. Messages are much less likely to land in junk if the domain has SPF and DKIM records for that server.
 
-Late payment reminders are off until you turn them on, on the same page.
+Late payment reminders are off until you turn them on, on the same page. So are emails to clients about hours used. Your team gets those as soon as email is on, unless you turn them off.
 
 ## Back it up
 

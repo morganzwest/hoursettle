@@ -65,9 +65,12 @@ const change = computed(() => sides.value!.other.totalPence - sides.value!.agree
 const real = computed(() => sides.value!.other.totalPence - (sides.value!.billedPence ?? sides.value!.agreed.totalPence))
 const mixed = computed(() => change.value * real.value < 0)
 const by = (pence: number) => `${money(Math.abs(pence))} ${pence < 0 ? 'less' : 'more'}`
+/** Nothing has been changed yet. */
+const same = computed(() => move.value === 'none' && !change.value)
 const headline = computed(() => {
   const name = agreement.value!.clientName
   if (mixed.value) return 'There is no clear difference'
+  if (same.value) return 'These are the terms they have'
   return change.value ? `${name} would have paid ${by(change.value)}` : `${name} would have paid the same`
 })
 const share = computed(() => {
@@ -77,6 +80,7 @@ const share = computed(() => {
   return ` That is ${percent || 'under 1'}% ${change.value < 0 ? 'less' : 'more'}.`
 })
 const span = computed(() => {
+  if (same.value) return 'Change something to see what it would have come to.'
   const { from: a, to: b } = sides.value!
   return a === b ? `In ${longMonth(a)}.` : `Over ${months.value} months, ${longMonth(a)} to ${longMonth(b)}.`
 })
@@ -139,7 +143,7 @@ const starting = ref(false)
           <Button v-for="s in shortcuts" :key="s.name" type="button" :variant="chosen(s.terms) ? 'secondary' : 'outline'" size="sm" :aria-pressed="chosen(s.terms)" @click="form = typed(s.terms)">{{ s.name }}</Button>
         </div>
         <FormField v-slot="{ id: field }" label="Type"><AppSelect :id="field" v-model="form.kind" :options="types" /></FormField>
-        <div class="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-1"><TermsFields v-model="form" /></div>
+        <div class="grid grid-cols-2 items-end gap-x-3 gap-y-4"><TermsFields v-model="form" /></div>
         <FormField v-if="starts.length > 1" v-slot="{ id: field }" label="Starting in" :hint="agreement!.windowMonths > 1 ? 'The start of one of its periods.' : undefined"><AppSelect :id="field" v-model="from" :options="starts" /></FormField>
         <ErrorNote :message="error" />
       </CardContent>
@@ -149,7 +153,7 @@ const starting = ref(false)
       <Card>
         <CardHeader>
           <CardTitle class="text-xl leading-tight" role="status">{{ headline }}</CardTitle>
-          <CardDescription>{{ span }}{{ share }}<template v-if="months < 3">{{ ' ' }}That is little to go on.</template></CardDescription>
+          <CardDescription>{{ span }}{{ share }}<template v-if="months < 3 && !same">{{ ' ' }}That is little to go on.</template></CardDescription>
         </CardHeader>
         <CardContent class="space-y-3">
           <Table>

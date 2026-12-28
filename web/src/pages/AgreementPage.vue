@@ -40,8 +40,11 @@ const title = (w: Window) => {
   return `${sameYear ? monthName(w.first) : longMonth(w.first)} to ${longMonth(w.last)}`
 }
 
+/** Whether more time can still be worked in it. */
+const running = (w: Window) => w.last >= today().slice(0, 7) && !w.months.at(-1)!.closed && !(a.value!.end && a.value!.end < today())
+
 function result(w: Window): string {
-  if (!w.settled) return `Settles at the end of ${monthName(w.last)}.`
+  if (!w.settled || running(w)) return `Settles at the end of ${monthName(w.last)}.`
   const parts: string[] = []
   if (w.billedMinutes) parts.push(`${words(w.billedMinutes - w.waivedMinutes)} billed at ${money(w.ratePence)}, ${money(w.amountPence)}.`)
   if (w.waivedMinutes) parts.push(`${words(w.waivedMinutes)} waived: ${w.waivedReason}.`)
@@ -87,7 +90,7 @@ const reopen = async () => {
   await reload()
 }
 /** The period under way, which is the one a forecast is about. */
-const heading = (w: Window) => (a.value!.balance?.last === w.last && !w.settled ? a.value!.balance!.forecast : null)
+const heading = (w: Window) => (a.value!.balance?.last === w.last && running(w) ? a.value!.balance!.forecast : null)
 /** What ending prepaid hours does to them. */
 const ending = computed(() => {
   const b = a.value?.prepaid && a.value.balance
@@ -110,12 +113,13 @@ const remove = async () => {
   <template v-if="a">
     <PageHeader :title="a.name" :trail="[['/clients', 'Clients'], [`/clients/${a.clientId}`, a.clientName]]">
       <template #description>{{ describe(a) }}. Started {{ longDate(a.start) }}{{ a.end ? `, ${a.end < today() ? 'ended' : 'ends'} ${longDate(a.end)}` : '' }}.</template>
-      <Button v-if="a.kind !== 'fixed' && !a.prepaid" variant="outline" as-child><RouterLink :to="`/agreements/${a.id}/other-terms`">Try other terms</RouterLink></Button>
+      <Button v-if="a.kind !== 'fixed' && !a.prepaid" variant="outline" as-child :class="{ 'max-sm:hidden': can('billing') }"><RouterLink :to="`/agreements/${a.id}/other-terms`">Try other terms</RouterLink></Button>
       <template v-if="can('billing')">
         <Button v-if="a.kind !== 'fixed' && !a.prepaid" variant="outline" @click="open('terms')">Change terms</Button>
         <DropdownMenu>
           <DropdownMenuTrigger as-child><Button variant="outline">More<ChevronDownIcon /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-48">
+            <DropdownMenuItem v-if="a.kind !== 'fixed' && !a.prepaid" class="sm:hidden" @select="router.push(`/agreements/${a.id}/other-terms`)">Try other terms</DropdownMenuItem>
             <DropdownMenuItem @select="open('end')">{{ a.end ? 'Change end date' : 'Set end date' }}</DropdownMenuItem>
             <DropdownMenuItem v-if="a.canReopen" @select="open('reopen')">Reopen {{ monthName(lastClosed) }}</DropdownMenuItem>
             <DropdownMenuItem v-if="unused" variant="destructive" @select="open('delete')">Delete</DropdownMenuItem>
