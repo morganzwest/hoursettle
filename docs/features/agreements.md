@@ -21,7 +21,7 @@ It works if:
 2. The pace is the time worked in this period up to yesterday, spread over its working days (Monday to Friday). The rest of the period is filled at that pace, unless more than that is already logged. Time worked before the period, which counts in it only because its month was closed, is added once and is not part of the pace.
 3. The filled-in hours go through the same calculation as month end, so averaging, hours carried in, part months, changed terms and end dates all count. There is no second set of sums.
 4. There is no forecast until a quarter of the period's working days have gone, or 15 of them if that is sooner, and somebody has worked on at least three days. Before that it says "Too early to say. Look again from 22 April", and after it "Too little work so far to say".
-5. A forecast is rounded to whole hours and says "about". It is one of: over, on target, hours to spare, or already over and by how much more. The agreement's page adds what it rests on: "From 24 hours in 43 working days." It does not know about bank holidays or leave.
+5. A forecast is rounded to whole hours and says "about". It is one of: over, on target, hours to spare, or already over, with what it comes to in all by the end. The agreement's page adds what it rests on: "From 24 hours in 43 working days." It does not know about bank holidays or leave.
 6. People who see money also see roughly what would be billed. Nobody else is sent it.
 7. A client that is not over yet, but is heading at least an hour over, is flagged "Heading over" on dashboards. It takes the place of "Nearly used".
 8. Clients do not see forecasts, in the portal or in an email. One is a reason to talk to them, not a figure to publish.
@@ -37,14 +37,14 @@ It works if:
 9. An alert goes out when 75%, 90% and 100% of an agreement's hours are used. For averaged hours that is of the whole period, with hours carried in. Nothing is sent about an allowance of no hours.
 10. **Staff** alerts go to whoever looks after the client, on every team. If nobody does, they go to managers and admins, so that a small firm with no teams hears too. They work as soon as email is set up, and an admin can turn them off.
 11. **Client** alerts go to the client's contact. They are off until an admin turns them on, and a manager can pause them for a client.
-12. Each threshold is sent once in a period to each of the two. Taking time out and putting it back does not send it again. If several are passed at once, only the highest is sent.
-13. Only time sends an alert. Changing the terms, the hours of a month or the end date, and voiding or removing a top-up, never do. A threshold passed that way is left out.
+12. Each threshold is sent once in a period to each of the two. A period is a run of months that are averaged, or a top-up. Taking time out and putting it back does not send it again. If several are passed at once, only the highest is sent.
+13. Only time sends an alert, including time dated ahead once its day comes. Changing the terms, the hours of a month or the end date, and voiding or removing a top-up, never do. A threshold passed that way is left out.
 14. A staff alert waits 15 minutes, so that logging a week in one go sends one email, and a slip can be put right first. Staff also hear about time logged late, until the period it counts in is closed.
 15. A client alert leaves one whole working day after it is noticed: one noticed on Tuesday goes on Thursday, between 9 am and 6 pm. It goes only if it is still true when it is sent. If the period ends first, it does not go.
-16. Until then the dashboard and the client's page say who will be emailed, about what and when. A manager can stop it, and so can whoever looks after the client. The staff alert says so too.
+16. Until then the dashboard and the client's page say who will be emailed, about what and when. A manager can stop it, and so can whoever looks after the client, until it has been sent. One that is held up because email is not working can be stopped too. The staff alert says when the client will be told.
 17. Nobody gets a pile. Thresholds passed while alerts were off, paused, or had nobody to go to are left out for good. So are those already passed when this version is installed.
-18. Alerts hold hours and never money, whoever they are for. The subject names the agreement, because a client can have several: "Support: 90% of your hours used". At 100% it says "All 30 Support hours are used", or how far over it is, and in a sentence what happens to more time.
-19. A client whose portal is on is sent alerts only if the portal shows hours left and months that are still open. Otherwise the email would tell them what they are not shown. The client's page says when this is why.
+18. Alerts hold hours and never money, whoever they are for. The subject names the agreement, because a client can have several: "Support: 90% of your hours used". At 100% it is "Support: all 30 hours used", or how far over it is, and the email says in a sentence what happens to more time.
+19. A client whose portal is on is sent alerts only if the portal shows hours left and months that are still open. Otherwise the email would tell them what they are not shown. That choice holds while the portal is off too, once somebody has made it for the client. The client's page says when this is why, and the Email page says how many clients it is.
 20. A fixed price with an estimate sends staff alerts about the estimate. The client is never sent those.
 21. Sent alerts are in the list on the Email page, with everything else that was sent.
 
@@ -55,26 +55,26 @@ It works if:
 24. A replay starts at the agreement's first month, or at the start of any later period, up to 36 months back. At first it covers the last year or so. Months that are not finished are left out.
 25. Both sides are settled on the last day, even if that is partway through a period. Otherwise the one with the longer period would look cheaper just because its bill had not come yet. The page says when that happened.
 26. For each side it shows fees, extra hours billed and their price, the total before tax, and the price of each hour worked. Then the difference in one sentence, and the months one by one.
-27. If the months are closed and what was billed at the time is different, because time was waived or hours were set by hand or carried in, it shows that as well, and the difference from it. If one is more and the other less, the sentence does not claim either.
+27. The sentence compares the other terms with what the client was charged, so it covers only periods that are closed. If that is not what the agreed terms come to, because time was waived or hours were set by hand or carried in, the page shows both and says so.
 28. With fewer than three months it says that this is little to go on.
 29. Shortcuts fill in likely terms: averaging over a quarter, and, where extra hours cost more than agreed ones, an allowance that matches what they typically use at the same price per hour.
-30. Nothing changes until a manager decides. If only the fee, hours or rate differ, "Use these terms" opens the usual form, filled in. The rest lasts for a whole agreement, so for that it offers a new agreement, filled in. Adding it ends the old one the day before and moves its projects, in one step, so that nobody is charged two fees.
+30. Nothing changes until a manager decides. If only the fee, hours or rate differ, "Use these terms" opens the usual form, filled in. The rest lasts for a whole agreement, so for that it offers a new agreement, filled in. Adding it ends the old one the day before and moves its projects, in one step, so that nobody is charged two fees. The dialog says what the old one settles when it ends. Time dated before the new one starts still belongs to the old one, whenever it is logged or changed.
 
 ### Prepaid hours
 
 31. A new type of agreement, "Prepaid hours", has no monthly fee and no month end. A client buys a block of hours, and time uses it up.
-32. Adding the agreement adds the first block and drafts its invoice. "Top up" does the same for the next. The line on the invoice says how many hours, for what, and when to use them by. If somebody else has just topped it up, it says so rather than doing it twice.
+32. Adding the agreement adds the first block and drafts its invoice. "Top up" does the same for the next. The line on the invoice says how many hours, for what, and when to use them by, which is the end of the agreement if that comes first. If somebody else has just topped it up, it says so rather than doing it twice.
 33. A price of nothing drafts no invoice. That is for hours already paid for before Hoursettle, and for hours given away.
 34. Hours count from the date of the top-up, not from when it is paid. Work should not stop while an invoice is paid. The list of top-ups shows which are unpaid.
 35. **When a block runs out, nobody is stopped from logging time.** What was done has to be recorded. The agreement shows how far over it is, and the next top-up pays that off first. Nothing is ever billed by the hour.
 36. **Hours last until they are used, unless a time limit is chosen** for a block: 3, 6, 12 or 24 months. They can be used up to and including the last day. Whatever is left then has expired, and nothing is billed or refunded.
 37. Hours that expire first are used first. The date somebody did the work decides which block it comes from, not the date they logged it, so logging late never costs a client hours. Time dated ahead counts at once.
-38. **Voiding a top-up's invoice takes its hours back.** Time already logged stays, so the agreement may show as over. To correct an invoice, void it and top up again from the same date. The confirmation says this.
-39. A top-up whose invoice is still a draft, or that has none, can be removed. The draft goes with it.
-40. How full it is counts from the latest top-up: the hours left at that moment and the hours added, against those used since. That is the same on the bar, in alerts and in the portal.
+38. **Voiding a top-up's invoice takes its hours back.** Time already logged stays, so the agreement may show as over. To correct an invoice, void it and top up again from the same date. The confirmation says this. It cannot be drafted again the way a month can, as that would charge for hours that are gone.
+39. A top-up whose invoice is still a draft, or that has none, can be removed. The draft goes with it. A top-up always has an invoice of its own: it is never combined with other charges, because it has to be possible to void one and not the other. **A discount or an extra line on its draft changes what is paid, never the hours.**
+40. How full it is counts from the latest top-up: the hours left at that moment and the hours added, against those used since. Hours that have expired no longer count as there to use. That is the same on the bar, in alerts and in the portal.
 41. The agreement shows its hours left, each top-up with what is left of it and its invoice, and for each month what was added, used, expired and left.
 42. The forecast says when the hours run out at the pace of the last 12 weeks, "At this pace, they last until about 14 May", or how many will expire unused. It needs ten working days and work on three of them.
-43. Alerts work as in 9 to 21. A top-up starts a new period. Hours that are about to expire flag the client as "Ending soon" 60 days before, and send one staff alert 30 days before. Telling the client is left to staff.
+43. Alerts work as in 9 to 21. A top-up starts a new period. Hours that are about to expire flag the client as "Ending soon" 60 days before, and send one staff alert 30 days before. Telling the client is left to staff, and so are alerts once some of the hours have expired, because the figures then need explaining.
 44. When the agreement ends, hours that are left expire. A top-up can be added after that only from a date before the end, to correct an invoice or to be paid for hours that went over. Setting an end date says how many hours are left or over.
 45. In the portal, a client who can see hours left sees them, and when they expire. If open months are hidden, hours are counted to the end of last month.
 46. Reports list prepaid hours apart from monthly agreements: added, used, expired and left, and what was charged.

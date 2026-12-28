@@ -15,7 +15,7 @@ import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoicePortalSwitch from '../components/InvoicePortalSwitch.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { invoiceNumber, listed, words } from '../format'
+import { invoiceNumber, words } from '../format'
 import { can, session } from '../session'
 import type { Invoice, InvoiceEmails, InvoiceRef, InvoiceStatus as Status } from '../types'
 

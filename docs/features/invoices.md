@@ -34,7 +34,7 @@ It works if:
 13. A client can be set to get **one invoice for everything**. Closing a month, or invoicing a fixed price, then adds to the oldest draft that is waiting for that client, as in rule 10, and Month end says that it did. It starts off, and turning it on changes no draft there already.
 14. Charges do not join a draft that is hidden from the portal, one that was moved out or drafted again, one that a manager has set not to take them, or one that could not be combined. They start a new one.
 15. For such a client, a draft names the agreements whose month has finished but is not closed yet. It can be issued anyway.
-16. Each month of an agreement, and each fixed price, is on one invoice at a time. A void one does not count.
+16. Each month of an agreement, and each fixed price, is on one invoice at a time. A void one does not count. A top-up of [prepaid hours](agreements.md) always has an invoice of its own, which is never combined or drafted again.
 17. Reopening a month deletes its draft, if there was nothing else on it. If there was, the draft stays and **keeps a place** for the month: closing it again puts the new charges there. Until then the draft cannot be issued. The place can be taken off instead, and the draft goes if that was all.
 18. Voiding releases every month and fixed price on the invoice, so each can be reopened or invoiced again.
 19. A void invoice can be **drafted again**: a new draft with the same contents, to correct and issue under a new number. Anything that has been reopened or invoiced since is left out, and named. If nothing is left, there is no button.

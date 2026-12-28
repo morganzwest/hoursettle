@@ -93,6 +93,7 @@ suite('forecast', () => {
   test.each<[Partial<Forecast>, string]>([
     [{ minutes: 360, until: '2026-06-30' }, 'At this pace, about 6 hours over by the end of June.'],
     [{ minutes: 60, until: '2026-06-12' }, 'At this pace, about 1 hour over by 12 June.'],
+    [{ minutes: 600, already: true, until: '2026-06-30' }, 'Already over. At this pace, about 10 hours over in all by the end of June.'],
     [{ state: 'spare', minutes: 120, until: '2026-06-30' }, 'At this pace, about 2 hours to spare by the end of June.'],
     [{ state: 'target', until: '2026-06-30' }, 'At this pace, close to the hours agreed by the end of June.'],
     [{ state: 'early', from: '2026-06-09' }, 'Too early to say. Look again from 9 June.'],
