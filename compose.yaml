@@ -2,6 +2,8 @@
 # .env first.
 services:
   app:
+    # The published image, or your own if you add --build.
+    image: ghcr.io/morganzwest/hoursettle:${HOURSETTLE_VERSION:-latest}
     build: .
     restart: unless-stopped
     # An email on its way can take a few minutes with a slow mail server.
