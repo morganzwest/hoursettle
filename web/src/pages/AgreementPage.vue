@@ -186,7 +186,7 @@ const remove = async () => {
                   <TableCell v-if="measured" class="text-right">{{ signed(m.varianceMinutes) }}</TableCell>
                 </TableRow>
                 <TableRow v-if="measured" class="border-t-foreground font-semibold hover:bg-transparent">
-                  <TableCell class="pl-0">{{ w.settled ? 'Balance' : 'Balance so far' }}</TableCell><TableCell class="max-sm:hidden" /><TableCell colspan="2" />
+                  <TableCell class="pl-0 max-sm:whitespace-normal">{{ w.settled ? 'Balance' : 'Balance so far' }}</TableCell><TableCell class="max-sm:hidden" /><TableCell colspan="2" />
                   <TableCell class="text-right">{{ signed(w.balanceMinutes) }}</TableCell>
                 </TableRow>
               </TableBody>
