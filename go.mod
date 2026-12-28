@@ -1,6 +1,6 @@
 module github.com/morganzwest/hoursettle
 
-go 1.27.2
+go 1.27.5
 
 require (
 	github.com/alexedwards/argon2id v1.0.0
