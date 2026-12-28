@@ -14,8 +14,14 @@ const sent = computed(() => sendings(props.emails.history))
 const reached = computed(() => sent.value.filter((s) => s.kind === 'invoice' && s.sent.length))
 const reminded = computed(() => sent.value.filter((s) => s.kind === 'reminder' && s.sent.length).map((s) => moment(s.sent[0]!.sentAt!)).reverse())
 const waiting = computed(() => sent.value.filter((s) => s.waiting.length))
-/** Only the latest sending can still need something done. */
-const failed = computed(() => (sent.value[0]?.failed.length ? sent.value[0] : undefined))
+/**
+ * The latest sending, if it missed somebody. A reminder that arrived does not
+ * make up for an invoice that did not.
+ */
+const failed = computed(() => {
+  const last = sent.value.find((s, i) => s.kind === 'invoice' || (i === 0 && s.failed.length))
+  return last?.failed.length ? last : undefined
+})
 const to = (list: SentEmail[]) => listed(list.map((e) => e.to))
 const held = (list: SentEmail[]) => {
   const e = list.find((e) => e.problem && e.nextAt)
@@ -24,7 +30,7 @@ const held = (list: SentEmail[]) => {
 
 /** The portal's switch is in the same box. */
 const portal = computed(() => props.invoice.status !== 'void' && (props.invoice.portalOn || !props.invoice.inPortal))
-
+const shown = computed(() => reached.value.length || reminded.value.length || waiting.value.length || failed.value || next.value || portal.value)
 const { busy, error, run } = useAction()
 const reminder = computed(() => props.emails.reminder)
 const client = computed(() => props.invoice.buyerName)
@@ -43,16 +49,19 @@ const toggle = () => run(async () => { await api.put(`/invoices/${props.invoice.
 </script>
 
 <template>
-  <div v-if="reached.length || reminded.length || waiting.length || failed || next || portal" class="mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden">
-    <p v-for="s in waiting" :key="s.at" role="status">{{ s.kind === 'reminder' ? 'A reminder is on its way' : 'On its way' }} to <span class="font-medium break-words">{{ to(s.waiting) }}</span>.{{ held(s.waiting) }}</p>
-    <div v-if="failed" class="flex flex-wrap items-center justify-between gap-2">
-      <p class="text-destructive">{{ failed.kind === 'reminder' ? 'The reminder did not reach' : 'Not emailed to' }} {{ to(failed.failed) }}. {{ failed.failed[0]!.problem }}</p>
-      <Button v-if="emails.on" variant="outline" size="sm" @click="emit('again')">Email again</Button>
+  <div :class="shown ? 'mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden' : 'sr-only'">
+    <!-- Always here, so that a screen reader says what becomes of an email. -->
+    <div role="status" aria-atomic="false" class="space-y-1.5 empty:mb-0">
+      <p v-for="s in waiting" :key="s.at" class="wrap-anywhere">{{ s.kind === 'reminder' ? 'A reminder is on its way' : 'On its way' }} to <span class="font-medium">{{ to(s.waiting) }}</span>.{{ held(s.waiting) }}</p>
+      <div v-if="failed" class="flex flex-wrap items-center justify-between gap-2">
+        <p class="min-w-0 wrap-anywhere text-destructive">{{ failed.kind === 'reminder' ? 'The reminder did not reach' : 'Not emailed to' }} {{ to(failed.failed) }}. {{ failed.failed[0]!.problem }}</p>
+        <Button v-if="emails.on && invoice.status !== 'void'" variant="outline" size="sm" @click="emit('again')">Email again</Button>
+      </div>
+      <p v-for="s in reached.slice(0, 3)" :key="s.at" class="wrap-anywhere">Emailed to <span class="font-medium">{{ to(s.sent) }}</span>, {{ moment(s.sent[0]!.sentAt!) }}.</p>
     </div>
-    <p v-for="s in reached.slice(0, 3)" :key="s.at">Emailed to <span class="font-medium break-words">{{ to(s.sent) }}</span>, {{ moment(s.sent[0]!.sentAt!) }}.</p>
     <p v-if="reminded.length" class="text-muted-foreground">Reminder sent {{ listed(reminded) }}.</p>
     <div v-if="next" class="flex flex-wrap items-center justify-between gap-2">
-      <p class="text-muted-foreground">{{ next }}</p>
+      <p class="min-w-0 wrap-anywhere text-muted-foreground">{{ next }}</p>
       <Button v-if="stopped || reminder?.state === 'next'" variant="outline" size="sm" :aria-disabled="busy" @click="toggle">{{ stopped ? 'Start reminders' : 'Stop reminders' }}</Button>
     </div>
     <slot />

@@ -4,7 +4,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { api, useAction, useLoad, useWatching } from '../api'
+import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import { toast } from 'vue-sonner'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DraftBox from '../components/DraftBox.vue'
@@ -27,7 +27,7 @@ const loading = useLoad(async () => {
   return { inv, emails }
 })
 const { data, error: loadError, reload } = loading
-useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
+const watchAgain = useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
 const inv = computed(() => data.value?.inv)
 const emails = computed(() => data.value?.emails)
 const title = computed(() => (inv.value?.number ? `Invoice ${invoiceNumber(inv.value.number)}` : inv.value ? 'Draft invoice' : 'Invoice'))
@@ -38,23 +38,34 @@ const { busy, error, run } = useAction()
 const voiding = ref(false)
 const mailing = ref(false)
 const editing = ref(false)
-const issue = () => run(async () => {
-  try {
-    await api.post(path + '/issue', { revision: inv.value!.revision })
-  } finally {
-    await reload()
-  }
-})
+const issue = async () => {
+  await run(async () => {
+    try {
+      await api.post(path + '/issue', { revision: inv.value!.revision })
+    } finally {
+      await reload()
+    }
+  })
+  keepFocus()
+}
 const redraft = () => run(async () => {
   const { id, leftOut } = await api.post<InvoiceRef & { leftOut: string[] }>(path + '/redraft')
   await router.push(`/invoices/${id}`)
   if (leftOut.length) toast.warning(`Without ${listed(leftOut)}, reopened or invoiced since`)
 })
+const mailed = async () => {
+  watchAgain()
+  await reload()
+  keepFocus()
+}
 const change = async (status: Status) => {
   await api.put(path + '/status', { status })
   await reload()
 }
-const mark = (status: Status) => run(() => change(status))
+const mark = async (status: Status) => {
+  await run(() => change(status))
+  keepFocus()
+}
 const download = () => location.assign(`/api${path}/pdf`)
 
 /** What can be done now, with the likeliest last. Phones have room for one, and a menu for the others. */
@@ -97,8 +108,8 @@ const actions = computed<[string, () => unknown][]>(() => {
     </InvoiceMailNote>
     <p v-else-if="inv.inPortal === false && inv.status !== 'void'" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">Not shown in the client portal.</p>
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
-    <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="reload" @stale="reload" />
+    <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" @stale="reload" />
     <DraftDialog v-if="inv.status === 'draft'" v-model:open="editing" :invoice="inv" @saved="reload" @stale="reload" />
-    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="`This cannot be undone, and the number stays used. ${inv.parts.length > 1 ? 'Everything on it' : 'What it was for'} can then be invoiced again. To correct it, choose Draft again next.`" confirm="Void invoice" destructive :action="() => change('void')" />
+    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="`This cannot be undone, and the number stays used. ${inv.parts.length > 1 ? 'Everything on it' : 'What it was for'} can then be invoiced again. To correct it, choose Draft again next.`" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
   </template>
 </template>

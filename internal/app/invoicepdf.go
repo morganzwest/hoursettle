@@ -53,6 +53,14 @@ func (a *App) invoiceFile(ctx context.Context, inv Invoice) (PDF, error) {
 	if inv.Status == Draft {
 		return PDF{}, conflict("Issue the invoice first. A draft can still change.")
 	}
+	// Each takes a moment and some memory, so that a crowd of them at once
+	// must not take it all. Emails are made one at a time, and never wait here.
+	select {
+	case a.drawing <- struct{}{}:
+		defer func() { <-a.drawing }()
+	case <-ctx.Done():
+		return PDF{}, ctx.Err()
+	}
 	data, err := a.invoicePDF(ctx, inv)
 	return PDF{inv.fileName(), data}, err
 }
@@ -62,13 +70,8 @@ func (a *App) invoicePDF(ctx context.Context, inv Invoice) ([]byte, error) {
 		Title: inv.title(), Seller: inv.SellerName, Buyer: inv.BuyerName, Payment: inv.PaymentDetails, Made: a.now(),
 		Total: invoicepdf.Row{Label: "Total due", Amount: formatPence(inv.Total)},
 	}
-	// Each takes a moment and some memory, so that a crowd of them at once
-	// must not take it all.
-	select {
-	case a.drawing <- struct{}{}:
-		defer func() { <-a.drawing }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if inv.Status == Paid || inv.Status == Void {
+		out.Total.Label, out.Payment = "Total", "" // nothing is owed
 	}
 	var err error
 	if out.Logo, err = a.printedLogo(ctx); err != nil {

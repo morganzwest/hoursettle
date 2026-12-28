@@ -290,7 +290,8 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			return err
 		}
 		from := old.RemindersFrom
-		if s.Reminders && (!old.Reminders || !slices.Equal(s.Days, old.ReminderDays) || s.Enabled && !old.Enabled) {
+		later := s.Reminders && (!old.Reminders || !slices.Equal(s.Days, old.ReminderDays) || s.Enabled && !old.Enabled)
+		if later {
 			from = a.tomorrow() // so that there is time to check who is about to get one
 		}
 		if err := q.UpdateEmailSettings(ctx, store.UpdateEmailSettingsParams{
@@ -301,11 +302,11 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			return err
 		}
 		if old.Enabled && !s.Enabled {
-			if err := q.StopEmails(ctx); err != nil {
+			if err := q.StopEmails(ctx, "Email was turned off before it went."); err != nil {
 				return err
 			}
 		}
-		if old.Reminders && !s.Reminders {
+		if later || old.Reminders && !s.Reminders {
 			if err := q.CancelEmails(ctx, store.CancelEmailsParams{Kind: new(mailReminder)}); err != nil {
 				return err
 			}
@@ -369,7 +370,7 @@ func (a *App) TestEmail(ctx context.Context, u User, s EmailSettings) error {
 	if old.Problem == "" || !sameServer(s, old) || s.Password != "" {
 		return nil
 	}
-	if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
+	if err := setProblem(ctx, a.q, old, "", nil); err != nil {
 		return err
 	}
 	a.wake() // for whatever was waiting
@@ -436,13 +437,17 @@ func (a *App) AskForLink(ctx context.Context, email string, contact bool) error 
 		kind = askedByContact
 	}
 	n, err := a.q.CountAsking(ctx)
-	if err != nil || n >= mostAsking {
+	if err != nil {
 		return err
+	}
+	if n >= mostAsking {
+		a.log.Warn("too many requests for links at once, so one was dropped")
+		return nil
 	}
 	if err := a.q.AddEmail(ctx, store.AddEmailParams{Kind: kind, Recipient: email, NextAt: a.now()}); err != nil {
 		return err
 	}
-	a.wake()
+	wake(a.asked)
 	return nil
 }
 

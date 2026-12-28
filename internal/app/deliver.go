@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,52 +17,67 @@ import (
 	"github.com/morganzwest/hoursettle/internal/store"
 )
 
-const checkEvery = 15 * time.Second
+const (
+	checkEvery    = 15 * time.Second
+	answersWithin = 10 * time.Second // for a link, at most
+)
 
 // Run does the work that nobody is waiting for, until ctx ends. It finishes
 // the message it is sending first.
 func (a *App) Run(ctx context.Context) {
+	var work sync.WaitGroup
+	work.Go(func() { a.repeat(ctx, a.woken, a.sendMail) })
+	// By itself, so that a slow mail server does not hold it up: only so many
+	// requests are kept.
+	work.Go(func() { a.repeat(ctx, a.asked, a.answerAll) })
+	work.Wait()
+}
+
+// repeat does some work every so often, and whenever it is woken.
+func (a *App) repeat(ctx context.Context, woken <-chan struct{}, work func(context.Context) error) {
 	tick := time.NewTicker(checkEvery)
 	defer tick.Stop()
 	for {
-		if err := a.Work(ctx); err != nil && ctx.Err() == nil {
+		if err := safely(ctx, work); err != nil && ctx.Err() == nil {
 			a.log.Error("background work failed", "error", err)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-		case <-a.woken:
+		case <-woken:
 		}
 	}
 }
 
-// wake has Run look for work now. Call it once the work is committed.
-func (a *App) wake() {
-	select {
-	case a.woken <- struct{}{}:
-	default: // it is about to look anyway
-	}
-}
-
-// Work does whatever is waiting to be done.
-func (a *App) Work(ctx context.Context) (err error) {
+func safely(ctx context.Context, work func(context.Context) error) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 		}
 	}()
+	return work(ctx)
+}
+
+// wake has Run look for work now. Call it once the work is committed.
+func (a *App) wake() { wake(a.woken) }
+
+func wake(woken chan<- struct{}) {
+	select {
+	case woken <- struct{}{}:
+	default: // it is about to look anyway
+	}
+}
+
+// Work does whatever is waiting to be done, once.
+func (a *App) Work(ctx context.Context) error {
+	if err := a.answerAll(ctx); err != nil {
+		return err
+	}
 	return a.sendMail(ctx)
 }
 
 func (a *App) sendMail(ctx context.Context) error {
-	s, on, err := a.mailSettings(ctx, a.q)
-	if err != nil || !on {
-		return err
-	}
-	if err := a.queueReminders(ctx, s); err != nil {
-		return err
-	}
 	now := a.now()
 	if err := a.q.ExpireEmails(ctx, store.ExpireEmailsParams{Before: now.Add(-mailWaits), Now: now}); err != nil {
 		return err
@@ -69,7 +88,20 @@ func (a *App) sendMail(ctx context.Context) error {
 	if err := a.q.DeleteOldContactResets(ctx, now); err != nil {
 		return err
 	}
-	if err := a.answerAll(ctx); err != nil {
+	s, on, err := a.mailSettings(ctx, a.q)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return a.hold(ctx, s)
+	}
+	if s.Held {
+		if err := a.q.ReleaseEmail(ctx, a.tomorrow()); err != nil {
+			return err
+		}
+		s.RemindersFrom = a.tomorrow()
+	}
+	if err := a.queueReminders(ctx, s); err != nil {
 		return err
 	}
 	for ctx.Err() == nil {
@@ -96,6 +128,19 @@ func (a *App) sendMail(ctx context.Context) error {
 	return nil
 }
 
+// hold drops what is waiting if the server was started without email. It may
+// be a restored backup, in which case all of it may have gone already, and
+// clients that seem to be late may have paid.
+func (a *App) hold(ctx context.Context, s store.EmailSetting) error {
+	if !s.Enabled {
+		return nil
+	}
+	if n, err := a.q.HoldEmail(ctx); err != nil || n > 0 {
+		a.log.Warn("email is turned on, but nothing is sent", "reason", a.canSend(), "error", err)
+	}
+	return a.q.StopEmails(ctx, "Email was off on the server.")
+}
+
 // checkAgain finds out whether a mail server that had a problem works now, when
 // there is nothing waiting that would show it.
 func (a *App) checkAgain(ctx context.Context, s store.EmailSetting) error {
@@ -111,9 +156,17 @@ func (a *App) checkAgain(ctx context.Context, s store.EmailSetting) error {
 		return err
 	}
 	if err == nil {
-		return a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{})
+		return setProblem(ctx, a.q, s, "", nil)
 	}
-	return a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{Problem: err.Error(), RetryAt: new(a.now().Add(15 * time.Minute))})
+	return setProblem(ctx, a.q, s, err.Error(), new(a.now().Add(15*time.Minute)))
+}
+
+// setProblem notes what is wrong with the mail server that s describes, or
+// that nothing is.
+func setProblem(ctx context.Context, q *store.Queries, s store.EmailSetting, problem string, retry *time.Time) error {
+	return q.SetEmailProblem(ctx, store.SetEmailProblemParams{
+		Problem: problem, RetryAt: retry, Host: s.Host, Port: s.Port, Security: s.Security, Username: s.Username, Password: s.Password,
+	})
 }
 
 // deliver sends one message, or decides that it should not go. An error means
@@ -132,12 +185,21 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 	} else if err != nil {
 		return err
 	}
-	message, err := l.message(settings, e.Recipient, fmt.Sprintf("%d.%d", e.ID, e.CreatedAt.UnixMicro()))
+	// The same each time it is tried. A hash, as the time would give away how
+	// long a request for a link took to answer.
+	id := sha256.Sum256(fmt.Appendf(nil, "%d %d %x", e.ID, e.CreatedAt.UnixMicro(), e.LinkHash))
+	message, err := l.message(settings, e.Recipient, hex.EncodeToString(id[:12]))
 	if err != nil {
 		return err
 	}
 	// Last, so that as little as possible can change before it goes.
-	if fit, err := a.stillFits(ctx, s, e); err != nil {
+	stands, err := a.q.EmailStands(ctx, store.EmailStandsParams{ID: e.ID, Attempts: e.Attempts})
+	if err != nil || !stands {
+		return err
+	}
+	if fit, err := a.stillFits(ctx, s, e); isProblem(err) {
+		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "failed", Problem: err.Error()})
+	} else if err != nil {
 		return err
 	} else if !fit {
 		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "cancelled"})
@@ -154,6 +216,9 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 	}
 
 	err = mailer.Send(ctx, a.mailServer(settings, password), message)
+	// However long that took, there is time to note what came of it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	if err == nil {
 		return a.delivered(ctx, s, e)
 	}
@@ -167,7 +232,7 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 	}
 	// The server works, whatever it thought of this message.
 	if s.Problem != "" {
-		if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
+		if err := setProblem(ctx, a.q, s, "", nil); err != nil {
 			return err
 		}
 	}
@@ -184,7 +249,7 @@ func (a *App) holdEverything(ctx context.Context, s store.EmailSetting, e store.
 	if s.Problem != "" {
 		wait = 5 * time.Minute
 	}
-	if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{Problem: problem, RetryAt: new(a.now().Add(wait))}); err != nil {
+	if err := setProblem(ctx, a.q, s, problem, new(a.now().Add(wait))); err != nil {
 		return err
 	}
 	return a.q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: a.now(), Problem: problem})
@@ -195,7 +260,7 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 		// The settings first, as UpdateEmail does, or the two could each wait
 		// for the other.
 		if s.Problem != "" {
-			if err := q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
+			if err := setProblem(ctx, q, s, "", nil); err != nil {
 				return err
 			}
 		}
@@ -215,11 +280,15 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 }
 
 // stillFits reports whether a message should still go: its link works, or its
-// invoice is still owed.
+// invoice is still owed. A problem means that it should have, but cannot.
 func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email) (bool, error) {
 	if e.LinkHash != nil {
 		works, err := a.q.LinkWorks(ctx, store.LinkWorksParams{TokenHash: e.LinkHash, ExpiresAt: a.now()})
-		return works, err
+		if err != nil || !works {
+			return false, err
+		}
+		err = a.leadsSomewhere(ctx, e)
+		return err == nil, err
 	}
 	if e.InvoiceID == nil {
 		return true, nil
@@ -235,9 +304,34 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	return s.Reminders && inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err
 }
 
+// leadsSomewhere checks that whoever gets a link can still use it.
+func (a *App) leadsSomewhere(ctx context.Context, e store.Email) error {
+	switch e.Kind {
+	case mailPortalInvite, mailPortalReset:
+		c, err := a.q.GetContactByEmail(ctx, e.Recipient)
+		if err != nil {
+			return missing(err, "contact")
+		}
+		if _, err = a.Contact(ctx, c.ID); isProblem(err) {
+			return conflict("The portal was off when it was due to go.")
+		}
+		return err
+	case mailReset:
+		signIn, err := a.q.GetAuth(ctx)
+		if err == nil && !signIn.PasswordOn {
+			err = conflict("Passwords were off when it was due to go.")
+		}
+		return err
+	}
+	return nil
+}
+
 // answerAll turns requests for links into emails. It needs no mail server, so
 // it goes on while there is a problem with it.
 func (a *App) answerAll(ctx context.Context) error {
+	if _, on, err := a.mailSettings(ctx, a.q); err != nil || !on {
+		return err
+	}
 	for ctx.Err() == nil {
 		e, err := a.q.ClaimAsking(ctx, store.ClaimAskingParams{Now: a.now(), Until: a.now().Add(time.Minute)})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -267,7 +361,11 @@ func (a *App) answer(ctx context.Context, e store.Email) error {
 		if err := q.AnswerAsking(ctx, *p); err != nil {
 			return err
 		}
-		return q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: a.now()})
+		// Messages go one after another. If this one went at once, somebody who
+		// asked for a link of their own right after it could tell that it did.
+		wait := time.Second + rand.N(answersWithin-time.Second)
+		time.AfterFunc(wait, a.wake)
+		return q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: a.now().Add(wait)})
 	})
 }
 

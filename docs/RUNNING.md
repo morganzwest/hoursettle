@@ -67,6 +67,8 @@ Run it every day from a scheduler, and keep copies on another computer. Keep a c
 
 This **replaces everything** in Hoursettle with the backup.
 
+**If Hoursettle sends email, put `HOURSETTLE_EMAIL=off` in `.env` first.** The backup does not know about payments marked or email sent since, so clients who have paid could be chased, and email that was waiting could go twice. After restoring, bring payments up to date, then remove the line and run `docker compose up -d` again. What was waiting is dropped, reminders due while it was off are left out, and none goes until the day after. For a copy that you only want to try something on, keep `HOURSETTLE_EMAIL=off`.
+
 ```sh
 docker compose stop app
 docker compose exec -T db dropdb -U hoursettle --maintenance-db=postgres hoursettle
@@ -74,8 +76,6 @@ docker compose exec -T db createdb -U hoursettle --maintenance-db=postgres hours
 docker compose exec -T db pg_restore -U hoursettle -d hoursettle < hoursettle.dump
 docker compose up -d --wait
 ```
-
-**If you use late payment reminders, put `HOURSETTLE_EMAIL=off` in `.env` before you restore.** Payments marked since the backup are lost, so clients who have paid could be reminded. Bring payments up to date, then remove the line and run `docker compose up -d` again. For a copy that you only want to try something on, leave it off.
 
 On a new computer, install Hoursettle with the same `.env` first. A backup from an older version is brought up to date when the app starts. Try a restore once before you need one.
 
