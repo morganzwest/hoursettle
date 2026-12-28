@@ -2265,7 +2265,7 @@ func (q *Queries) FlagPaymentsTwice(ctx context.Context, arg FlagPaymentsTwicePa
 }
 
 const flagPaymentsUndone = `-- name: FlagPaymentsUndone :exec
-UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND undone AND problem = ''
+UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND undone AND (problem = '' OR problem IN ('part', 'twice') AND dealt_with_at IS NOT NULL)
 `
 
 // One that somebody has said does not count, now that the invoice is unpaid.
@@ -7738,7 +7738,7 @@ SELECT EXISTS (
 )
 `
 
-// Whether a payment page would ask for too much. What was paid in accounts
+// Whether a payment page or a reminder would ask for too much. What was paid in accounts
 // that are no longer connected still counts.
 func (q *Queries) MuchPaidInBooks(ctx context.Context, invoiceID int64) (bool, error) {
 	row := q.db.QueryRow(ctx, muchPaidInBooks, invoiceID)
@@ -7765,22 +7765,6 @@ SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' 
 // Whether there is money from Stripe for an invoice, as far as anybody knows.
 func (q *Queries) PaidOnline(ctx context.Context, invoiceID *int64) (bool, error) {
 	row := q.db.QueryRow(ctx, paidOnline, invoiceID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const partPaidInBooks = `-- name: PartPaidInBooks :one
-SELECT EXISTS (
-    SELECT 1 FROM book_invoices b JOIN accounting a ON a.book_id = b.book_id
-    WHERE b.invoice_id = $1 AND b.state = 'sent' AND (b.seen = 'void' OR b.seen <> 'paid' AND b.paid_pence > 0)
-)
-`
-
-// Whether some of an invoice, but not all, is paid in the accounts, or it is
-// void there. A reminder would ask for too much.
-func (q *Queries) PartPaidInBooks(ctx context.Context, invoiceID int64) (bool, error) {
-	row := q.db.QueryRow(ctx, partPaidInBooks, invoiceID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

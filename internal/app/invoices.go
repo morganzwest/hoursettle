@@ -525,7 +525,7 @@ func (a *App) markInvoice(ctx context.Context, q *store.Queries, inv store.Invoi
 	}
 	if status == Issued {
 		// They would ask for all of it, so not if some is paid in the accounts.
-		part, err := q.PartPaidInBooks(ctx, id)
+		part, err := q.MuchPaidInBooks(ctx, id)
 		if err != nil {
 			return err
 		}

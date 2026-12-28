@@ -1113,7 +1113,7 @@ UPDATE payments SET problem = 'removed', dealt_with_at = NULL, dealt_with_by = '
 
 -- One that somebody has said does not count, now that the invoice is unpaid.
 -- name: FlagPaymentsUndone :exec
-UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND undone AND problem = '';
+UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND undone AND (problem = '' OR problem IN ('part', 'twice') AND dealt_with_at IS NOT NULL);
 
 -- The accounts say that it was paid. It was paid twice if theirs was removed
 -- before, or if the day they give cannot be that of the payment online: before
@@ -1123,7 +1123,7 @@ UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
 WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' OR problem = ''
     AND (created_at >= sqlc.narg(day_after)::timestamptz OR processing_at < sqlc.narg(day)::timestamptz AND finished_at >= sqlc.narg(day_after)));
 
--- Whether a payment page would ask for too much. What was paid in accounts
+-- Whether a payment page or a reminder would ask for too much. What was paid in accounts
 -- that are no longer connected still counts.
 -- name: MuchPaidInBooks :one
 SELECT EXISTS (
@@ -1764,14 +1764,6 @@ ORDER BY i.number DESC;
 -- name: ListNotInBook :many
 SELECT i.id FROM invoices i
 WHERE i.status = 'issued' AND NOT EXISTS (SELECT 1 FROM book_invoices b WHERE b.invoice_id = i.id AND b.book_id = $1);
-
--- Whether some of an invoice, but not all, is paid in the accounts, or it is
--- void there. A reminder would ask for too much.
--- name: PartPaidInBooks :one
-SELECT EXISTS (
-    SELECT 1 FROM book_invoices b JOIN accounting a ON a.book_id = b.book_id
-    WHERE b.invoice_id = $1 AND b.state = 'sent' AND (b.seen = 'void' OR b.seen <> 'paid' AND b.paid_pence > 0)
-);
 
 -- An invoice in accounts that are no longer connected.
 -- name: ListOldBooks :many
