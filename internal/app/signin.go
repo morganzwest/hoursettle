@@ -289,7 +289,7 @@ func (a *App) Login(ctx context.Context, email, password string) (User, error) {
 	if row.PasswordHash != nil {
 		hash = *row.PasswordHash
 	}
-	match, err := matches(password, hash)
+	match, err := matches(ctx, password, hash)
 	if err != nil {
 		return User{}, err
 	}
@@ -308,7 +308,7 @@ func (a *App) ChangePassword(ctx context.Context, u User, current, next string) 
 	} else if err != nil {
 		return u, err
 	}
-	hash, err := hashPassword(next)
+	hash, err := hashPassword(ctx, next)
 	if err != nil {
 		return u, err
 	}

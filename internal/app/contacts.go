@@ -163,7 +163,7 @@ func (a *App) PortalLogin(ctx context.Context, email, password string) (Contact,
 	if row.PasswordHash != nil {
 		hash = *row.PasswordHash
 	}
-	match, err := matches(password, hash)
+	match, err := matches(ctx, password, hash)
 	if err != nil {
 		return Contact{}, err
 	}
@@ -206,7 +206,7 @@ func (a *App) UsePortalLink(ctx context.Context, secret, name, password string) 
 	if err := text(&name, "your name", 100); err != nil {
 		return c, err
 	}
-	hash, err := hashPassword(password)
+	hash, err := hashPassword(ctx, password)
 	if err != nil {
 		return c, err
 	}
@@ -252,7 +252,7 @@ func (a *App) ChangePortalPassword(ctx context.Context, c Contact, current, next
 	} else if err != nil {
 		return c, err
 	}
-	hash, err := hashPassword(next)
+	hash, err := hashPassword(ctx, next)
 	if err != nil {
 		return c, err
 	}

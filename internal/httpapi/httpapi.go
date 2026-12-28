@@ -424,10 +424,11 @@ func (s *server) reply(w http.ResponseWriter, r *http.Request, body any, err err
 		writeJSON(w, http.StatusOK, body)
 	case errors.As(err, &problem):
 		status := map[app.Reason]int{
-			app.Invalid:   http.StatusUnprocessableEntity,
-			app.NotFound:  http.StatusNotFound,
-			app.Conflict:  http.StatusConflict,
-			app.Forbidden: http.StatusForbidden,
+			app.Invalid:     http.StatusUnprocessableEntity,
+			app.NotFound:    http.StatusNotFound,
+			app.Conflict:    http.StatusConflict,
+			app.Forbidden:   http.StatusForbidden,
+			app.Unavailable: http.StatusServiceUnavailable,
 		}[problem.Reason]
 		writeError(w, status, problem.Message)
 	case errors.Is(err, context.Canceled):
