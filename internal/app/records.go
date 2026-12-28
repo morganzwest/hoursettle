@@ -507,9 +507,16 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 		if err != nil {
 			return err
 		}
-		id, err = q.CreateTime(ctx, store.CreateTimeParams{
-			UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
-			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+		on := []int64{}
+		if agreement != nil {
+			on = append(on, *agreement)
+		}
+		err = a.putTime(ctx, q, on, func() error {
+			id, err = q.CreateTime(ctx, store.CreateTimeParams{
+				UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
+				CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+			})
+			return err
 		})
 		if err != nil || !byKey(ctx) {
 			return err
@@ -517,6 +524,14 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 		return a.record(ctx, q, AreaTime, "Logged %s for %s on %s: %s", formatMinutes(in.Minutes), u.Name, formatDate(in.WorkedOn), in.Description)
 	})
 	return id, err
+}
+
+// putTime adds or changes time on agreements that are locked.
+func (a *App) putTime(ctx context.Context, q *store.Queries, agreements []int64, fn func() error) error {
+	if byKey(ctx) {
+		return a.inBulk(ctx, q, agreements, fn)
+	}
+	return fn()
 }
 
 // changeable returns an entry that the user may change.
@@ -606,7 +621,8 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 			both = append(both, *to)
 		}
 		slices.Sort(both)
-		for _, id := range slices.Compact(both) {
+		both = slices.Compact(both)
+		for _, id := range both {
 			if _, err := q.LockAgreement(ctx, id); err != nil {
 				return missing(err, "agreement")
 			}
@@ -618,9 +634,11 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 		if err != nil {
 			return err
 		}
-		err = q.UpdateTime(ctx, store.UpdateTimeParams{
-			ID: id, ProjectID: in.ProjectID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
-			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+		err = a.putTime(ctx, q, both, func() error {
+			return q.UpdateTime(ctx, store.UpdateTimeParams{
+				ID: id, ProjectID: in.ProjectID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
+				CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+			})
 		})
 		if err != nil {
 			return err

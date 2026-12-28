@@ -206,11 +206,11 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		if err != nil {
 			return 0, err
 		}
-		n, err := q.MoveProjects(ctx, store.MoveProjectsParams{NewID: id, OldID: *in.Replaces})
+		n, err := a.moveProjects(ctx, q, *in.Replaces, id)
 		if err != nil {
 			return 0, err
 		}
-		if err := a.record(ctx, q, AreaBilling, "Moved %s from %s, %s to %s", plural(int(n), "project"), client.Name, old.Agreement.Name, in.Name); err != nil {
+		if err := a.record(ctx, q, AreaBilling, "Moved %s from %s, %s to %s", plural(n, "project"), client.Name, old.Agreement.Name, in.Name); err != nil {
 			return 0, err
 		}
 	}
@@ -223,6 +223,20 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 	}
 	in.Block.From = in.Start
 	return id, a.addBlock(ctx, q, l, *in.Block)
+}
+
+// moveProjects bills every project under another agreement.
+func (a *App) moveProjects(ctx context.Context, q *store.Queries, from, to int64) (int, error) {
+	ids, err := q.MoveProjects(ctx, store.MoveProjectsParams{NewID: to, OldID: from})
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := a.announce(ctx, q, ProjectChanged, about{Project: &id}); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
 }
 
 // endForNext ends an agreement the day before the one that replaces it. It
@@ -280,7 +294,7 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		var moved int64
+		var moved int
 		if before != nil {
 			// The one before it cannot carry on beside the one after.
 			if next, err := q.ReplacementOf(ctx, &id); err == nil {
@@ -288,7 +302,7 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if moved, err = q.MoveProjects(ctx, store.MoveProjectsParams{NewID: *before, OldID: id}); err != nil {
+			if moved, err = a.moveProjects(ctx, q, id, *before); err != nil {
 				return err
 			}
 		}
@@ -307,7 +321,7 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 			return err
 		}
 		if moved > 0 {
-			if err := a.record(ctx, q, AreaBilling, "Moved %s back from %s to %s", plural(int(moved), "project"), l, old.row.Name); err != nil {
+			if err := a.record(ctx, q, AreaBilling, "Moved %s back from %s to %s", plural(moved, "project"), l, old.row.Name); err != nil {
 				return err
 			}
 		}

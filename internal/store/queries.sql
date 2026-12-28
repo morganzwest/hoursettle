@@ -1012,8 +1012,8 @@ SELECT coalesce(-sum(l.amount_pence), 0)::bigint FROM invoice_lines l
 WHERE l.kind = 'discount' AND l.invoice_id IN (SELECT p.invoice_id FROM invoice_parts p
     WHERE p.agreement_id = $1 AND p.live AND p.month BETWEEN sqlc.arg(first)::date AND sqlc.arg(last)::date);
 
--- name: MoveProjects :execrows
-UPDATE projects SET agreement_id = sqlc.arg(new_id)::bigint WHERE agreement_id = sqlc.arg(old_id)::bigint;
+-- name: MoveProjects :many
+UPDATE projects SET agreement_id = sqlc.arg(new_id)::bigint WHERE agreement_id = sqlc.arg(old_id)::bigint RETURNING id;
 
 -- name: SetAlertsReady :exec
 UPDATE agreements SET alerts_ready = true WHERE id = $1;

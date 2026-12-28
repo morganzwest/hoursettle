@@ -497,6 +497,40 @@ type KeyAgreement struct {
 	LastClosed *billing.Month `json:"lastClosedMonth"`
 	FixedFee   *billing.Pence `json:"fixedFeePence"`
 	Terms      []KeyTerms     `json:"terms"`
+	Prepaid    *KeyPrepaid    `json:"prepaid"` // null for any other kind
+}
+
+// KeyPrepaid is how prepaid hours stand today.
+type KeyPrepaid struct {
+	Left   billing.Minutes `json:"leftMinutes"` // below zero if over
+	TopUps []KeyTopUp      `json:"topUps"`
+}
+
+// KeyTopUp is hours that were bought, unless their invoice is void.
+type KeyTopUp struct {
+	From      billing.Date    `json:"from"`
+	Until     *billing.Date   `json:"until"` // the last day to use them
+	Minutes   billing.Minutes `json:"minutes"`
+	Left      billing.Minutes `json:"leftMinutes"`
+	Price     billing.Pence   `json:"pricePence"`
+	InvoiceID *int64          `json:"invoiceId"`
+}
+
+func (l *ledger) keyPrepaid(today billing.Date) *KeyPrepaid {
+	var b Balance
+	l.prepaidBalance(&b, today)
+	out := &KeyPrepaid{Left: b.Allowed - b.Used, TopUps: []KeyTopUp{}}
+	for _, v := range l.prepaidDetail(today).Blocks {
+		if v.Invoice != nil && v.Invoice.Status == Void {
+			continue
+		}
+		t := KeyTopUp{From: v.From, Until: v.Until, Minutes: v.Minutes, Left: v.Left, Price: v.Price}
+		if v.Invoice != nil {
+			t.InvoiceID = &v.Invoice.ID
+		}
+		out.TopUps = append(out.TopUps, t)
+	}
+	return out
 }
 
 // KeyTerms are an agreement's figures from a date onwards.
@@ -515,6 +549,11 @@ func (a *App) KeyAgreements(ctx context.Context) ([]KeyAgreement, error) {
 		g := KeyAgreement{
 			ID: l.row.ID, ClientID: l.row.ClientID, Name: l.row.Name, Kind: l.row.Kind, Start: billing.DateOf(l.row.StartDate),
 			End: datePtr(l.row.EndDate), LastClosed: l.lastClosed, FixedFee: (*billing.Pence)(l.row.FixedFeePence), Terms: []KeyTerms{},
+		}
+		if l.row.Kind == Prepaid {
+			g.Prepaid = l.keyPrepaid(a.today()) // and it has no terms
+			out = append(out, g)
+			continue
 		}
 		for _, t := range l.terms {
 			g.Terms = append(g.Terms, KeyTerms(t))
@@ -544,10 +583,12 @@ type KeyInvoice struct {
 	Total     billing.Pence    `json:"totalPence"`
 }
 
-// KeyInvoiceFor is a month of an agreement, or its fixed price.
+// KeyInvoiceFor is a month of an agreement, its fixed price, or a top-up.
 type KeyInvoiceFor struct {
 	AgreementID int64          `json:"agreementId"`
-	Month       *billing.Month `json:"month"` // null for a fixed price
+	Month       *billing.Month `json:"month"` // null for a fixed price or a top-up
+	// TopUp is the prepaid hours it is for. Voiding the invoice takes them back.
+	TopUp billing.Minutes `json:"topUpMinutes,omitempty"`
 }
 
 // KeyInvoiceLine is one charge before tax, or a discount, which is below zero.
@@ -596,16 +637,23 @@ func (a *App) KeyInvoice(ctx context.Context, id int64) (KeyInvoice, error) {
 		return KeyInvoice{}, missing(err, "invoice")
 	}
 	i, err := a.invoice(ctx, r)
+	if err != nil {
+		return KeyInvoice{}, err
+	}
+	block, err := a.q.BlockOfInvoice(ctx, &id)
+	if err != nil && !noRows(err) {
+		return KeyInvoice{}, err
+	}
 	out := KeyInvoice{
 		ID: i.ID, Number: i.Number, Status: i.Status, ClientID: r.ClientID, ClientName: i.BuyerName,
 		IssuedOn: i.IssuedOn, DueOn: i.DueOn, PaidOn: i.PaidOn, Reference: i.Reference,
 		Subtotal: i.Subtotal, TaxRate: i.TaxRate, Tax: i.Tax, Total: i.Total,
 	}
 	for _, p := range i.Parts {
-		out.For = append(out.For, KeyInvoiceFor{p.AgreementID, p.Month})
+		out.For = append(out.For, KeyInvoiceFor{p.AgreementID, p.Month, billing.Minutes(block.Minutes)})
 	}
 	for _, l := range i.Lines {
 		out.Lines = append(out.Lines, KeyInvoiceLine{l.label(), l.Amount})
 	}
-	return out, err
+	return out, nil
 }

@@ -43,6 +43,7 @@ var thresholds = []int32{100, 90, 75}
 // some that are about to expire.
 type measure struct {
 	period    string // what its alerts are stored under
+	over      bool   // the period is
 	staffOnly bool
 	reached   int32 // the highest threshold passed, or 0
 	expiry    bool
@@ -122,7 +123,7 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 		}
 		// Time logged late can still take an earlier window over.
 		now := i == len(windows)-1 && l.inForce(today)
-		m := measure{period: w.First.String(), staffOnly: !now, last: &last, allowed: w.CarriedIn, used: -l.ahead(today, w.First, w.Last)}
+		m := measure{period: w.First.String(), over: !now, staffOnly: !now, last: &last, allowed: w.CarriedIn, used: -l.ahead(today, w.First, w.Last)}
 		for _, line := range w.Months {
 			m.allowed += line.Allowed
 			m.used += line.Used
@@ -284,21 +285,30 @@ func (p alertPlan) empty() bool {
 	return len(p.add)+len(p.forget)+len(p.drop)+len(p.skip)+len(p.send) == 0
 }
 
-// planAlerts compares what has been reached with what is already known. If
-// quiet, something other than time has just changed the figures, and whatever
-// that reached is left out for good.
-func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, quiet bool) (alertPlan, error) {
+// telling is how much of what has been reached is news. The rest is left out
+// for good.
+type telling int
+
+const (
+	tellAll  telling = iota // somebody logged time
+	tellNow                 // time came in from a file or by a key: only this period
+	tellNone                // something other than time changed the figures
+)
+
+// planAlerts compares what has been reached with what is already known.
+func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, tell telling) (alertPlan, error) {
 	var p alertPlan
 	today, now := a.today(), a.now()
 	measures, err := l.measures(today)
 	if err != nil {
 		return p, err
 	}
-	if quiet {
+	if tell == tellNone {
 		measures = append(measures, l.laterPools(today)...)
 	}
 	watched := map[string]bool{}
 	for _, m := range measures {
+		quiet := tell == tellNone || tell == tellNow && m.over
 		for _, audience := range []string{forStaff, forClient} {
 			if audience == forClient && m.staffOnly {
 				continue
@@ -376,7 +386,7 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, qui
 
 // noteAlerts brings an agreement's alerts up to date, and queues the emails
 // that are due. The agreement must be locked.
-func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, quiet bool) error {
+func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, tell telling) error {
 	s, err := q.ShareEmailSettings(ctx)
 	if err != nil {
 		return err
@@ -396,7 +406,10 @@ func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, quiet
 	if err != nil {
 		return err
 	}
-	p, err := a.planAlerts(l, known, way, quiet || !l.row.AlertsReady)
+	if !l.row.AlertsReady {
+		tell = tellNone
+	}
+	p, err := a.planAlerts(l, known, way, tell)
 	if err != nil {
 		return err
 	}
@@ -475,7 +488,7 @@ func (a *App) changeHours(ctx context.Context, id int64, fn func(*store.Queries,
 
 // quietly is changeHours for an agreement that is locked already.
 func (a *App) quietly(ctx context.Context, q *store.Queries, l *ledger, fn func() error) error {
-	if err := a.noteAlerts(ctx, q, l, false); err != nil { // what time did before this
+	if err := a.noteAlerts(ctx, q, l, tellAll); err != nil { // what time did before this
 		return err
 	}
 	if err := fn(); err != nil {
@@ -485,7 +498,32 @@ func (a *App) quietly(ctx context.Context, q *store.Queries, l *ledger, fn func(
 	if err != nil {
 		return err
 	}
-	return a.noteAlerts(ctx, q, l, true)
+	return a.noteAlerts(ctx, q, l, tellNone)
+}
+
+// inBulk adds time from a file, or by a key. That may be a year of it, so it is
+// only news about the period that each agreement is in now. The agreements must
+// be locked.
+func (a *App) inBulk(ctx context.Context, q *store.Queries, agreements []int64, fn func() error) error {
+	note := func(tell telling) error {
+		for _, id := range agreements {
+			l, err := loadLedger(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			if err := a.noteAlerts(ctx, q, l, tell); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := note(tellAll); err != nil { // what time did before this
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	return note(tellNow)
 }
 
 // checkAlerts looks at every agreement now and then, whether or not email is
@@ -556,12 +594,16 @@ func (a *App) lookFor(ctx context.Context, ids []int64) (faults []error, err err
 	}
 	for _, l := range ledgers {
 		err := safely(ctx, func(ctx context.Context) error {
-			p, err := a.planAlerts(l, known[l.row.ID], ways[l.row.ClientID], !l.row.AlertsReady)
+			tell := tellAll
+			if !l.row.AlertsReady {
+				tell = tellNone
+			}
+			p, err := a.planAlerts(l, known[l.row.ID], ways[l.row.ClientID], tell)
 			if err != nil || p.empty() && l.row.AlertsReady {
 				return err
 			}
 			// Again, now that nobody can change it.
-			return a.changeAgreement(ctx, l.row.ID, func(q *store.Queries, l *ledger) error { return a.noteAlerts(ctx, q, l, false) })
+			return a.changeAgreement(ctx, l.row.ID, func(q *store.Queries, l *ledger) error { return a.noteAlerts(ctx, q, l, tellAll) })
 		})
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

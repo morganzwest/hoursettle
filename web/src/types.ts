@@ -844,7 +844,8 @@ export interface ImportPreview {
   to: string | null
   /** Lines of time that can no longer be billed. */
   unbillable: number
-  willBill: { agreement: string; minutes: number; from: string; to: string }[]
+  /** From months that have finished. Prepaid is for time taken from hours they have bought. */
+  willBill: { agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number

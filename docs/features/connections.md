@@ -28,7 +28,7 @@ It works if:
 10. Importing time twice does not double it, even if some of it has been changed since. Time that was typed in by hand counts as already there. Two lines in one file that are the same are both kept, and the preview points them out.
 11. An import of time can be undone in one go, until any of it is in a closed month. The page lists the last 20 imports, and any of time from the last three months.
 12. Imported time never counts in a month that is closed, and is never moved into a later one, so no invoice changes. Time from a closed month, or from outside its agreement, is a problem, until the manager chooses to save such time as not billable.
-13. Old time is not charged again by surprise. The manager can say up to which day time has already been billed, and everything up to then is saved as not billable. If billable time falls in a finished month that is still open, the preview says which clients it will be billed to.
+13. Old time is not charged again by surprise. The manager can say up to which day time has already been billed, and everything up to then is saved as not billable. If billable time falls in a finished month that is still open, the preview says which clients it will be billed to, or whose prepaid hours it uses up. Old time sends no alerts about periods that are over.
 14. A file can hold up to 20,000 lines of time, or 2,000 clients or projects, and 5 MB.
 15. The activity log says who imported what, from which file, and who undid it.
 

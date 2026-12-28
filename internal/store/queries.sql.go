@@ -5891,8 +5891,8 @@ func (q *Queries) MovePart(ctx context.Context, arg MovePartParams) error {
 	return err
 }
 
-const moveProjects = `-- name: MoveProjects :execrows
-UPDATE projects SET agreement_id = $1::bigint WHERE agreement_id = $2::bigint
+const moveProjects = `-- name: MoveProjects :many
+UPDATE projects SET agreement_id = $1::bigint WHERE agreement_id = $2::bigint RETURNING id
 `
 
 type MoveProjectsParams struct {
@@ -5900,12 +5900,24 @@ type MoveProjectsParams struct {
 	OldID int64
 }
 
-func (q *Queries) MoveProjects(ctx context.Context, arg MoveProjectsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, moveProjects, arg.NewID, arg.OldID)
+func (q *Queries) MoveProjects(ctx context.Context, arg MoveProjectsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, moveProjects, arg.NewID, arg.OldID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const partPaidInBooks = `-- name: PartPaidInBooks :one
