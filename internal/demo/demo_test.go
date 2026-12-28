@@ -2,17 +2,22 @@ package demo
 
 import (
 	"context"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/smtptest"
 	"github.com/morganzwest/hoursettle/internal/testdb"
 )
 
 // The sample data is built around today, so check awkward days.
 func TestLoad(t *testing.T) {
+	server := smtptest.New(t, "")
+	mail := net.JoinHostPort(server.Host, strconv.Itoa(server.Port))
 	for _, day := range []string{"2026-04-01", "2026-03-31", "2026-05-31", "2028-02-29", "2027-01-03"} {
 		t.Run(day, func(t *testing.T) {
 			t.Parallel()
@@ -21,14 +26,18 @@ func TestLoad(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx, pool := context.Background(), testdb.New(t)
+			options := app.Options{SecretKey: strings.Repeat("k", 32), Now: func() time.Time { return now }}
 			for range 2 { // the second time must change nothing
-				if err := Load(ctx, pool, now); err != nil {
+				if err := Load(ctx, pool, now, options, mail); err != nil {
 					t.Fatal(err)
 				}
 			}
-			a, err := app.New(pool, app.Options{Now: func() time.Time { return now }})
+			a, err := app.New(pool, options)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if on, reminders, err := a.EmailOn(ctx); err != nil || !on || !reminders {
+				t.Errorf("email %t, reminders %t, %v", on, reminders, err)
 			}
 			list, err := a.MonthEnd(ctx)
 			if err != nil {

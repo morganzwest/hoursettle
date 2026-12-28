@@ -116,7 +116,7 @@ func (a *App) figures(ctx context.Context, r reach, clients []store.Client) (*fi
 	}
 
 	for _, c := range clients {
-		card := ClientCard{Client: Client(c), Teams: []ClientTeam{}, Flags: []string{}}
+		card := ClientCard{Client: toClient(c), Teams: []ClientTeam{}, Flags: []string{}}
 		for _, l := range links {
 			if l.ClientID == c.ID {
 				card.Teams = append(card.Teams, ClientTeam{l.TeamID, l.TeamName, l.Kind, l.OwnerID, l.OwnerName})
@@ -152,6 +152,8 @@ func (a *App) figures(ctx context.Context, r reach, clients []store.Client) (*fi
 		}
 		if r.seesMoney(c.ID) {
 			card.MonthlyValue = new(billing.Pence)
+		} else {
+			card.InvoiceEmail, card.RemindersPaused = "", false
 		}
 		if err := a.assess(&card, f.ledgers[c.ID], today); err != nil {
 			return nil, err

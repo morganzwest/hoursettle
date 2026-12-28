@@ -1,53 +1,80 @@
 <script setup lang="ts">
+import { EllipsisIcon } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { api, useAction, useLoad } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import InvoiceMailDialog from '../components/InvoiceMailDialog.vue'
+import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { invoiceNumber } from '../format'
 import { can, session } from '../session'
-import type { Invoice, InvoiceStatus as Status } from '../types'
+import type { Invoice, InvoiceEmails, InvoiceStatus as Status } from '../types'
 
 const props = defineProps<{ id: string }>()
 const path = '/invoices/' + props.id
-const { data: inv, error: loadError, reload } = useLoad(() => api.get<Invoice>(path))
+const { data, error: loadError, reload } = useLoad(async () => {
+  const [inv, emails] = await Promise.all([api.get<Invoice>(path), can('billing') ? api.get<InvoiceEmails>(path + '/email') : null])
+  return { inv, emails }
+})
+const inv = computed(() => data.value?.inv)
+const emails = computed(() => data.value?.emails)
 const title = computed(() => (inv.value?.number ? `Invoice ${invoiceNumber(inv.value.number)}` : inv.value ? 'Draft invoice' : 'Invoice'))
 /** Not everyone who can open an invoice can see the list of them. */
 const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] : [['/clients', 'Clients']]
 
 const { busy, error, run } = useAction()
 const voiding = ref(false)
+const mailing = ref(false)
 const issue = () => run(async () => { await api.post(path + '/issue'); await reload() })
 const change = async (status: Status) => {
   await api.put(path + '/status', { status })
   await reload()
 }
 const mark = (status: Status) => run(() => change(status))
-const print = () => window.print()
+const download = () => location.assign(`/api${path}/pdf`)
+
+/** What can be done now, with the likeliest last. Phones have room for one, and a menu for the others. */
+const actions = computed<[string, () => unknown][]>(() => {
+  const status = inv.value?.status
+  const email = emails.value?.on
+  if (!status) return []
+  if (status === 'draft') return can('billing') ? [['Issue invoice', email ? () => (mailing.value = true) : issue]] : []
+  const all: [string, () => unknown, boolean][] = [
+    ['Void', () => (voiding.value = true), status === 'issued'],
+    ['Mark as unpaid', () => mark('issued'), status === 'paid'],
+    ['Mark as paid', () => mark('paid'), status === 'issued'],
+    ['Email', () => (mailing.value = true), !!email && status !== 'void'],
+  ]
+  // Send it first, then wait to be paid.
+  if (emails.value?.history.length) all.unshift(all.pop()!)
+  const list = can('billing') ? all.filter(([, , fits]) => fits).map(([label, act]): [string, () => unknown] => [label, act]) : []
+  return [['Download PDF', download], ...list]
+})
 </script>
 
 <template>
-  <!-- Browsers offer the name of the tab when saving a PDF. -->
+  <!-- Browsers offer the name of the tab when printing to a PDF. -->
   <PageHeader :title="title" :trail="trail" :tab="inv ? `${title}, ${inv.buyerName}` : undefined">
-    <template v-if="inv">
-      <Button v-if="inv.status !== 'draft'" variant="outline" @click="print">Print or save PDF</Button>
-      <template v-if="can('billing')">
-        <Button v-if="inv.status === 'draft'" :disabled="busy" @click="issue">Issue invoice</Button>
-        <Button v-if="inv.status === 'issued'" variant="outline" @click="voiding = true">Void</Button>
-        <Button v-if="inv.status === 'paid'" variant="outline" :disabled="busy" @click="mark('issued')">Mark as unpaid</Button>
-        <Button v-if="inv.status === 'issued'" :disabled="busy" @click="mark('paid')">Mark as paid</Button>
-      </template>
-    </template>
+    <DropdownMenu v-if="actions.length > 1">
+      <DropdownMenuTrigger as-child><Button variant="outline" size="icon" class="sm:hidden" aria-label="More actions"><EllipsisIcon /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end" class="w-48">
+        <DropdownMenuItem v-for="[label, act] in actions.slice(0, -1)" :key="label" :disabled="busy" @select="act()">{{ label }}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+    <Button v-for="([label, act], i) in actions" :key="label" :variant="i === actions.length - 1 && inv?.status !== 'paid' && inv?.status !== 'void' ? 'default' : 'outline'" :class="{ 'max-sm:hidden': i < actions.length - 1 }" :disabled="busy" @click="act()">{{ label }}</Button>
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mx-auto mb-3 max-w-3xl print:hidden" />
   <template v-if="inv">
     <p v-if="inv.status === 'draft' && can('billing')" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">
       Issuing gives it a number and today's date. To change the hours, <RouterLink :to="`/agreements/${inv.agreementId}`" class="underline underline-offset-4">reopen the month</RouterLink>.
     </p>
-
+    <InvoiceMailNote v-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
+    <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="reload" />
     <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" description="This cannot be undone. The number stays used." confirm="Void invoice" destructive :action="() => change('void')" />
   </template>
 </template>

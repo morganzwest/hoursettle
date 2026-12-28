@@ -87,6 +87,8 @@ func New(c Config) http.Handler {
 			r.Post("/portal/login", s.portalLogin)
 			r.Get("/portal/links/{secret}", s.portalLink)
 			r.Post("/portal/links/{secret}", s.usePortalLink)
+			r.Post("/forgot", s.forgot)
+			r.Post("/portal/forgot", s.portalForgot)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(slowDown(120)) // nothing to guess, but no reason to do more
@@ -145,6 +147,7 @@ func New(c Config) http.Handler {
 				r.Get("/teams", s.teams)
 				r.Get("/agreements/{id}", s.agreement)
 				r.Get("/invoices/{id}", s.invoice)
+				r.Get("/invoices/{id}/pdf", s.invoicePDF)
 			})
 
 			// Billing: managers and admins.
@@ -192,6 +195,10 @@ func New(c Config) http.Handler {
 				r.Get("/invoices.csv", s.invoicesCSV)
 				r.Post("/invoices/{id}/issue", s.issueInvoice)
 				r.Put("/invoices/{id}/status", s.markInvoice)
+				r.Get("/invoices/{id}/email", s.invoiceEmails)
+				r.Post("/invoices/{id}/email", s.emailInvoice)
+				r.Put("/invoices/{id}/reminders", s.setReminders)
+				r.Get("/email-status", s.emailStatus)
 			})
 
 			// Admin: people, sign-in and the company's details.
@@ -205,8 +212,13 @@ func New(c Config) http.Handler {
 				r.Put("/portal-settings", s.updatePortal)
 				r.Get("/activity", s.activity)
 				r.Get("/auth", s.authPanel)
+				r.Get("/email", s.emailPanel)
+				r.Get("/email/sent", s.sentEmails)
+				r.Post("/email/reminders", s.previewReminders)
 				r.Group(func(r chi.Router) {
 					r.Use(s.requireRecent)
+					r.Put("/email", s.updateEmail)
+					r.Post("/email/test", s.testEmail)
 					r.Put("/people/{id}", s.updateAccess)
 					r.Post("/people/{id}/reset", s.resetPassword)
 					r.Post("/people/{id}/reset-sign-in", s.resetSignIn)
@@ -368,6 +380,11 @@ func read(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	return true
+}
+
+// readIfAny is read, for a body that can be left out.
+func readIfAny(w http.ResponseWriter, r *http.Request, v any) bool {
+	return r.ContentLength == 0 || read(w, r, v)
 }
 
 // id reads the {id} in the address. On failure it replies and returns false.

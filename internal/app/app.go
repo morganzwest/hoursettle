@@ -35,6 +35,8 @@ type App struct {
 	vault    *vault
 	passkeys *webauthn.WebAuthn
 	http     *http.Client // for reaching an identity provider
+	emailOff bool
+	woken    chan struct{} // see Run
 
 	mu     sync.Mutex
 	cached cachedProvider
@@ -47,8 +49,10 @@ type Options struct {
 	// SecretKey encrypts stored secrets. Authenticator codes and OpenID
 	// Connect stay off without one.
 	SecretKey string
-	Now       func() time.Time // time.Now if nil
-	Log       *slog.Logger     // discarded if nil
+	// EmailOff stops all email, whatever the settings say.
+	EmailOff bool
+	Now      func() time.Time // time.Now if nil
+	Log      *slog.Logger     // discarded if nil
 }
 
 // DefaultURL is used when no URL is given.
@@ -76,7 +80,7 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	}
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
-		http: &http.Client{Timeout: 10 * time.Second},
+		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -122,6 +126,12 @@ func invalid(format string, args ...any) error {
 
 func conflict(format string, args ...any) error {
 	return &Error{Conflict, fmt.Sprintf(format, args...)}
+}
+
+// isProblem reports whether an error is one to show, and not a fault.
+func isProblem(err error) bool {
+	_, ok := errors.AsType[*Error](err)
+	return ok
 }
 
 // missing turns "no rows" into a NotFound error naming what was missing.
@@ -200,6 +210,17 @@ func formatMinutes(m billing.Minutes) string {
 	}
 }
 
-func formatPence(p billing.Pence) string { return fmt.Sprintf("£%d.%02d", p/100, p%100) }
+// formatPence writes an amount of money as £1,200.00.
+func formatPence(p billing.Pence) string {
+	sign := ""
+	if p < 0 {
+		sign, p = "−", -p
+	}
+	pounds := strconv.FormatInt(int64(p/100), 10)
+	for i := len(pounds) - 3; i > 0; i -= 3 {
+		pounds = pounds[:i] + "," + pounds[i:]
+	}
+	return fmt.Sprintf("%s£%s.%02d", sign, pounds, p%100)
+}
 
 func formatID(id int64) string { return strconv.FormatInt(id, 10) }

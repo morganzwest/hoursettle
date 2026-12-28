@@ -264,8 +264,15 @@ func (a *App) invoice(ctx context.Context, r store.Invoice) (Invoice, error) {
 	return inv, err
 }
 
-// IssueInvoice gives a draft its number and dates, and fixes its details.
-func (a *App) IssueInvoice(ctx context.Context, id int64) error {
+// IssueInvoice gives a draft its number and dates, and fixes its details. It
+// emails the invoice too, unless mail is nil.
+func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) error {
+	if mail != nil {
+		if err := mail.check(); err != nil {
+			return err
+		}
+		defer a.wake()
+	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, id)
 		if err != nil {
@@ -298,7 +305,11 @@ func (a *App) IssueInvoice(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		return a.record(ctx, q, AreaBilling, "Issued invoice %04d to %s", number, h.client.Name)
+		if err := a.record(ctx, q, AreaBilling, "Issued invoice %04d to %s", number, h.client.Name); err != nil || mail == nil {
+			return err
+		}
+		inv.Number, inv.BuyerName = &number, h.client.Name
+		return a.emailInvoice(ctx, q, inv, *mail)
 	})
 }
 
@@ -324,6 +335,16 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		}
 		if err := q.SetInvoiceStatus(ctx, p); err != nil {
 			return err
+		}
+		// Nothing about it should arrive after this.
+		cancel := store.CancelEmailsParams{Invoice: &id}
+		if status == Paid {
+			cancel.Kind = new(mailReminder)
+		}
+		if status == Paid || status == Void {
+			if err := q.CancelEmails(ctx, cancel); err != nil {
+				return err
+			}
 		}
 		return a.record(ctx, q, AreaBilling, summary, *inv.Number, inv.BuyerName)
 	})

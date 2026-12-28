@@ -1,0 +1,417 @@
+package app
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/store"
+)
+
+// How an invoice stands with reminders.
+const (
+	reminderOff     = "off" // the company does not send them
+	reminderNext    = "next"
+	reminderDone    = "done"    // it has had them all
+	reminderStopped = "stopped" // for this invoice
+	reminderPaused  = "paused"  // for this client
+	reminderNowhere = "nowhere" // there is no address to send to
+)
+
+// Reminder is the next reminder for an unpaid invoice.
+type Reminder struct {
+	State string        `json:"state"`
+	On    *billing.Date `json:"on,omitempty"`
+	To    []string      `json:"to,omitempty"`
+
+	day int32
+	due billing.Date
+	row store.ListRemindableRow
+}
+
+// Reminders go out in office hours, so that nobody is chased on a Sunday night.
+const (
+	remindersOpen  = 9
+	remindersClose = 18
+)
+
+func isWeekend(d billing.Date) bool {
+	day := d.Time().Weekday()
+	return day == time.Saturday || day == time.Sunday
+}
+
+func workday(d billing.Date) billing.Date {
+	for isWeekend(d) {
+		d = d.AddDays(1)
+	}
+	return d
+}
+
+// reminderHours reports whether reminders can go out now.
+func (a *App) reminderHours() bool {
+	return !isWeekend(a.today()) && a.now().Hour() >= remindersOpen && a.now().Hour() < remindersClose
+}
+
+// nextReminderDay is the first day reminders can still go out.
+func (a *App) nextReminderDay() billing.Date {
+	today := a.today()
+	if a.now().Hour() >= remindersClose {
+		today = today.AddDays(1)
+	}
+	return workday(today)
+}
+
+// planReminder works out what an invoice gets next. If several reminders are
+// due it is the latest one, and those that fell due before they were switched
+// on, or while they were paused, are left out.
+func planReminder(r store.ListRemindableRow, days []int32, start *time.Time, next billing.Date) Reminder {
+	out := Reminder{State: reminderDone, due: billing.DateOf(*r.DueOn), row: r}
+	from := billing.DateOf(r.Starts)
+	if start != nil && billing.DateOf(*start).After(from) {
+		from = billing.DateOf(*start)
+	}
+	if last := billing.DateOf(r.LastSent); !last.Before(next) {
+		next = workday(last.AddDays(1))
+	}
+	for _, d := range days {
+		due := out.due.AddDays(int(d))
+		if d <= r.LastDay || due.Before(from) {
+			continue
+		}
+		on := workday(due)
+		if on.After(next) {
+			if out.On == nil {
+				out.On, out.day = &on, d
+			}
+			break
+		}
+		out.On, out.day = &next, d
+	}
+	switch {
+	case r.RemindersStopped:
+		out.State, out.On = reminderStopped, nil
+	case r.RemindersPaused:
+		out.State, out.On = reminderPaused, nil
+	case out.On == nil:
+	default:
+		out.State = reminderNext
+		if out.To = invoiceAddresses(r.SentTo, r.InvoiceEmail, r.ContactEmail); len(out.To) == 0 {
+			out.State = reminderNowhere
+		}
+	}
+	return out
+}
+
+// invoiceAddresses says where a client's invoices go: where the last one went,
+// or their address for invoices, or their contact's.
+func invoiceAddresses(last []string, invoices, contact string) []string {
+	switch {
+	case len(last) > 0:
+		return last
+	case invoices != "":
+		return []string{invoices}
+	case contact != "":
+		return []string{contact}
+	}
+	return []string{}
+}
+
+// reminders plans the next reminder for one unpaid invoice, or all of them.
+func (a *App) reminders(ctx context.Context, s store.EmailSetting, invoice *int64) ([]Reminder, error) {
+	rows, err := a.q.ListRemindable(ctx, invoice)
+	out := []Reminder{}
+	for _, r := range rows {
+		if !s.Enabled || !s.Reminders {
+			out = append(out, Reminder{State: reminderOff, due: billing.DateOf(*r.DueOn), row: r})
+			continue
+		}
+		out = append(out, planReminder(r, s.ReminderDays, s.RemindersFrom, a.nextReminderDay()))
+	}
+	return out, err
+}
+
+// queueReminders queues every reminder that goes today.
+func (a *App) queueReminders(ctx context.Context, s store.EmailSetting) error {
+	if !s.Reminders || !a.reminderHours() {
+		return nil
+	}
+	plans, err := a.reminders(ctx, s, nil)
+	if err != nil {
+		return err
+	}
+	today := a.today()
+	for _, p := range plans {
+		if p.State != reminderNext || *p.On != today {
+			continue
+		}
+		err := a.tx(ctx, func(q *store.Queries) error {
+			// Locked, so that it cannot be paid in between.
+			inv, err := q.LockInvoice(ctx, p.row.ID)
+			if err != nil || inv.Status != Issued {
+				return err
+			}
+			n, err := q.AddReminder(ctx, store.AddReminderParams{InvoiceID: inv.ID, Day: p.day, SentOn: today.Time()})
+			if err != nil || n == 0 {
+				return err
+			}
+			return a.queueInvoice(ctx, q, s, store.AddEmailParams{Kind: mailReminder, InvoiceID: &inv.ID, ReminderDay: &p.day}, p.To)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queueInvoice adds an email about an invoice for each address, and one for
+// the company's own records.
+func (a *App) queueInvoice(ctx context.Context, q *store.Queries, s store.EmailSetting, e store.AddEmailParams, to []string) error {
+	e.NextAt = a.now()
+	for _, e.Recipient = range to {
+		if err := q.AddEmail(ctx, e); err != nil {
+			return err
+		}
+	}
+	if s.CopyTo == "" || slices.ContainsFunc(to, func(t string) bool { return strings.EqualFold(t, s.CopyTo) }) {
+		return nil
+	}
+	e.Recipient, e.IsCopy = s.CopyTo, true
+	return q.AddEmail(ctx, e)
+}
+
+// InvoiceMail is an invoice to email.
+type InvoiceMail struct {
+	To      []string `json:"to"`
+	Message string   `json:"message"`
+}
+
+func (m *InvoiceMail) check() error {
+	seen := map[string]bool{}
+	list := []string{}
+	for _, t := range m.To {
+		if strings.TrimSpace(t) == "" {
+			continue
+		}
+		address, err := checkEmail(t)
+		if err != nil {
+			return invalid("%q is not an email address.", strings.TrimSpace(t))
+		}
+		if key := strings.ToLower(address); !seen[key] {
+			seen[key], list = true, append(list, address)
+		}
+	}
+	if m.To = list; len(list) == 0 {
+		return invalid("Enter who it goes to.")
+	} else if len(list) > mostTo {
+		return invalid("Send it to %d addresses or fewer.", mostTo)
+	}
+	if !printable(m.Message) {
+		return errUnprintable
+	}
+	return text(&m.Message, "a message", 2000)
+}
+
+// emailInvoice queues an issued invoice.
+func (a *App) emailInvoice(ctx context.Context, q *store.Queries, inv store.Invoice, m InvoiceMail) error {
+	s, on, err := a.mailSettings(ctx, q)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return errEmailOff
+	}
+	if err := a.queueInvoice(ctx, q, s, store.AddEmailParams{Kind: mailInvoice, InvoiceID: &inv.ID, Note: m.Message}, m.To); err != nil {
+		return err
+	}
+	return a.record(ctx, q, AreaBilling, "Emailed invoice %04d for %s to %s", *inv.Number, inv.BuyerName, joinWords(m.To))
+}
+
+// EmailInvoice sends an issued invoice to a client, with a PDF.
+func (a *App) EmailInvoice(ctx context.Context, id int64, m InvoiceMail) error {
+	if err := m.check(); err != nil {
+		return err
+	}
+	err := a.tx(ctx, func(q *store.Queries) error {
+		inv, err := q.LockInvoice(ctx, id)
+		if err != nil {
+			return missing(err, "invoice")
+		}
+		if inv.Status != Issued && inv.Status != Paid {
+			return conflict("Only an invoice that has been issued can be emailed.")
+		}
+		return a.emailInvoice(ctx, q, inv, m)
+	})
+	if err == nil {
+		a.wake()
+	}
+	return err
+}
+
+// InvoiceEmails is everything about an invoice and email, for whoever runs
+// billing.
+type InvoiceEmails struct {
+	On bool `json:"on"`
+	InvoiceMail
+	History  []SentEmail `json:"history"`
+	Reminder *Reminder   `json:"reminder,omitempty"` // only while it is unpaid
+}
+
+// InvoiceEmails returns what an invoice was sent, what comes next, and what to
+// fill in to email it now.
+func (a *App) InvoiceEmails(ctx context.Context, id int64) (InvoiceEmails, error) {
+	out := InvoiceEmails{History: []SentEmail{}}
+	row, err := a.q.GetInvoice(ctx, id)
+	if err != nil {
+		return out, missing(err, "invoice")
+	}
+	s, on, err := a.mailSettings(ctx, a.q)
+	if err != nil {
+		return out, err
+	}
+	out.On = on
+	client, err := a.q.GetClient(ctx, row.ClientID)
+	if err != nil {
+		return out, err
+	}
+	rows, err := a.q.ListInvoiceEmails(ctx, &id)
+	if err != nil {
+		return out, err
+	}
+	for _, r := range rows {
+		e := SentEmail{ID: r.ID, Kind: r.Kind, To: r.Recipient, Copy: r.IsCopy, Status: r.Status, Problem: r.Problem, At: r.CreatedAt, SentAt: r.SentAt}
+		if r.Status == "waiting" && r.Problem != "" {
+			e.NextAt = &r.NextAt
+		}
+		out.History = append(out.History, e)
+	}
+	var last []string
+	if row.Status == Issued {
+		plans, err := a.reminders(ctx, s, &id)
+		if err != nil {
+			return out, err
+		}
+		if len(plans) > 0 {
+			last = plans[0].row.SentTo
+			if plans[0].State != reminderOff {
+				out.Reminder = &plans[0]
+			}
+		}
+	}
+	out.To = invoiceAddresses(last, client.InvoiceEmail, client.ContactEmail)
+	inv, err := a.invoice(ctx, row)
+	if err != nil {
+		return out, err
+	}
+	what, err := a.invoiceSubject(ctx, row)
+	if err != nil {
+		return out, err
+	}
+	hello := "Hello,"
+	if len(out.To) == 1 {
+		hello = greeting(client, out.To[0])
+	}
+	out.Message = hello + "\n\nOur invoice for " + what + " is attached.\n\nThank you,\n" + inv.SellerName
+	return out, nil
+}
+
+// invoiceSubject says what an invoice is for, in a few words.
+func (a *App) invoiceSubject(ctx context.Context, row store.Invoice) (string, error) {
+	if row.Month != nil {
+		return formatMonth(monthOf(*row.Month)), nil
+	}
+	agreement, err := a.q.GetAgreement(ctx, row.AgreementID)
+	return agreement.Agreement.Name, err
+}
+
+// SetInvoiceReminders stops reminders for one invoice, or starts them again.
+func (a *App) SetInvoiceReminders(ctx context.Context, id int64, on bool) error {
+	return a.tx(ctx, func(q *store.Queries) error {
+		inv, err := q.LockInvoice(ctx, id)
+		if err != nil {
+			return missing(err, "invoice")
+		}
+		if inv.Status != Issued {
+			return conflict("Only an unpaid invoice has reminders.")
+		}
+		if inv.RemindersStopped == !on {
+			return nil
+		}
+		p := store.SetInvoiceRemindersParams{ID: id, RemindersStopped: !on, RemindersFrom: inv.RemindersFrom}
+		verb := "Stopped"
+		if on {
+			today := a.today().Time()
+			p.RemindersFrom, verb = &today, "Started"
+		} else if err := q.CancelEmails(ctx, store.CancelEmailsParams{Invoice: &id, Kind: new(mailReminder)}); err != nil {
+			return err
+		}
+		if err := q.SetInvoiceReminders(ctx, p); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaBilling, "%s reminders about invoice %04d to %s", verb, *inv.Number, inv.BuyerName)
+	})
+}
+
+// EmailStatus tells whoever runs billing what needs their attention.
+type EmailStatus struct {
+	On      bool    `json:"on"`
+	Problem string  `json:"problem,omitempty"`
+	Failed  []int64 `json:"failed"` // unpaid invoices that did not arrive
+	// NextOn is the next day that reminders go out, if it is soon.
+	NextOn *billing.Date      `json:"nextOn"`
+	Next   []UpcomingReminder `json:"next"`
+}
+
+// UpcomingReminder is a reminder that goes out on the next day any do.
+type UpcomingReminder struct {
+	InvoiceID int64        `json:"invoiceId"`
+	Number    int32        `json:"number"`
+	Client    string       `json:"clientName"`
+	DueOn     billing.Date `json:"dueOn"`
+	To        []string     `json:"to"`
+}
+
+// EmailStatus returns problems with email, and the reminders that go next, so
+// that a payment nobody has recorded can be caught first.
+func (a *App) EmailStatus(ctx context.Context) (EmailStatus, error) {
+	out := EmailStatus{Failed: []int64{}, Next: []UpcomingReminder{}}
+	s, on, err := a.mailSettings(ctx, a.q)
+	if err != nil || !on {
+		return out, err
+	}
+	out.On, out.Problem = true, s.Problem
+	if out.Failed, err = a.q.ListEmailFailures(ctx); err != nil {
+		return out, err
+	}
+	plans, err := a.reminders(ctx, s, nil)
+	if err != nil {
+		return out, err
+	}
+	soon := a.today().AddDays(7)
+	for _, p := range plans {
+		if p.State != reminderNext || p.On.After(soon) || out.NextOn != nil && p.On.After(*out.NextOn) {
+			continue
+		}
+		if out.NextOn == nil || p.On.Before(*out.NextOn) {
+			out.NextOn, out.Next = p.On, nil
+		}
+		out.Next = append(out.Next, UpcomingReminder{p.row.ID, *p.row.Number, p.row.BuyerName, p.due, p.To})
+	}
+	return out, nil
+}
+
+// plural writes a count as "1 day" or "3 days".
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return formatID(int64(n)) + " " + unit + "s"
+}
+
+// printable reports whether text has nothing in it but words and line breaks.
+func printable(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' })
+}

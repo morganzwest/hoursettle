@@ -4,6 +4,8 @@ services:
   app:
     build: .
     restart: unless-stopped
+    # An email on its way can take up to a minute.
+    stop_grace_period: 70s
     depends_on:
       db: { condition: service_healthy }
     ports: ["127.0.0.1:8080:8080"]
@@ -12,6 +14,7 @@ services:
       HOURSETTLE_URL: ${HOURSETTLE_URL:-http://localhost:8080}
       HOURSETTLE_PROXY: ${HOURSETTLE_PROXY:-false}
       HOURSETTLE_SECRET_KEY: ${HOURSETTLE_SECRET_KEY:-}
+      HOURSETTLE_EMAIL: ${HOURSETTLE_EMAIL:-on}
       TZ: ${TZ:-Europe/London}
   db:
     image: postgres:18-alpine

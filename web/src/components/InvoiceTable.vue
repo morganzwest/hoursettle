@@ -8,7 +8,7 @@ import { invoiceNumber, longMonth, mediumDate, money } from '../format'
 import type { InvoiceSummary } from '../types'
 import InvoiceStatus from './InvoiceStatus.vue'
 
-const props = withDefaults(defineProps<{ invoices: InvoiceSummary[]; showClient?: boolean; base?: string; portal?: boolean }>(), { base: '/invoices' })
+const props = withDefaults(defineProps<{ invoices: InvoiceSummary[]; showClient?: boolean; base?: string; portal?: boolean; notEmailed?: number[] }>(), { base: '/invoices' })
 const router = useRouter()
 const step = 100
 const most = ref(step)
@@ -35,7 +35,7 @@ const shown = computed(() => props.invoices.slice(0, most.value))
             <TableCell class="max-w-40 truncate text-muted-foreground max-lg:hidden">{{ i.reference }}</TableCell>
             <TableCell class="text-muted-foreground max-lg:hidden">{{ i.issuedOn ? mediumDate(i.issuedOn) : '' }}</TableCell>
             <TableCell class="max-sm:hidden">{{ i.dueOn ? mediumDate(i.dueOn) : '' }}</TableCell>
-            <TableCell><InvoiceStatus :invoice="i" :portal="portal" /></TableCell>
+            <TableCell><InvoiceStatus :invoice="i" :portal="portal" /><p v-if="notEmailed?.includes(i.id)" class="mt-0.5 text-xs text-destructive">Not emailed</p></TableCell>
             <TableCell class="text-right" :class="{ 'line-through': i.status === 'void' }">{{ money(i.totalPence) }}</TableCell>
           </TableRow>
         </TableBody>

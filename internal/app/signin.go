@@ -317,6 +317,9 @@ func (a *App) ChangePassword(ctx context.Context, u User, current, next string) 
 		if err := q.SetPassword(ctx, store.SetPasswordParams{ID: u.ID, PasswordHash: &hash}); err != nil {
 			return err
 		}
+		if err := q.DeleteLinksFor(ctx, u.Email); err != nil {
+			return err
+		}
 		return a.record(As(ctx, u), q, AreaAccess, "Changed their own password")
 	})
 	if err != nil {
@@ -412,6 +415,6 @@ func (a *App) Unlock(ctx context.Context, email string) (string, error) {
 	if err := a.ResetSignIn(ctx, row.ID); err != nil {
 		return "", err
 	}
-	secret, err := a.ResetPassword(ctx, row.ID)
+	secret, err := a.ResetPassword(ctx, row.ID, false)
 	return a.url + "/join/" + secret, err
 }

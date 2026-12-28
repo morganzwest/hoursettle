@@ -1,5 +1,5 @@
 import { describe as suite, expect, test } from 'vitest'
-import { addDays, clock, describe, monday, money, parseMoney, parseTime, short, signed, weekRange, words } from './format'
+import { addDays, clock, describe, listed, moment, monday, money, parseMoney, parseTime, short, signed, weekRange, words } from './format'
 import type { Agreement } from './types'
 
 suite('parseTime', () => {
@@ -57,4 +57,17 @@ test('describe uses the terms in force', () => {
   const a = { kind: 'averaged', windowMonths: 3, terms: [terms('2026-01-01', 600), terms('2026-04-01', 900)] } as Agreement
   expect(describe(a, '2026-03-31')).toBe('10 hours a month, averaged over 3 months')
   expect(describe(a, '2026-04-01')).toBe('15 hours a month, averaged over 3 months')
+})
+
+test('moments are close or dated', () => {
+  const now = new Date(2026, 0, 2, 9, 0)
+  expect(moment(new Date(2026, 0, 2, 8, 5).toISOString(), now)).toBe('today at 08:05')
+  expect(moment(new Date(2026, 0, 1, 23, 59).toISOString(), now)).toBe('yesterday at 23:59')
+  expect(moment(new Date(2026, 0, 3, 0, 1).toISOString(), now)).toBe('tomorrow at 00:01')
+  expect(moment(new Date(2025, 11, 31, 12, 0).toISOString(), now)).toBe('31 December 2025')
+  expect(moment(new Date(2026, 0, 9, 12, 0).toISOString(), now)).toBe('9 January')
+})
+
+test('lists read as a sentence', () => {
+  expect([[], ['a'], ['a', 'b'], ['a', 'b', 'c']].map(listed)).toEqual(['', 'a', 'a and b', 'a, b and c'])
 })

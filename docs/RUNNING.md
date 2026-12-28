@@ -32,13 +32,26 @@ Then run `docker compose up -d --wait` again.
 | In `.env` | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. It is fixed the first time the database starts. |
-| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes and OpenID Connect. If it is lost or changed, both have to be set up again. |
-| `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. |
+| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect and email. If it is lost or changed, all three have to be set up again. |
+| `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. Links in email lead there. |
+| `HOURSETTLE_EMAIL` | `off` stops all email, whatever is set inside Hoursettle. |
 | `HOURSETTLE_PROXY` | `true` if every request comes through a proxy. |
 | `COMPOSE_PROFILES` | `https` starts the HTTPS server included. |
 | `TZ` | Decides when a day, and so a month, ends. |
 
 Everything else is set inside Hoursettle.
+
+## Send email
+
+Email is optional. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to the address people use.
+
+1. Get the SMTP details from whoever provides your email: a server, a port, a username and a password. Google and Microsoft may want an app password, or an administrator to allow it. A relay such as Amazon SES or Postmark works too.
+2. In Hoursettle, open **Email**, fill them in and choose **Send a test**.
+3. Turn on **Send email** and save.
+
+Use a from address that your mail server is allowed to send for, or messages will land in junk. If the domain has SPF and DKIM records for the server, they will not.
+
+Late payment reminders are off until you turn them on, on the same page.
 
 ## Back it up
 
@@ -61,6 +74,8 @@ docker compose exec -T db createdb -U hoursettle --maintenance-db=postgres hours
 docker compose exec -T db pg_restore -U hoursettle -d hoursettle < hoursettle.dump
 docker compose up -d --wait
 ```
+
+**Restoring a copy to try something?** Put `HOURSETTLE_EMAIL=off` in its `.env` first. Otherwise it reminds your real clients about late invoices, as the original does.
 
 On a new computer, install Hoursettle with the same `.env` first. A backup from an older version is brought up to date when the app starts. Try a restore once before you need one.
 

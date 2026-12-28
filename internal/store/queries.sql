@@ -68,8 +68,9 @@ SELECT * FROM links WHERE token_hash = $1 AND expires_at > $2;
 DELETE FROM links WHERE token_hash = $1 AND expires_at > $2 RETURNING *;
 
 -- name: ListInvites :many
-SELECT l.id, l.email, l.role, l.expires_at, coalesce(t.name, '') AS team
-FROM links l LEFT JOIN teams t ON t.id = l.team_id
+SELECT l.id, l.email, l.role, l.expires_at, coalesce(t.name, '') AS team, coalesce(e.status, '') AS email_status,
+    coalesce(e.problem, '') AS email_problem
+FROM links l LEFT JOIN teams t ON t.id = l.team_id LEFT JOIN emails e ON e.link_hash = l.token_hash
 WHERE l.user_id IS NULL AND l.expires_at > $1 ORDER BY lower(l.email);
 
 -- name: TakeInviteFor :one
@@ -80,6 +81,11 @@ DELETE FROM links WHERE id = $1 AND user_id IS NULL RETURNING email;
 
 -- name: DeleteLinksFor :exec
 DELETE FROM links WHERE lower(email) = lower($1);
+
+-- name: LinkWorks :one
+SELECT (EXISTS (SELECT 1 FROM links WHERE token_hash = $1 AND links.expires_at > $2)
+    OR EXISTS (SELECT 1 FROM contacts WHERE link_hash = $1 AND link_expires_at > $2)
+    OR EXISTS (SELECT 1 FROM contacts WHERE reset_hash = $1 AND reset_expires_at > $2))::boolean AS works;
 
 -- Clients
 
@@ -92,16 +98,19 @@ ORDER BY active DESC, lower(name);
 SELECT * FROM clients WHERE id = $1;
 
 -- name: CreateClient :one
-INSERT INTO clients (name, contact_name, contact_email, address, reference, payment_days)
-VALUES ($1, $2, $3, $4, $5, $6) RETURNING id;
+INSERT INTO clients (name, contact_name, contact_email, address, reference, payment_days, invoice_email)
+VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
 
 -- name: LockClient :one
 SELECT * FROM clients WHERE id = $1 FOR UPDATE;
 
 -- name: UpdateClient :exec
 UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $5, active = $6, reference = $7,
-    payment_days = $8
+    payment_days = $8, invoice_email = $9, reminders_paused = $10
 WHERE id = $1;
+
+-- name: SetClientRemindersFrom :exec
+UPDATE clients SET reminders_from = $2 WHERE id = $1;
 
 -- Agreements
 
@@ -581,7 +590,9 @@ FROM clients c LEFT JOIN client_portals p ON p.client_id = c.id
 WHERE c.active ORDER BY lower(c.name);
 
 -- name: ListContacts :many
-SELECT * FROM contacts WHERE client_id = $1 ORDER BY lower(name), id;
+SELECT sqlc.embed(c), coalesce(e.status, '') AS email_status, coalesce(e.problem, '') AS email_problem
+FROM contacts c LEFT JOIN emails e ON e.link_hash = c.link_hash
+WHERE c.client_id = $1 ORDER BY lower(c.name), c.id;
 
 -- name: GetContact :one
 SELECT * FROM contacts WHERE id = $1;
@@ -596,15 +607,20 @@ INSERT INTO contacts (client_id, name, email, link_hash, link_expires_at) VALUES
 UPDATE contacts SET link_hash = $2, link_expires_at = $3 WHERE id = $1;
 
 -- name: GetContactByLink :one
-SELECT * FROM contacts WHERE link_hash = $1 AND link_expires_at > $2;
+SELECT * FROM contacts
+WHERE (link_hash = $1 AND link_expires_at > $2) OR (reset_hash = $1 AND reset_expires_at > $2);
+
+-- name: SetContactReset :exec
+UPDATE contacts SET reset_hash = $2, reset_expires_at = $3 WHERE id = $1;
 
 -- name: AcceptContactLink :one
 UPDATE contacts SET password_hash = $3, name = $4, link_hash = NULL, link_expires_at = NULL,
-    session_version = session_version + 1
-WHERE link_hash = $1 AND link_expires_at > $2 RETURNING *;
+    reset_hash = NULL, reset_expires_at = NULL, session_version = session_version + 1
+WHERE (link_hash = $1 AND link_expires_at > $2) OR (reset_hash = $1 AND reset_expires_at > $2) RETURNING *;
 
 -- name: SetContactPassword :one
-UPDATE contacts SET password_hash = $2, session_version = session_version + 1 WHERE id = $1 RETURNING *;
+UPDATE contacts SET password_hash = $2, session_version = session_version + 1, reset_hash = NULL, reset_expires_at = NULL
+WHERE id = $1 RETURNING *;
 
 -- name: ContactSignedIn :exec
 UPDATE contacts SET last_sign_in_at = $2 WHERE id = $1;
@@ -672,3 +688,116 @@ RETURNING id;
 
 -- name: DeleteSavedReport :execrows
 DELETE FROM saved_reports WHERE id = $1 AND (user_id = sqlc.arg(user_id) OR sqlc.arg(any_owner)::boolean);
+
+-- Email
+
+-- name: GetEmailSettings :one
+SELECT * FROM email_settings;
+
+-- name: LockEmailSettings :one
+SELECT * FROM email_settings FOR UPDATE;
+
+-- name: UpdateEmailSettings :exec
+UPDATE email_settings SET enabled = $1, host = $2, port = $3, security = $4, username = $5, password = $6, from_name = $7,
+    from_address = $8, reply_to = $9, copy_to = $10, reminders = $11, reminder_days = $12, reminder_note = $13,
+    reminders_from = $14, problem = '', retry_at = NULL;
+
+-- name: SetEmailProblem :exec
+UPDATE email_settings SET problem = $1, retry_at = $2;
+
+-- name: AddEmail :exec
+INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+ON CONFLICT DO NOTHING;
+
+-- name: CountAsking :one
+SELECT count(*) FROM emails WHERE status = 'waiting' AND kind IN ('forgot', 'portal-forgot');
+
+-- The person themselves asked for these, so they are limited.
+-- name: LinksAskedFor :one
+SELECT count(*) FILTER (WHERE created_at > sqlc.arg(recent)::timestamptz) AS recent, count(*) AS today
+FROM emails
+WHERE kind = $1 AND lower(recipient) = lower(sqlc.arg(recipient)::text) AND created_at > sqlc.arg(since)::timestamptz;
+
+-- An abandoned claim ends by itself, in case a server stops while sending.
+-- name: ClaimEmail :one
+UPDATE emails SET attempts = attempts + 1, next_at = sqlc.arg(until)::timestamptz
+WHERE id = (
+    SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= sqlc.arg(now)::timestamptz
+    ORDER BY e.kind IN ('forgot', 'portal-forgot'), e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
+) RETURNING *;
+
+-- name: FinishEmail :exec
+UPDATE emails SET status = $3, problem = $4, sent_at = $5, secret = NULL WHERE id = $1 AND attempts = $2 AND status = 'waiting';
+
+-- name: PostponeEmail :exec
+UPDATE emails SET next_at = $3, problem = $4 WHERE id = $1 AND attempts = $2 AND status = 'waiting';
+
+-- name: AnswerAsking :exec
+UPDATE emails SET kind = $2, recipient = $3, secret = $4, link_hash = $5 WHERE id = $1;
+
+-- name: DeleteEmail :exec
+DELETE FROM emails WHERE id = $1;
+
+-- name: ExpireEmails :exec
+UPDATE emails SET status = 'failed', secret = NULL, problem = CASE WHEN problem = '' THEN 'It could not be sent within a day.' ELSE problem END
+WHERE status = 'waiting' AND created_at < sqlc.arg(before)::timestamptz AND next_at <= sqlc.arg(now)::timestamptz;
+
+-- name: CancelEmails :exec
+UPDATE emails SET status = 'cancelled', secret = NULL
+WHERE status = 'waiting' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id = sqlc.narg(invoice))
+  AND (sqlc.narg(kind)::text IS NULL OR kind = sqlc.narg(kind));
+
+-- name: CancelClientReminders :exec
+UPDATE emails SET status = 'cancelled' FROM invoices i
+WHERE emails.status = 'waiting' AND emails.kind = 'reminder' AND i.id = emails.invoice_id AND i.client_id = $1;
+
+-- What an invoice was sent is kept with it.
+-- name: DeleteOldEmails :exec
+DELETE FROM emails WHERE created_at < $1 AND status <> 'waiting' AND invoice_id IS NULL;
+
+-- name: ListEmails :many
+SELECT e.*, i.number, i.buyer_name FROM emails e LEFT JOIN invoices i ON i.id = e.invoice_id
+WHERE e.kind NOT IN ('forgot', 'portal-forgot') AND e.created_at > sqlc.arg(since)::timestamptz
+  AND (sqlc.narg(status)::text IS NULL OR e.status = sqlc.narg(status))
+  AND (sqlc.narg(before)::bigint IS NULL OR e.id < sqlc.narg(before))
+ORDER BY e.id DESC LIMIT sqlc.arg(most);
+
+-- name: CountEmails :one
+SELECT count(*) AS everything, count(*) FILTER (WHERE status = 'waiting') AS waiting, count(*) FILTER (WHERE status = 'failed') AS failed
+FROM emails WHERE kind NOT IN ('forgot', 'portal-forgot') AND created_at > $1;
+
+-- name: ListInvoiceEmails :many
+SELECT * FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY id DESC;
+
+-- Invoices whose latest email to somebody failed, and that are still owed.
+-- name: ListEmailFailures :many
+SELECT DISTINCT i.id FROM invoices i JOIN emails e ON e.invoice_id = i.id
+WHERE i.status = 'issued' AND e.status = 'failed' AND NOT e.is_copy
+  AND NOT EXISTS (SELECT 1 FROM emails n WHERE n.invoice_id = i.id AND n.id > e.id AND n.status IN ('sent', 'waiting') AND NOT n.is_copy)
+ORDER BY i.id;
+
+-- Unpaid invoices that could have a reminder, with what decides when.
+-- "sent_to" is whoever the invoice was last emailed to, leaving out staff.
+-- name: ListRemindable :many
+SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, i.reminders_stopped,
+    coalesce(greatest(i.reminders_from, c.reminders_from), '0001-01-01')::date AS starts, c.invoice_email, c.contact_email,
+    coalesce((SELECT max(r.day) FROM invoice_reminders r WHERE r.invoice_id = i.id), -1)::integer AS last_day,
+    coalesce((SELECT max(r.sent_on) FROM invoice_reminders r WHERE r.invoice_id = i.id), '0001-01-01')::date AS last_sent,
+    ARRAY(SELECT e.recipient FROM emails e
+        WHERE e.invoice_id = i.id AND e.kind = 'invoice' AND e.status = 'sent' AND NOT e.is_copy
+          AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(e.recipient))
+          AND e.created_at = (SELECT max(l.created_at) FROM emails l
+              WHERE l.invoice_id = i.id AND l.kind = 'invoice' AND l.status = 'sent' AND NOT l.is_copy
+                AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(l.recipient)))
+        ORDER BY e.id)::text[] AS sent_to
+FROM invoices i JOIN clients c ON c.id = i.client_id
+WHERE i.status = 'issued' AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
+  AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)
+ORDER BY i.due_on, i.id;
+
+-- name: AddReminder :execrows
+INSERT INTO invoice_reminders (invoice_id, day, sent_on) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;
+
+-- name: SetInvoiceReminders :exec
+UPDATE invoices SET reminders_stopped = $2, reminders_from = $3 WHERE id = $1;

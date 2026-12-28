@@ -69,14 +69,17 @@ type Authenticator struct {
 }
 
 type Client struct {
-	ID           int64
-	Name         string
-	ContactName  string
-	ContactEmail string
-	Address      string
-	Active       bool
-	Reference    string
-	PaymentDays  *int32
+	ID              int64
+	Name            string
+	ContactName     string
+	ContactEmail    string
+	Address         string
+	Active          bool
+	Reference       string
+	PaymentDays     *int32
+	InvoiceEmail    string
+	RemindersPaused bool
+	RemindersFrom   *time.Time
 }
 
 type ClientPortal struct {
@@ -101,6 +104,46 @@ type Contact struct {
 	LinkHash       []byte
 	LinkExpiresAt  *time.Time
 	LastSignInAt   *time.Time
+	ResetHash      []byte
+	ResetExpiresAt *time.Time
+}
+
+type Email struct {
+	ID          int64
+	Kind        string
+	Recipient   string
+	IsCopy      bool
+	InvoiceID   *int64
+	ReminderDay *int32
+	Note        string
+	Secret      []byte
+	LinkHash    []byte
+	Status      string
+	Attempts    int32
+	NextAt      time.Time
+	Problem     string
+	CreatedAt   time.Time
+	SentAt      *time.Time
+}
+
+type EmailSetting struct {
+	OnlyRow       bool
+	Enabled       bool
+	Host          string
+	Port          int32
+	Security      string
+	Username      string
+	Password      []byte
+	FromName      string
+	FromAddress   string
+	ReplyTo       string
+	CopyTo        string
+	Reminders     bool
+	ReminderDays  []int32
+	ReminderNote  string
+	RemindersFrom *time.Time
+	Problem       string
+	RetryAt       *time.Time
 }
 
 type Event struct {
@@ -142,6 +185,8 @@ type Invoice struct {
 	SellerTaxNumber     string
 	BuyerReference      string
 	PaidOn              *time.Time
+	RemindersStopped    bool
+	RemindersFrom       *time.Time
 }
 
 type InvoiceLine struct {
@@ -149,6 +194,12 @@ type InvoiceLine struct {
 	Position    int32
 	Description string
 	AmountPence int64
+}
+
+type InvoiceReminder struct {
+	InvoiceID int64
+	Day       int32
+	SentOn    time.Time
 }
 
 type Link struct {

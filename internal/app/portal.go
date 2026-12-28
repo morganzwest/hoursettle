@@ -197,7 +197,9 @@ func (a *App) ClientPortal(ctx context.Context, clientID int64) (ClientPortal, e
 	out.CompanyOn, out.Enabled, out.View, out.Defaults = p.settings.Enabled, p.enabled, p.own, p.settings.View
 	rows, err := a.q.ListContacts(ctx, clientID)
 	for _, r := range rows {
-		out.Contacts = append(out.Contacts, toContact(r, client.Name))
+		c := toContact(r.Contact, client.Name)
+		c.EmailStatus, c.EmailProblem = r.EmailStatus, r.EmailProblem
+		out.Contacts = append(out.Contacts, c)
 	}
 	return out, err
 }

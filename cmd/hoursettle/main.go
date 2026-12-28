@@ -1,6 +1,8 @@
 // Command hoursettle runs the Hoursettle server.
 //
-// "hoursettle demo" fills an empty database with sample data first.
+// "hoursettle demo" fills an empty database with sample data first. With the
+// address of a test mail server, as in "hoursettle demo mail:1025", it sends
+// email there.
 // "hoursettle unlock <email>" lets a locked-out admin back in.
 // "hoursettle healthcheck" asks a running server whether it is well.
 package main
@@ -17,6 +19,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // so TZ works where the system has no zone files
@@ -73,14 +76,19 @@ func run(log *slog.Logger) error {
 	}
 
 	address := cmp.Or(os.Getenv("HOURSETTLE_URL"), app.DefaultURL)
-	hoursettle, err := app.New(pool, app.Options{URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), Log: log})
+	email, err := onOff("HOURSETTLE_EMAIL", "on")
+	if err != nil {
+		return err
+	}
+	options := app.Options{URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), EmailOff: !email, Log: log}
+	hoursettle, err := app.New(pool, options)
 	if err != nil {
 		return fmt.Errorf("check HOURSETTLE_URL and HOURSETTLE_SECRET_KEY: %w", err)
 	}
 	switch args := os.Args[1:]; {
 	case len(args) == 0:
-	case len(args) == 1 && args[0] == "demo":
-		if err := demo.Load(ctx, pool, time.Now()); err != nil {
+	case len(args) <= 2 && args[0] == "demo":
+		if err := demo.Load(ctx, pool, time.Now(), options, strings.Join(args[1:], "")); err != nil {
 			return fmt.Errorf("load the sample data: %w", err)
 		}
 	case len(args) == 2 && args[0] == "unlock":
@@ -113,12 +121,19 @@ func run(log *slog.Logger) error {
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+	// Sending email, and whatever else nobody waits for. Stopped before the
+	// database is closed.
+	var background sync.WaitGroup
+	defer background.Wait()
+	background.Go(func() { hoursettle.Run(ctx) })
+
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	log.Info("listening", "addr", server.Addr)
 
 	select {
 	case err := <-failed:
+		stop()
 		return err
 	case <-ctx.Done():
 	}
@@ -133,6 +148,17 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// onOff reads a setting that is on or off.
+func onOff(name, usual string) (bool, error) {
+	switch cmp.Or(os.Getenv(name), usual) {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("set %s to on or off", name)
 }
 
 // checkHealth asks the server listening on this machine whether it is well.

@@ -8,6 +8,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import DatePicker from '../components/DatePicker.vue'
+import EmailNotices from '../components/EmailNotices.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
@@ -16,7 +17,8 @@ import PageHeader from '../components/PageHeader.vue'
 import { invoiceNumber, money, today } from '../format'
 import type { InvoiceSummary } from '../types'
 
-const { data: invoices, error } = useLoad(() => api.get<InvoiceSummary[]>('/invoices'))
+const { data: invoices, error, reload } = useLoad(() => api.get<InvoiceSummary[]>('/invoices'))
+const failed = ref<number[]>([])
 type Show = 'all' | 'draft' | 'unpaid' | 'overdue' | 'paid'
 const tests: [Show, string, (i: InvoiceSummary) => boolean][] = [
   ['all', 'All', () => true],
@@ -45,6 +47,7 @@ const to = ref(today())
     <Button v-if="invoices?.length" variant="outline" @click="downloading = true"><DownloadIcon />Download CSV</Button>
   </PageHeader>
   <ErrorNote :message="error" />
+  <EmailNotices @changed="reload" @failed="failed = $event" />
   <EmptyState v-if="invoices && !invoices.length" title="No invoices yet" description="Closing a month drafts its invoice here.">
     <Button as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
   </EmptyState>
@@ -56,7 +59,7 @@ const to = ref(today())
       <InputGroup class="max-w-56"><InputGroupInput v-model="search" type="search" placeholder="Search invoices" aria-label="Search invoices" /><InputGroupAddon><SearchIcon /></InputGroupAddon></InputGroup>
       <p v-if="owed" class="ml-auto text-sm text-muted-foreground"><span class="font-medium text-foreground">{{ money(owed) }}</span> unpaid</p>
     </div>
-    <InvoiceTable v-if="listed.length" :invoices="listed" show-client />
+    <InvoiceTable v-if="listed.length" :invoices="listed" :not-emailed="failed" show-client />
     <EmptyState v-else title="None match" />
   </template>
   <AppDialog v-model:open="downloading" title="Download invoices" description="A spreadsheet of every invoice issued between two dates, for your accounts. Void ones are included and marked.">

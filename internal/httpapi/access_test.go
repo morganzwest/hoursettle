@@ -20,10 +20,11 @@ var scopes = map[string][]string{
 		"GET /api/sso/oidc", "GET /api/sso/oidc/callback",
 		"GET /api/sso/saml", "POST /api/sso/saml/acs", "GET /api/sso/saml/finish", "GET /api/sso/saml/metadata",
 		"GET /api/logo", "GET /api/portal/session", "POST /api/portal/login", "GET /api/portal/links/{secret}", "POST /api/portal/links/{secret}",
+		"POST /api/forgot", "POST /api/portal/forgot",
 	},
 	// For people at a client, who are not users. No user can reach these.
 	"portal": {
-		"GET /api/portal/home", "GET /api/portal/time", "GET /api/portal/time.xlsx", "GET /api/portal/invoices/{invoice}", "POST /api/portal/password",
+		"GET /api/portal/home", "GET /api/portal/time", "GET /api/portal/time.xlsx", "GET /api/portal/invoices/{invoice}", "GET /api/portal/invoices/{invoice}/pdf", "POST /api/portal/password",
 	},
 	"work": {
 		"GET /api/projects", "GET /api/balances", "GET /api/time", "POST /api/time", "PUT /api/time/{id}", "DELETE /api/time/{id}",
@@ -33,13 +34,13 @@ var scopes = map[string][]string{
 	},
 	"clients": {
 		"GET /api/dashboard", "GET /api/clients", "GET /api/clients/{id}", "PUT /api/clients/{id}/teams/{team}",
-		"GET /api/teams", "GET /api/agreements/{id}", "GET /api/invoices/{id}",
+		"GET /api/teams", "GET /api/agreements/{id}", "GET /api/invoices/{id}", "GET /api/invoices/{id}/pdf",
 	},
 	"billing": {
 		"GET /api/people", "POST /api/teams", "PUT /api/teams/{id}", "DELETE /api/teams/{id}",
 		"POST /api/clients", "PUT /api/clients/{id}", "DELETE /api/clients/{id}/teams/{team}",
 		"GET /api/clients/{id}/portal", "PUT /api/clients/{id}/portal",
-		"GET /api/clients/{id}/portal/preview/home", "GET /api/clients/{id}/portal/preview/time", "GET /api/clients/{id}/portal/preview/time.xlsx", "GET /api/clients/{id}/portal/preview/invoices/{invoice}",
+		"GET /api/clients/{id}/portal/preview/home", "GET /api/clients/{id}/portal/preview/time", "GET /api/clients/{id}/portal/preview/time.xlsx", "GET /api/clients/{id}/portal/preview/invoices/{invoice}", "GET /api/clients/{id}/portal/preview/invoices/{invoice}/pdf",
 		"POST /api/clients/{id}/contacts", "POST /api/contacts/{id}/link", "DELETE /api/contacts/{id}",
 		"POST /api/projects", "PUT /api/projects/{id}",
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
@@ -47,11 +48,13 @@ var scopes = map[string][]string{
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
 		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",
 		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
+		"GET /api/invoices/{id}/email", "POST /api/invoices/{id}/email", "PUT /api/invoices/{id}/reminders", "GET /api/email-status",
 	},
 	"admin": {
 		"GET /api/settings", "PUT /api/settings", "PUT /api/logo", "DELETE /api/logo", "GET /api/portal-settings", "PUT /api/portal-settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
+		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "GET /api/email/sent",
 	},
 }
 
