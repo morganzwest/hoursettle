@@ -177,7 +177,7 @@ func (s *server) portalRoutes(r chi.Router, client whose) {
 	r.Get("/invoices/{invoice}", func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := client(w, r); ok {
 			if invoice, ok := number(w, r, "invoice"); ok {
-				out, err := s.app.PortalInvoice(r.Context(), id, invoice)
+				out, err := s.app.PortalInvoicePage(r.Context(), id, invoice)
 				s.reply(w, r, out, err)
 			}
 		}

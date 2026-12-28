@@ -291,14 +291,17 @@ func (t *tally) sorted(group, then string, columns []string) []ReportRow {
 
 // AgreementReport is how each agreement did between two months.
 type AgreementReport struct {
-	From   billing.Month     `json:"from"`
-	To     billing.Month     `json:"to"`
-	Rows   []AgreementResult `json:"rows"`
-	Fixed  []FixedResult     `json:"fixed"`
-	Fees   billing.Pence     `json:"feesPence"`
-	Extra  billing.Pence     `json:"extraPence"`
-	Used   billing.Minutes   `json:"usedMinutes"`
-	Waived billing.Minutes   `json:"waivedMinutes"`
+	From  billing.Month     `json:"from"`
+	To    billing.Month     `json:"to"`
+	Rows  []AgreementResult `json:"rows"`
+	Fixed []FixedResult     `json:"fixed"`
+	// Prepaid hours are paid for when they are bought, so they are apart from
+	// the totals here.
+	Prepaid []PrepaidResult `json:"prepaid"`
+	Fees    billing.Pence   `json:"feesPence"`
+	Extra   billing.Pence   `json:"extraPence"`
+	Used    billing.Minutes `json:"usedMinutes"`
+	Waived  billing.Minutes `json:"waivedMinutes"`
 }
 
 // AgreementResult is one agreement that runs by the month.
@@ -377,7 +380,7 @@ func (a *App) clientsIn(ctx context.Context, f TimeFilter) ([]int64, error) {
 // ReportAgreements works out how agreements did in the months a filter covers.
 // Only its dates, client, team and agreement count here.
 func (a *App) ReportAgreements(ctx context.Context, f TimeFilter) (AgreementReport, error) {
-	out := AgreementReport{From: f.From.In(), To: f.To.In(), Rows: []AgreementResult{}, Fixed: []FixedResult{}}
+	out := AgreementReport{From: f.From.In(), To: f.To.In(), Rows: []AgreementResult{}, Fixed: []FixedResult{}, Prepaid: []PrepaidResult{}}
 	if err := f.check(); err != nil {
 		return out, err
 	}
@@ -415,6 +418,12 @@ func (a *App) ReportAgreements(ctx context.Context, f TimeFilter) (AgreementRepo
 		if l.row.Kind == Fixed {
 			if r, ok := l.fixedResult(out.From, out.To); ok {
 				out.Fixed = append(out.Fixed, r)
+			}
+			continue
+		}
+		if l.row.Kind == Prepaid {
+			if r, ok := l.prepaidResult(out.From, out.To, a.today()); ok {
+				out.Prepaid = append(out.Prepaid, r)
 			}
 			continue
 		}
@@ -479,6 +488,51 @@ func (l *ledger) fixedResult(from, to billing.Month) (FixedResult, bool) {
 	}
 	r.PerHour = perHour(r.Fee, r.Used)
 	return r, active
+}
+
+// PrepaidResult is what happened to prepaid hours between two months.
+type PrepaidResult struct {
+	ID         int64           `json:"id"`
+	ClientID   int64           `json:"clientId"`
+	ClientName string          `json:"clientName"`
+	Name       string          `json:"name"`
+	Added      billing.Minutes `json:"addedMinutes"`
+	Used       billing.Minutes `json:"usedMinutes"`
+	Expired    billing.Minutes `json:"expiredMinutes"`
+	Left       billing.Minutes `json:"leftMinutes"` // at the end, and negative if over
+	Price      billing.Pence   `json:"pricePence"`  // of the hours added
+}
+
+// prepaidResult reports false if there was nothing to use between two months,
+// and nothing was.
+func (l *ledger) prepaidResult(from, to billing.Month, today billing.Date) (PrepaidResult, bool) {
+	r := PrepaidResult{ID: l.row.ID, ClientID: l.row.ClientID, ClientName: l.clientName, Name: l.row.Name}
+	then, last := *l, to.Last()
+	if last.Before(today) {
+		// What was worked later is not counted against what was left by then.
+		// Hours to use by the last day have expired the day after.
+		today = last.AddDays(1)
+		then.days = slices.DeleteFunc(slices.Clone(l.days), func(d billing.Day) bool { return d.Worked.After(last) })
+	}
+	var before billing.Minutes
+	for _, m := range then.prepaid(today).Months {
+		if m.Month.After(to) {
+			break
+		}
+		if r.Left = m.Left; m.Month.Before(from) {
+			before = m.Left
+			continue
+		}
+		r.Added += m.Added
+		r.Used += m.Used
+		r.Expired += m.Expired
+	}
+	for _, b := range l.blocks {
+		if b.counts() && !b.From.Before(from.First()) && !b.From.After(last) && !b.From.After(today) {
+			r.Price += b.price
+		}
+	}
+	return r, before != 0 || r.Added+r.Used+r.Expired > 0
 }
 
 // InvoiceReport adds up the invoices issued between two dates, and everything
@@ -566,7 +620,10 @@ func (a *App) ReportInvoices(ctx context.Context, f TimeFilter) (InvoiceReport, 
 				o = &OwedClient{ClientID: i.ClientID, Name: i.ClientName, Late: make([]billing.Pence, len(LateBy))}
 				owed[i.ClientID] = o
 			}
-			late := lateness(int(a.today().Time().Sub(i.DueOn.Time()).Hours() / 24))
+			late := 0
+			if !i.Arriving { // nobody is late once they have paid
+				late = lateness(int(a.today().Time().Sub(i.DueOn.Time()).Hours() / 24))
+			}
 			o.Total += i.Total
 			o.Late[late] += i.Total
 			out.OwedAll.Total += i.Total

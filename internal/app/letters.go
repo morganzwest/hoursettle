@@ -145,6 +145,14 @@ func (a *App) compose(ctx context.Context, e store.Email, s EmailSettings) (lett
 		}, nil
 	case mailInvoice, mailReminder:
 		return a.composeInvoice(ctx, e, s)
+	case mailHours, mailHoursClient:
+		return a.composeAlert(ctx, e, s, name)
+	case mailExtra, mailExtraReply:
+		return a.composeExtra(ctx, e, name)
+	case mailNudge:
+		return a.composeNudge(ctx, e)
+	case mailReturned:
+		return a.composeReturned(ctx, e)
 	}
 	return letter{}, errors.New("unknown kind of email " + e.Kind)
 }
@@ -188,10 +196,20 @@ func (a *App) composeInvoice(ctx context.Context, e store.Email, s EmailSettings
 	}
 	l.PDFName = inv.fileName()
 	l.Foot = "Attached: " + l.PDFName
+	if !shownInPortal(row) {
+		return l, nil
+	}
 	if open, err := a.opensInvoices(ctx, client, e.Recipient); err != nil {
 		return l, err
 	} else if open {
 		l.Button, l.Link = "View invoice", a.url+"/portal/invoices/"+formatID(inv.ID)
+		if s, err := a.q.GetStripeSettings(ctx); err != nil {
+			return l, err
+		} else if can, err := a.payable(ctx, s, inv); err != nil {
+			return l, err
+		} else if can && !inv.Arriving {
+			l.Button = "View and pay"
+		}
 	}
 	return l, nil
 }

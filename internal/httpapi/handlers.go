@@ -310,6 +310,20 @@ func (s *server) overrideAllowance(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) ending(w http.ResponseWriter, r *http.Request) {
+	id, ok := id(w, r)
+	if !ok {
+		return
+	}
+	var on billing.Date
+	if err := on.UnmarshalText([]byte(r.URL.Query().Get("on"))); err != nil {
+		writeError(w, http.StatusBadRequest, "Give a date.")
+		return
+	}
+	out, err := s.app.Ending(r.Context(), id, on)
+	s.reply(w, r, out, err)
+}
+
 func (s *server) endAgreement(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		End *billing.Date `json:"end"`
@@ -320,7 +334,7 @@ func (s *server) endAgreement(w http.ResponseWriter, r *http.Request) {
 }
 
 type invoiceBody struct {
-	Invoice *app.InvoiceRef `json:"invoice"`
+	Invoice *app.Drafted `json:"invoice"`
 }
 
 func (s *server) closeMonth(w http.ResponseWriter, r *http.Request) {
@@ -363,10 +377,11 @@ func (s *server) invoice(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) issueInvoice(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Email *app.InvoiceMail `json:"email"`
+		Revision *int32           `json:"revision"`
+		Email    *app.InvoiceMail `json:"email"`
 	}
 	if id, ok := id(w, r); ok && readIfAny(w, r, &in) {
-		s.reply(w, r, nil, s.app.IssueInvoice(r.Context(), id, in.Email))
+		s.reply(w, r, nil, s.app.IssueInvoice(r.Context(), id, in.Revision, in.Email))
 	}
 }
 

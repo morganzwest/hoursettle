@@ -21,20 +21,26 @@ var scopes = map[string][]string{
 		"GET /api/sso/saml", "POST /api/sso/saml/acs", "GET /api/sso/saml/finish", "GET /api/sso/saml/metadata",
 		"GET /api/logo", "GET /api/portal/session", "POST /api/portal/login", "GET /api/portal/links/{secret}", "POST /api/portal/links/{secret}",
 		"POST /api/forgot", "POST /api/portal/forgot",
+		"POST /api/stripe/webhook",
 	},
 	// For people at a client, who are not users. No user can reach these.
 	"portal": {
 		"GET /api/portal/home", "GET /api/portal/time", "GET /api/portal/time.xlsx", "GET /api/portal/invoices/{invoice}", "GET /api/portal/invoices/{invoice}/pdf", "POST /api/portal/password",
+		"POST /api/portal/extra/{id}", "POST /api/portal/invoices/{invoice}/pay",
 	},
 	"work": {
 		"GET /api/projects", "GET /api/balances", "GET /api/time", "POST /api/time", "PUT /api/time/{id}", "DELETE /api/time/{id}",
 		"GET /api/account", "POST /api/account/password", "POST /api/account/recovery-codes",
 		"POST /api/account/passkeys", "POST /api/account/passkeys/finish", "DELETE /api/account/passkeys/{id}",
 		"POST /api/account/codes", "POST /api/account/codes/finish", "DELETE /api/account/codes",
+		"GET /api/week", "POST /api/week/submit", "GET /api/week/todo",
+		"GET /api/timer", "POST /api/timer", "PUT /api/timer", "DELETE /api/timer", "POST /api/timer/stop",
+		"GET /api/calendar", "PUT /api/calendar", "DELETE /api/calendar", "GET /api/calendar/meetings", "POST /api/calendar/ignore", "POST /api/calendar/restore",
 	},
 	"clients": {
 		"GET /api/dashboard", "GET /api/clients", "GET /api/clients/{id}", "PUT /api/clients/{id}/teams/{team}",
-		"GET /api/teams", "GET /api/agreements/{id}", "GET /api/invoices/{id}", "GET /api/invoices/{id}/pdf",
+		"GET /api/teams", "GET /api/approvals", "GET /api/approvals/week", "POST /api/approvals/approve", "POST /api/approvals/return", "GET /api/agreements/{id}", "GET /api/invoices/{id}", "GET /api/invoices/{id}/pdf",
+		"POST /api/agreements/{id}/replay", "DELETE /api/alerts/{id}",
 	},
 	"billing": {
 		"GET /api/people", "POST /api/teams", "PUT /api/teams/{id}", "DELETE /api/teams/{id}",
@@ -44,17 +50,30 @@ var scopes = map[string][]string{
 		"POST /api/clients/{id}/contacts", "POST /api/contacts/{id}/link", "DELETE /api/contacts/{id}",
 		"POST /api/projects", "PUT /api/projects/{id}",
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
-		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "POST /api/agreements/{id}/close",
+		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "GET /api/agreements/{id}/ending", "POST /api/agreements/{id}/close",
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
+		"POST /api/agreements/{id}/top-ups", "DELETE /api/agreements/{id}/top-ups/{block}",
 		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",
 		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
+		"PUT /api/invoices/{id}/draft", "POST /api/invoices/{id}/combine", "POST /api/invoices/{id}/move-out", "POST /api/invoices/{id}/redraft", "PUT /api/invoices/{id}/options",
 		"GET /api/invoices/{id}/email", "POST /api/invoices/{id}/email", "PUT /api/invoices/{id}/reminders", "GET /api/email-status",
+		"GET /api/agreements/{id}/extra", "POST /api/agreements/{id}/extra", "GET /api/extra", "DELETE /api/extra/{id}",
+		"GET /api/invoices/{id}/payments", "GET /api/payment-status", "POST /api/payments/{payment}/dealt-with",
+		"GET /api/imports", "POST /api/imports/{kind}", "GET /api/imports/{kind}/example.csv", "POST /api/imports/{kind}/missing.csv", "DELETE /api/imports/{id}",
+		"GET /api/books", "POST /api/books/check", "GET /api/books/contacts", "GET /api/invoices/{id}/books", "POST /api/invoices/{id}/books", "PUT /api/invoices/{id}/books/contact",
 	},
 	"admin": {
 		"GET /api/settings", "PUT /api/settings", "PUT /api/logo", "DELETE /api/logo", "GET /api/portal-settings", "PUT /api/portal-settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
-		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "GET /api/email/sent",
+		"GET /api/time-settings", "PUT /api/time-settings",
+		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "POST /api/email/alerts", "GET /api/email/sent",
+		"GET /api/online-payment", "PUT /api/online-payment", "GET /api/profit", "GET /api/costs", "PUT /api/costs/{id}", "DELETE /api/costs/{id}",
+		"GET /api/keys", "POST /api/keys", "DELETE /api/keys/{id}",
+		"GET /api/webhooks", "POST /api/webhooks", "PUT /api/webhooks/{id}", "DELETE /api/webhooks/{id}", "POST /api/webhooks/{id}/secret",
+		"POST /api/webhooks/{id}/test", "GET /api/webhooks/{id}/messages", "POST /api/webhooks/{id}/messages/{message}",
+		"GET /api/accounting", "PUT /api/accounting/app", "POST /api/accounting/connect", "GET /api/accounting/callback",
+		"DELETE /api/accounting/connection", "GET /api/accounting/choices", "PUT /api/accounting/settings",
 	},
 }
 
@@ -92,7 +111,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 	stranger := w.visitor()
 	err := chi.Walk(w.routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		name := method + " " + route
-		if strings.HasPrefix(route, "/scim/") {
+		if strings.HasPrefix(route, "/scim/") || strings.HasPrefix(route, "/v1/") {
 			if got := status(stranger, method, strings.ReplaceAll(route, "{id}", "1")); got != 401 {
 				t.Errorf("%s without a token: got %d, want 401", name, got)
 			}
@@ -109,7 +128,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 		if scope == "" {
 			return nil
 		}
-		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{invoice}", "999").Replace(route)
+		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{block}", "999", "{invoice}", "999", "{message}", "999").Replace(route)
 		if got := status(stranger, method, path); got != 401 {
 			t.Errorf("%s signed out: got %d, want 401", name, got)
 		}
@@ -171,7 +190,7 @@ func TestTeamsSeeTheirOwnClients(t *testing.T) {
 	other := priya.add("/api/clients", obj{"name": "Northfold"})
 	sam.add("/api/time", entry(project, "2026-01-05", 540))
 	invoice := str(at(priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-01", 540, -60), 200), "invoice", "id"))
-	priya.call("POST", "/api/invoices/"+invoice+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
 
 	// Nothing until the client is given to a team.
 	w.expect("clients", maya.get("/api/clients"), []obj{})

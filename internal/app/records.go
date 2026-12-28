@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
@@ -20,16 +21,21 @@ type Client struct {
 	Reference string `json:"reference"`
 	// PaymentDays is how long they have to pay. Nil means the company's usual.
 	PaymentDays *int32 `json:"paymentDays"`
-	// InvoiceEmail is where invoices go. Empty means the contact. It and
-	// RemindersPaused, about late invoices, are only for those who see money.
+	// InvoiceEmail is where invoices go. Empty means the contact. It,
+	// RemindersPaused, about late invoices, and CombineInvoices, for one
+	// invoice for everything, are only for those who see money.
 	InvoiceEmail    string `json:"invoiceEmail,omitempty"`
 	RemindersPaused bool   `json:"remindersPaused,omitempty"`
+	CombineInvoices bool   `json:"combineInvoices,omitempty"`
+	AlertsPaused    bool   `json:"alertsPaused,omitempty"` // about hours used, to the client
 }
 
 func toClient(c store.Client) Client {
 	return Client{
 		ID: c.ID, Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address, Active: c.Active,
 		Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail, RemindersPaused: c.RemindersPaused,
+		AlertsPaused:    c.AlertsPaused,
+		CombineInvoices: c.CombineInvoices,
 	}
 }
 
@@ -71,10 +77,13 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 		var err error
 		id, err = q.CreateClient(ctx, store.CreateClientParams{
 			Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address,
-			Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail,
+			Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail, CombineInvoices: c.CombineInvoices,
 		})
 		if err != nil {
 			return taken(err, clientTaken)
+		}
+		if err := a.announce(ctx, q, ClientAdded, about{Client: &id}); err != nil {
+			return err
 		}
 		return a.record(ctx, q, AreaClients, "Added the client %s", c.Name)
 	})
@@ -83,13 +92,36 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 
 // UpdateClient changes a client's details. Issued invoices keep the old ones.
 func (a *App) UpdateClient(ctx context.Context, c Client) error {
-	if err := c.check(); err != nil {
+	return a.changeClient(ctx, c.ID, func(*Client) (Client, error) { return c, nil })
+}
+
+// changeClient works out the new details from the ones there are.
+func (a *App) changeClient(ctx context.Context, id int64, change func(old *Client) (Client, error)) error {
+	// What was passed until now stays out, if this would let it out.
+	before, err := a.q.GetClient(ctx, id)
+	if err != nil {
+		return missing(err, "client")
+	}
+	if c, err := change(new(toClient(before))); err != nil {
 		return err
+	} else if err := c.check(); err != nil {
+		return err
+	} else if before.ContactEmail != c.ContactEmail || before.AlertsPaused != c.AlertsPaused || before.Active != c.Active {
+		if err := a.catchUp(ctx, id); err != nil {
+			return err
+		}
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
-		old, err := q.LockClient(ctx, c.ID)
+		old, err := q.LockClient(ctx, id)
 		if err != nil {
 			return missing(err, "client")
+		}
+		c, err := change(new(toClient(old)))
+		if err != nil {
+			return err
+		}
+		if err := c.check(); err != nil {
+			return err
 		}
 		if err := q.UpdateClient(ctx, store.UpdateClientParams(c)); err != nil {
 			return taken(err, clientTaken)
@@ -109,9 +141,26 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 				return err
 			}
 		}
+		if old.AlertsPaused != c.AlertsPaused {
+			verb := "Started"
+			if c.AlertsPaused {
+				verb = "Paused"
+				if err := q.CancelClientAlerts(ctx, c.ID); err != nil {
+					return err
+				}
+			}
+			if err := a.record(ctx, q, AreaClients, "%s alerts about hours to %s", verb, c.Name); err != nil {
+				return err
+			}
+		}
 		if old.InvoiceEmail+old.ContactEmail == "" && c.InvoiceEmail+c.ContactEmail != "" {
 			// They could not be reminded before. Do not start with an old one.
 			if err := q.SetClientRemindersFrom(ctx, store.SetClientRemindersFromParams{ID: c.ID, RemindersFrom: a.tomorrow()}); err != nil {
+				return err
+			}
+		}
+		if old.CombineInvoices != c.CombineInvoices {
+			if err := a.record(ctx, q, AreaClients, "Turned one invoice for everything %s for %s", onOff(c.CombineInvoices), c.Name); err != nil {
 				return err
 			}
 		}
@@ -132,6 +181,11 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 		what.add(old.Address != c.Address, "address")
 		what.add(old.Reference != c.Reference, "reference")
 		what.add(!equalPtr(old.PaymentDays, c.PaymentDays), "payment days")
+		if len(what) > 0 || old.Active != c.Active {
+			if err := a.announce(ctx, q, ClientChanged, about{Client: &c.ID}); err != nil {
+				return err
+			}
+		}
 		if len(what) == 0 {
 			return nil
 		}
@@ -193,14 +247,23 @@ type FixedPrice struct {
 // can be attached to a client later, but a project cannot move between clients.
 // Time already logged stays with the agreement it was logged under.
 func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64, error) {
+	err := a.tx(ctx, func(q *store.Queries) error {
+		var err error
+		id, err = a.saveProject(ctx, q, id, p)
+		return err
+	})
+	return id, err
+}
+
+func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p ProjectInput) (int64, error) {
 	if err := text(&p.Name, "a name for the project", 100); err != nil {
 		return 0, err
 	}
-	err := a.tx(ctx, func(q *store.Queries) error {
+	err := func() error {
 		var current store.Project
 		if id != 0 {
 			var err error
-			if current, err = q.GetProject(ctx, id); err != nil {
+			if current, err = q.LockProject(ctx, id); err != nil {
 				return missing(err, "project")
 			}
 			if current.ClientID != nil {
@@ -233,6 +296,20 @@ func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64,
 			if p.ClientID == nil || row.Agreement.ClientID != *p.ClientID {
 				return invalid("Choose an agreement that belongs to the project's client.")
 			}
+			if p.AgreementID, err = successor(ctx, q, p.AgreementID); err != nil {
+				return err
+			}
+		}
+		people := slices.Compact(slices.Sorted(slices.Values(p.MemberIDs)))
+		if id != 0 {
+			had, err := q.ListProjectMembers(ctx, id)
+			if err != nil {
+				return err
+			}
+			if current.Name == p.Name && current.Active == p.Active && equalPtr(current.ClientID, p.ClientID) &&
+				equalPtr(current.AgreementID, p.AgreementID) && slices.Equal(had, people) {
+				return nil // nothing to say
+			}
 		}
 		var err error
 		if id == 0 {
@@ -243,23 +320,26 @@ func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64,
 		if err != nil {
 			return err
 		}
-		if err := q.ClearProjectMembers(ctx, id); err != nil {
+		if err := q.RemoveProjectMembers(ctx, store.RemoveProjectMembersParams{ProjectID: id, Keep: append([]int64{}, p.MemberIDs...)}); err != nil {
 			return err
 		}
-		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs}); err != nil {
+		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: people, AddedOn: a.today().Time()}); err != nil {
 			return err
 		}
-		summary := "Changed the project %s"
+		summary, event := "Changed the project %s", ProjectChanged
 		switch {
 		case current.ID == 0:
-			summary = "Added the project %s"
+			summary, event = "Added the project %s", ProjectAdded
 		case current.Active && !p.Active:
 			summary = "Archived the project %s"
 		case !current.Active && p.Active:
 			summary = "Restored the project %s"
 		}
+		if err := a.announce(ctx, q, event, about{Project: &id}); err != nil {
+			return err
+		}
 		return a.record(ctx, q, AreaClients, summary, p.Name)
-	})
+	}()
 	return id, err
 }
 
@@ -270,6 +350,9 @@ type TimeInput struct {
 	Minutes     billing.Minutes `json:"minutes"`
 	Description string          `json:"description"`
 	Billable    bool            `json:"billable"`
+
+	// Meeting is the meeting from their calendar that new time is for, if any.
+	Meeting *MeetingKey `json:"meeting"`
 }
 
 func (in *TimeInput) check() error {
@@ -334,6 +417,10 @@ func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, erro
 		FromDate: f.From.Time(), ToDate: f.To.Time(), UserID: f.UserID, ProjectID: f.ProjectID, ClientID: f.ClientID,
 		AgreementID: f.AgreementID, TeamID: f.TeamID, Billable: f.Billable,
 	})
+	return toEntries(rows), err
+}
+
+func toEntries(rows []store.ListTimeRow) []TimeEntry {
 	out := []TimeEntry{}
 	for _, r := range rows {
 		out = append(out, TimeEntry{
@@ -341,8 +428,42 @@ func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, erro
 			monthOf(r.CountsIn), billing.Minutes(r.Minutes), r.Description, r.AgreementID != nil, r.Locked,
 		})
 	}
-	return out, err
+	return out
 }
+
+// inForceOn follows an agreement back to the one that work on a date is for:
+// before it began, that is the one it took over from.
+func inForceOn(ctx context.Context, q *store.Queries, id *int64, on billing.Date) (*int64, error) {
+	for {
+		row, err := q.GetAgreement(ctx, *id)
+		if err != nil {
+			return nil, err
+		}
+		if row.Agreement.ReplacesID == nil || !on.Before(billing.DateOf(row.Agreement.StartDate)) {
+			return id, nil
+		}
+		id = row.Agreement.ReplacesID
+	}
+}
+
+// successor locks an agreement, or the last one to take over from it. New time
+// is for that one, even before it starts: earlier time still finds this one.
+func successor(ctx context.Context, q *store.Queries, id *int64) (*int64, error) {
+	for {
+		if _, err := q.LockAgreement(ctx, *id); err != nil {
+			return nil, missing(err, "agreement")
+		}
+		next, err := q.ReplacementOf(ctx, id)
+		if noRows(err) {
+			return id, nil
+		} else if err != nil {
+			return nil, err
+		}
+		id = &next.ID
+	}
+}
+
+var errReplacedNow = conflict("The agreement for this project has just changed. Try again.")
 
 // place decides which agreement and month an entry belongs to. For billable
 // time it locks the agreement, so the month cannot close underneath it.
@@ -354,12 +475,24 @@ func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, i
 	if agreementID == nil {
 		return nil, month, invalid("This project has no agreement, so its time cannot be billable.")
 	}
-	if _, err := q.LockAgreement(ctx, *agreementID); err != nil {
+	agreementID, err := inForceOn(ctx, q, agreementID, in.WorkedOn)
+	if err != nil {
+		return nil, month, err
+	}
+	if _, err := q.LockAgreement(ctx, *agreementID); noRows(err) {
+		return nil, month, errReplacedNow
+	} else if err != nil {
 		return nil, month, err
 	}
 	l, err := loadLedger(ctx, q, *agreementID)
 	if err != nil {
 		return nil, month, err
+	}
+	// Another may have taken over while this waited for the lock.
+	if next, err := a.replacementIn(ctx, q, *agreementID); err != nil {
+		return nil, month, err
+	} else if next != nil && !in.WorkedOn.Before(next.Start) {
+		return nil, month, errReplacedNow
 	}
 	start, end := billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate)
 	if in.WorkedOn.Before(start) {
@@ -400,28 +533,74 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 	}
 	var id int64
 	err := a.tx(ctx, func(q *store.Queries) error {
-		p, err := a.loggable(ctx, q, u, in.ProjectID)
-		if err != nil {
+		if _, err := q.LockPerson(ctx, u.ID); err != nil {
 			return err
 		}
-		if !p.Active {
-			return conflict("%s is archived.", p.Name)
-		}
-		agreement, month, err := a.place(ctx, q, p.AgreementID, in)
-		if err != nil {
+		var err error
+		if id, err = a.logTime(ctx, q, u, in); err != nil || !byKey(ctx) {
 			return err
 		}
+		return a.record(ctx, q, AreaTime, "Logged %s for %s on %s: %s", formatMinutes(in.Minutes), u.Name, formatDate(in.WorkedOn), in.Description)
+	})
+	return id, err
+}
+
+// putTime adds or changes time on agreements that are locked.
+func (a *App) putTime(ctx context.Context, q *store.Queries, agreements []int64, fn func() error) error {
+	if byKey(ctx) {
+		return a.inBulk(ctx, q, agreements, fn)
+	}
+	return fn()
+}
+
+// logTime is LogTime with the user locked and the input checked.
+func (a *App) logTime(ctx context.Context, q *store.Queries, u User, in TimeInput) (int64, error) {
+	p, err := a.loggable(ctx, q, u, in.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	if !p.Active {
+		return 0, conflict("%s is archived.", p.Name)
+	}
+	agreement, month, err := a.place(ctx, q, p.AgreementID, in)
+	if err != nil {
+		return 0, err
+	}
+	on := []int64{}
+	if agreement != nil {
+		on = append(on, *agreement)
+	}
+	var id int64
+	err = a.putTime(ctx, q, on, func() error {
 		id, err = q.CreateTime(ctx, store.CreateTimeParams{
 			UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
 			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
 		})
 		return err
 	})
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if in.Meeting != nil {
+		n, err := q.PutMeeting(ctx, store.PutMeetingParams{UserID: u.ID, Meeting: in.Meeting.one[:], Series: in.Meeting.series[:], EntryID: &id})
+		if err != nil {
+			return 0, err
+		} else if n == 0 {
+			return 0, conflict("That meeting is in your week already.")
+		}
+	}
+	return id, a.weekChanged(ctx, q, u, u.ID, in.WorkedOn)
 }
 
-// editable locks an entry the user may change, and checks its month is open.
-func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+// ownEntry locks the owner of an entry that the user may change.
+func (a *App) ownEntry(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+	owner, err := q.OwnerOfTime(ctx, id)
+	if err == nil {
+		_, err = q.LockPerson(ctx, owner)
+	}
+	if err != nil {
+		return store.TimeEntry{}, missing(err, "time entry")
+	}
 	e, err := q.GetTime(ctx, id)
 	if err != nil {
 		return e, missing(err, "time entry")
@@ -429,36 +608,70 @@ func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) 
 	if e.UserID != u.ID && !u.Can(ScopeBilling) {
 		return e, &Error{NotFound, "That time entry does not exist."}
 	}
-	if e.AgreementID != nil {
-		if _, err := q.LockAgreement(ctx, *e.AgreementID); err != nil {
-			return e, err
-		}
-		l, err := loadLedger(ctx, q, *e.AgreementID)
-		if err != nil {
-			return e, err
-		}
-		if m := monthOf(e.CountsIn); l.closed(m) {
-			return e, conflict("%s is closed, so this time is locked.", formatMonth(m))
-		}
+	return e, nil
+}
+
+// editable locks some agreements, which are those an entry is on and may move
+// to, and reads it again, as its month may have changed. That has to be open.
+func (a *App) editable(ctx context.Context, q *store.Queries, id int64, agreements []int64) (store.TimeEntry, error) {
+	if _, err := q.LockAgreements(ctx, agreements); err != nil {
+		return store.TimeEntry{}, err
+	}
+	e, err := q.GetTime(ctx, id)
+	if err != nil || e.AgreementID == nil {
+		return e, missing(err, "time entry")
+	}
+	l, err := loadLedger(ctx, q, *e.AgreementID)
+	if err != nil {
+		return e, err
+	}
+	if m := monthOf(e.CountsIn); l.closed(m) {
+		return e, conflict("%s is closed, so this time is locked.", formatMonth(m))
 	}
 	return e, nil
 }
 
+func onAgreement(e store.TimeEntry) []int64 {
+	if e.AgreementID == nil {
+		return []int64{}
+	}
+	return []int64{*e.AgreementID}
+}
+
 // ChangeTime edits an entry: a user's own, or anyone's for a manager.
 func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) error {
-	if err := in.check(); err != nil {
-		return err
-	}
+	return a.changeTime(ctx, u, id, func(store.TimeEntry) TimeInput { return in })
+}
+
+// changeTime works out the new entry from the one there is.
+func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old store.TimeEntry) TimeInput) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		e, err := a.editable(ctx, q, u, id)
+		e, err := a.ownEntry(ctx, q, u, id)
 		if err != nil {
+			return err
+		}
+		in := change(e)
+		if err := in.check(); err != nil {
 			return err
 		}
 		var agreement *int64
 		if e.ProjectID == in.ProjectID && e.AgreementID != nil {
 			// Stay with the agreement it was logged under, even if the
-			// project has since moved to another.
+			// project has since moved to another, unless that is over by then.
 			agreement = e.AgreementID
+			old, err := q.GetAgreement(ctx, *agreement)
+			if err != nil {
+				return err
+			}
+			if end := datePtr(old.Agreement.EndDate); end != nil && in.WorkedOn.After(*end) {
+				p, err := a.loggable(ctx, q, u, in.ProjectID)
+				if err != nil {
+					return err
+				}
+				if p.AgreementID != nil {
+					agreement = p.AgreementID
+				}
+			}
 		} else {
 			p, err := a.loggable(ctx, q, u, in.ProjectID)
 			if err != nil {
@@ -466,15 +679,33 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 			}
 			agreement = p.AgreementID
 		}
+		both := onAgreement(e)
+		if in.Billable && agreement != nil {
+			to, err := inForceOn(ctx, q, agreement, in.WorkedOn)
+			if err != nil {
+				return err
+			}
+			both = append(both, *to)
+		}
+		slices.Sort(both)
+		both = slices.Compact(both)
+		if e, err = a.editable(ctx, q, id, both); err != nil {
+			return err
+		}
 		agreement, month, err := a.place(ctx, q, agreement, in)
 		if err != nil {
 			return err
 		}
-		err = q.UpdateTime(ctx, store.UpdateTimeParams{
-			ID: id, ProjectID: in.ProjectID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
-			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+		err = a.putTime(ctx, q, both, func() error {
+			return q.UpdateTime(ctx, store.UpdateTimeParams{
+				ID: id, ProjectID: in.ProjectID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
+				CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+			})
 		})
 		if err != nil {
+			return err
+		}
+		if err := a.weekChanged(ctx, q, u, e.UserID, billing.DateOf(e.WorkedOn), in.WorkedOn); err != nil {
 			return err
 		}
 		return a.recordTime(ctx, q, u, e, "Changed")
@@ -484,11 +715,17 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 // DeleteTime removes an entry: a user's own, or anyone's for a manager.
 func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		e, err := a.editable(ctx, q, u, id)
+		e, err := a.ownEntry(ctx, q, u, id)
 		if err != nil {
 			return err
 		}
+		if e, err = a.editable(ctx, q, id, onAgreement(e)); err != nil {
+			return err
+		}
 		if err := q.DeleteTime(ctx, id); err != nil {
+			return err
+		}
+		if err := a.weekChanged(ctx, q, u, e.UserID, billing.DateOf(e.WorkedOn)); err != nil {
 			return err
 		}
 		return a.recordTime(ctx, q, u, e, "Deleted")
@@ -498,7 +735,7 @@ func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 // recordTime notes a change to an entry, as it was before, if it belongs to
 // someone else.
 func (a *App) recordTime(ctx context.Context, q *store.Queries, u User, e store.TimeEntry, verb string) error {
-	if e.UserID == u.ID {
+	if e.UserID == u.ID && !byKey(ctx) {
 		return nil
 	}
 	owner, err := q.GetUser(ctx, e.UserID)

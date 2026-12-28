@@ -3,6 +3,7 @@ package demo
 import (
 	"context"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/fakestripe"
 	"github.com/morganzwest/hoursettle/internal/smtptest"
 	"github.com/morganzwest/hoursettle/internal/testdb"
 )
@@ -26,7 +28,8 @@ func TestLoad(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx, pool := context.Background(), testdb.New(t)
-			options := app.Options{SecretKey: strings.Repeat("k", 32), Now: func() time.Time { return now }}
+			clock := func() time.Time { return now }
+			options := app.Options{SecretKey: strings.Repeat("k", 32), Now: clock, Stripe: fakestripe.New(clock)}
 			for range 2 { // the second time must change nothing
 				if err := Load(ctx, pool, now, options, mail); err != nil {
 					t.Fatal(err)
@@ -38,6 +41,15 @@ func TestLoad(t *testing.T) {
 			}
 			if on, reminders, err := a.EmailOn(ctx); err != nil || !on || !reminders {
 				t.Errorf("email %t, reminders %t, %v", on, reminders, err)
+			}
+			if s, err := a.StripePanel(ctx); err != nil || !s.Enabled || !s.Live {
+				t.Errorf("online payment %+v, %v", s, err)
+			}
+			// One request is waiting for the client, who can be signed in as.
+			if requests, err := a.RecentRequests(ctx); err != nil || !slices.ContainsFunc(requests, func(r app.ClientRequest) bool {
+				return r.Status == app.ExtraWaiting && r.ClientName == "Northfold"
+			}) {
+				t.Errorf("requests %+v, %v", requests, err)
 			}
 			list, err := a.MonthEnd(ctx)
 			if err != nil {
@@ -68,7 +80,7 @@ func TestLoad(t *testing.T) {
 			for _, c := range clients {
 				flags[c.Name] = strings.Join(c.Flags, " ")
 			}
-			for name, want := range map[string]string{"Alder and Finch": "near", "Brightwater": "ending quiet", "Kestrel Foods": "nothing"} {
+			for name, want := range map[string]string{"Alder and Finch": "near", "Brightwater": "ending quiet", "Kestrel Foods": "nothing", "Larkhill Studio": ""} {
 				if flags[name] != want {
 					t.Errorf("%s is flagged %q, want %q", name, flags[name], want)
 				}

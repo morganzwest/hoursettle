@@ -76,6 +76,9 @@ type Agreement struct {
 
 	// AllowanceOverrides replaces the calculated allowance for a month.
 	AllowanceOverrides map[Month]Minutes
+
+	// Extras are the hours over that the client agreed to, oldest first.
+	Extras []Extra
 }
 
 // Validate reports every problem with the agreement.
@@ -172,8 +175,8 @@ func (a Agreement) fee(m Month) Pence {
 	return Pence(a.prorated(m, func(t Terms) int64 { return int64(t.MonthlyFee) }))
 }
 
-// overageRate returns the rate in force on d.
-func (a Agreement) overageRate(d Date) Pence {
+// OverageRate returns the rate in force on d.
+func (a Agreement) OverageRate(d Date) Pence {
 	var rate Pence
 	for _, t := range a.Terms {
 		if t.From.After(d) {

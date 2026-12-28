@@ -22,28 +22,46 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/outbound"
 	"github.com/morganzwest/hoursettle/internal/store"
 )
 
 // App runs Hoursettle against a database.
 type App struct {
-	pool     *pgxpool.Pool
-	q        *store.Queries
-	now      func() time.Time
-	log      *slog.Logger
-	url      string // where people reach Hoursettle, without a trailing slash
-	vault    *vault
-	passkeys *webauthn.WebAuthn
-	http     *http.Client // for reaching an identity provider
-	emailOff bool
-	woken    chan struct{} // see Run
-	asked    chan struct{} // for somebody who asked for a link
+	pool       *pgxpool.Pool
+	q          *store.Queries
+	now        func() time.Time
+	log        *slog.Logger
+	url        string // where people reach Hoursettle, without a trailing slash
+	vault      *vault
+	passkeys   *webauthn.WebAuthn
+	http       *http.Client // for reaching an identity provider
+	emailOff   bool
+	stripeHTTP *http.Client
+	pretend    bool          // stripeHTTP leads to a pretend Stripe
+	woken      chan struct{} // see Run
+	asked      chan struct{} // for somebody who asked for a link
+	paying     chan struct{} // for a payment to check
 
 	mu     sync.Mutex
 	cached cachedProvider
+	// When to find out again whether Stripe can be reached.
+	stripeRetry time.Time
+
+	alertsNext time.Time // when to look for them again, guarded by mu
 
 	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo
+
+	calendars      *calendarReader
+	connectionsOff bool
+	connecting     *connecting
+	webhooks       *http.Client
+	anyAddress     bool          // webhooks can go to this computer, for tests
+	booksAt        string        // a stand-in for Xero and QuickBooks, for tests
+	renewing       sync.Mutex    // guards renewal
+	renewal        *renewal      // the one going on, if any
+	importing      chan struct{} // holds one for each file being read
 }
 
 // Options are the settings that come from the server's environment.
@@ -55,8 +73,22 @@ type Options struct {
 	SecretKey string
 	// EmailOff stops all email, whatever the settings say.
 	EmailOff bool
-	Now      func() time.Time // time.Now if nil
-	Log      *slog.Logger     // discarded if nil
+	// Calendars fetches people's calendars, in tests. If nil, it is a client
+	// that only reaches public addresses.
+	Calendars http.RoundTripper
+	Now       func() time.Time // time.Now if nil
+	Log       *slog.Logger     // discarded if nil
+
+	// ConnectionsOff stops webhooks, accounting and Stripe, whatever the
+	// settings say.
+	ConnectionsOff bool
+	// Webhooks sends webhooks in place of the usual client, and BooksAt is the
+	// address of a stand-in for Xero and QuickBooks. Both are for tests.
+	Webhooks *http.Client
+	BooksAt  string
+	// Stripe stands in for the connection to Stripe, for tests and the sample
+	// data. Nothing reaches the real one then.
+	Stripe http.RoundTripper
 }
 
 // DefaultURL is used when no URL is given.
@@ -82,10 +114,21 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	stripe := &http.Client{
+		Timeout: 10 * time.Second, Transport: o.Stripe,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // it holds a key
+	}
+	webhooks := o.Webhooks
+	if webhooks == nil {
+		webhooks = outbound.New()
+	}
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
 		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1), asked: make(chan struct{}, 1),
-		drawing: make(chan struct{}, 2),
+		paying: make(chan struct{}, 1), stripeHTTP: stripe, pretend: o.Stripe != nil,
+		calendars: newCalendarReader(o.Calendars),
+		drawing:   make(chan struct{}, 2), connectionsOff: o.ConnectionsOff, connecting: newConnecting(),
+		webhooks: webhooks, anyAddress: o.Webhooks != nil, booksAt: o.BooksAt, importing: make(chan struct{}, 2),
 	}, nil
 }
 
@@ -98,7 +141,7 @@ func (a *App) tomorrow() *time.Time { return new(a.today().AddDays(1).Time()) }
 
 // tx runs fn in a transaction, committing only if it succeeds.
 func (a *App) tx(ctx context.Context, fn func(*store.Queries) error) error {
-	return pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error { return fn(a.q.WithTx(tx)) })
+	return busy(pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error { return fn(a.q.WithTx(tx)) }))
 }
 
 // Ready reports whether the database can be reached.
@@ -169,6 +212,9 @@ func text(value *string, what string, limit int) error {
 
 func optional(value *string, what string, limit int) error {
 	*value = strings.TrimSpace(*value)
+	if strings.ContainsRune(*value, 0) {
+		return invalid("There is a character in %s that cannot be saved.", what)
+	}
 	if utf8.RuneCountInString(*value) > limit {
 		return invalid("Shorten %s to %d characters or fewer.", what, limit)
 	}
@@ -183,6 +229,14 @@ func datePtr(t *time.Time) *billing.Date {
 	}
 	d := billing.DateOf(*t)
 	return &d
+}
+
+func monthPtr(t *time.Time) *billing.Month {
+	if t == nil {
+		return nil
+	}
+	m := monthOf(*t)
+	return &m
 }
 
 func timePtr(d *billing.Date) *time.Time {

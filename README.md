@@ -32,14 +32,14 @@ Open <http://localhost:8080> and sign in with the password `hoursettle-demo`.
 
 | Email | Role | Try |
 |---|---|---|
-| `priya@example.com` | Admin | Harbour's quarter has just finished. Close the month, then issue the invoice. Then look at Authentication. |
+| `priya@example.com` | Admin | Harbour's quarter has just finished. Close the month, then issue the invoice. Then look at Profit. |
 | `nadia@example.com` | Member, leads Sales | See the team's clients, and choose who looks after each one. |
 | `maya@example.com` | Member, leads Customer Success | The same for a team that sees hours but no money. |
 | `sam@example.com` | Member | Log some time and watch the hours left change. |
 
 No email leaves your computer. Read what would have been sent, such as an invoice you issue, at <http://localhost:8025>.
 
-For the client portal, open <http://localhost:8080/portal> in a private window. `rhea@example.com` sees every entry and invoice. `ana@example.com` sees only totals.
+For the client portal, open <http://localhost:8080/portal> in a private window. `rhea@example.com` sees every entry and invoice. `ana@example.com` sees only totals, and has extra hours to agree to. Payments there are pretend too: no card is needed, and Stripe is never contacted.
 
 `docker compose -f compose.demo.yaml down` removes it all.
 
@@ -61,21 +61,36 @@ The same hours lead to different bills, depending on two settings in the agreeme
 | 1 month | Carry forward | 4 hours |
 | 3 months | Expire | 2 hours |
 
-Hours can be averaged over 1 to 12 months. Unused hours can expire, or carry forward with or without a cap. Pay as you go, fixed retainers and rollover hours are settings of the same calculation. Fixed-price projects are invoiced once.
+Hours can be averaged over 1 to 12 months. Unused hours can expire, or carry forward with or without a cap. Pay as you go, fixed retainers and rollover hours are settings of the same calculation. Fixed-price projects are invoiced once. Prepaid hours are bought in blocks and used until they run out.
 
 It also handles agreements that start or end partway through a month, terms that change partway through a period, and time logged after a month has been closed.
+
+## Before the bill
+
+- **Forecasts** say where a period is heading, such as "At this pace, about 6 hours over by the end of June". With too little to go on, they say that instead.
+- **Alerts** go by email at 75%, 90% and 100% of an agreement's hours, to whoever looks after the client. The client can be told too, if you turn that on, and you can stop each email before it goes.
+- **Other terms** can be tried on the months a client has already had, to show what they would have paid.
 
 ## Who sees what
 
 | | Sees | Can change |
 |---|---|---|
 | **Member** | Their own time, their projects and the hours left on them | Their own time |
-| **Member on a team** | Also the team's dashboard and clients, and their fees and invoices if the team is allowed to see money | A team's lead chooses who looks after each client |
-| **Manager** | Every client, agreement and invoice | Clients, agreements, projects, teams, everyone's time and month end |
-| **Admin** | Everything | Also people, roles, company details, email, the client portal and authentication |
-| **Client's contact** | In the portal only, what you have chosen to show their company | Their own password |
+| **Member on a team** | Also the team's dashboard and clients, and their fees and invoices if the team is allowed to see money | A team's lead chooses who looks after each client, and approves the team's weeks |
+| **Manager** | Every client, agreement and invoice | Clients, agreements, projects, teams, everyone's time and month end. Can import |
+| **Admin** | Everything | Also people, roles, company details, time settings, email, the client portal, online payment, what people cost, profit, authentication and connections |
+| **Client's contact** | In the portal only, what you have chosen to show their company | Their own password. They can agree to extra hours, and pay an invoice |
 
 The API enforces this. It leaves money out of its answers for anyone who may not see it, and treats a client out of someone's reach as if it did not exist.
+
+## Getting time logged and checked
+
+Each part is off until an admin turns it on:
+
+- **Weekly approval:** people submit their week, and a manager or team lead approves it or sends it back. Month end warns about weeks that are not approved, or waits for them.
+- **Missing time:** one email on Friday to anybody below their expected hours.
+- **Live timer:** start and stop it from any page.
+- **Calendar suggestions:** people connect their own Google or Outlook calendar, and add meetings to their time in one click. Nobody else sees them.
 
 ## Client portal
 
@@ -89,21 +104,47 @@ Off until an admin turns it on, and then on only for the clients you choose. One
 
 A preview shows what a client sees. You add your logo, a colour and a welcome message.
 
+## Invoices
+
+- Add lines, discounts and a note to a draft before you issue it. After that, nothing on it changes.
+- Put a client's retainers and projects on one invoice, each with its own hours worked out. Do it when you want, or every time for a client.
+- Hide a single invoice from the client portal, for as long as you need.
+
+## Extra hours, agreed first
+
+When a client is about to go over, ask them to agree to more: how many hours, why, and what they cost. Anyone from the client who can use the portal agrees or declines there, and both sides keep a record of who answered and when. Agreed hours have their own line on the invoice, at the price that was agreed. They are charged only if the client is still over when the period ends.
+
+## Online payment
+
+Optional, through your own Stripe account. An unpaid invoice in the portal then has a **Pay** button, and marks itself as paid when Stripe says that the money has arrived. Card details never reach Hoursettle.
+
+## Profit
+
+For admins only. Set what an hour of each person's time costs you, and see what each client earned after that.
+
 ## Email
 
 Optional, through your own mail server:
 
 - Issue an invoice and email it with a PDF in one step.
 - Send invites and password links, and let people who forget a password ask for a new link.
+- Email a client a request for extra hours. Whoever asked gets the answer.
 - Remind clients about late invoices on the days you choose. You can pause it for a client, stop it for one invoice, and check the list before each one goes.
+- Tell your team, and clients if you like, when an agreement's hours are being used up.
 
 Everything that was sent, or failed, is listed. Without email, invites and password links are ones you copy and share yourself.
+
+## Connections
+
+- **Import** clients, projects and past time from CSV files. You see what would happen before anything is saved, and time can be undone.
+- **Xero and QuickBooks Online:** an invoice you issue appears there, and is marked as paid here once it is paid there. It never appears twice.
+- **API keys and webhooks** let other programs ask questions, log time, and hear when an invoice is paid. Each key does only what you choose. [How to use them](docs/API.md).
 
 ## Reports and Excel
 
 Reports cover time, agreements and invoices. Time can be grouped by client, project, person, agreement or date, two levels deep, with a column for each month or week. Reports can be saved and shared.
 
-An Excel export has up to 12 kinds of sheet, from hours for each client to unpaid invoices by age, and a sheet for each client that is ready to send. You choose the sheets and columns. Dates, hours and money are real values, so the file is ready for more work.
+An Excel export has up to 13 kinds of sheet, from hours for each client to unpaid invoices by age, and a sheet for each client that is ready to send. You choose the sheets and columns. Dates, hours and money are real values, so the file is ready for more work.
 
 ## Signing in
 
@@ -156,6 +197,9 @@ After changing `internal/store/queries.sql` or a migration, run [sqlc](https://s
 | [`internal/workbook`](internal/workbook) | Writes Excel files |
 | [`internal/invoicepdf`](internal/invoicepdf) | Writes invoices as PDFs |
 | [`internal/mailer`](internal/mailer) | Talks to the mail server |
+| [`internal/csvfile`](internal/csvfile) | Reads CSV files as people save them |
+| [`internal/books`](internal/books) | Talks to Xero and QuickBooks. [`internal/bookstest`](internal/bookstest) stands in for them in tests, and to try things out. |
+| [`internal/outbound`](internal/outbound) | Connects to public addresses only, for webhooks |
 | [`internal/store`](internal/store) | SQL queries, and the Go that sqlc generates from them |
 | [`migrations`](migrations) | The database schema |
 | [`web`](web) | The Vue app, built into the Go program. Its components are [shadcn-vue](https://www.shadcn-vue.com). |

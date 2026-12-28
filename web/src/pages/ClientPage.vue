@@ -12,20 +12,22 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useAction, useLoad } from '../api'
 import AgreementForm from '../components/AgreementForm.vue'
 import AppDialog from '../components/AppDialog.vue'
+import ClientAlerts from '../components/ClientAlerts.vue'
 import ClientDialog from '../components/ClientDialog.vue'
 import ClientFlags from '../components/ClientFlags.vue'
 import ClientPortalTab from '../components/ClientPortalTab.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ForecastLine from '../components/ForecastLine.vue'
 import HoursBar from '../components/HoursBar.vue'
 import InvoiceTable from '../components/InvoiceTable.vue'
 import MonthChart from '../components/MonthChart.vue'
 import OwnerSelect from '../components/OwnerSelect.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ProjectDialog from '../components/ProjectDialog.vue'
-import { clock, describeKind, longDate, money, monthName, roughMoney, short, shortDate, today } from '../format'
+import { clock, describeKind, longDate, mediumDate, money, monthName, roughMoney, short, shortDate, today, words } from '../format'
 import { can, teamKinds } from '../session'
-import type { ClientAgreement, ClientDetail, Project, Team } from '../types'
+import type { AlertState, ClientAgreement, ClientDetail, Project, Team } from '../types'
 
 const props = defineProps<{ id: string }>()
 const route = useRoute()
@@ -43,9 +45,21 @@ const agreementOf = (p: Project) => c.value!.agreementList.find((a) => a.id === 
 /** Fixed prices are shown with their project, so only those without one are listed here. */
 const retainers = computed(() => c.value?.agreementList.filter((a) => a.kind !== 'fixed' || !c.value!.projectList.some((p) => p.agreementId === a.id)) ?? [])
 const current = computed(() => retainers.value.filter((a) => a.inForce))
+const alertsOf = (a: ClientAgreement) => c.value!.alerts.filter((x) => x.agreementId === a.id)
 const period = (a: ClientAgreement) => (a.end ? `${a.end < today() ? 'Ended' : 'Ends'} ${longDate(a.end)}` : a.start > today() ? `Starts ${longDate(a.start)}` : `Since ${longDate(a.start)}`)
 const price = (a: ClientAgreement) =>
-  a.kind === 'fixed' ? money(a.fixedFeePence ?? 0) : a.monthlyFeePence ? `${money(a.monthlyFeePence)} a month` : `${money(a.overageRatePence ?? 0)} an hour`
+  a.kind === 'prepaid' ? '' : a.kind === 'fixed' ? money(a.fixedFeePence ?? 0) : a.monthlyFeePence ? `${money(a.monthlyFeePence)} a month` : `${money(a.overageRatePence ?? 0)} an hour`
+
+/** What the hours are for, beside the name. */
+const lasts = (a: ClientAgreement) =>
+  a.balance?.last ? `To the end of ${monthName(a.balance.last)}` : describeKind(a) + (a.balance?.expires ? `, ${short(a.balance.expiringMinutes!)} to use by ${mediumDate(a.balance.expires)}` : '')
+/** Why the client is not emailed about their hours, when they might be expected to be. */
+const silent: Record<AlertState, string> = {
+  on: '', off: '',
+  paused: 'Emails to them about hours used are paused.',
+  nowhere: 'They are not emailed about hours used, because they have no contact email.',
+  hidden: 'They are not emailed about hours used, because their portal does not show them hours left in open months.',
+}
 
 const editing = ref(false)
 const agreeing = ref(false)
@@ -82,7 +96,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
           <DropdownMenuTrigger as-child><Button><PlusIcon />Add<ChevronDownIcon /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-64">
             <DropdownMenuItem class="flex-col items-start gap-0" @select="agreeing = true">
-              Retainer<span class="text-xs text-muted-foreground">Agreed hours, a monthly fee or an hourly rate</span>
+              Retainer<span class="text-xs text-muted-foreground">Agreed or prepaid hours, a monthly fee or an hourly rate</span>
             </DropdownMenuItem>
             <DropdownMenuItem class="flex-col items-start gap-0" @select="openProject()">
               Project<span class="text-xs text-muted-foreground">Work under a retainer, or at a fixed price</span>
@@ -115,12 +129,18 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
                 <li v-for="a in current" :key="a.id">
                   <p class="flex flex-wrap justify-between gap-x-3">
                     <span class="font-medium">{{ a.name }}</span>
-                    <span class="text-muted-foreground">{{ a.balance?.last ? `To the end of ${monthName(a.balance.last)}` : describeKind(a) }}</span>
+                    <span class="text-muted-foreground">{{ lasts(a) }}</span>
                   </p>
-                  <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
+                  <template v-if="a.balance">
+                    <HoursBar :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" :extra="a.balance.extraMinutes" />
+                    <ForecastLine v-if="a.balance.forecast" :of="a.balance.forecast" />
+                    <p v-if="a.balance.expiredMinutes" class="mt-1 text-xs text-muted-foreground">{{ words(a.balance.expiredMinutes) }} expired unused.</p>
+                  </template>
+                  <div v-if="alertsOf(a).length" class="mt-2"><ClientAlerts :alerts="alertsOf(a)" @changed="reload" /></div>
                 </li>
               </ul>
               <p v-else class="text-muted-foreground">No retainer is in force.</p>
+              <p v-if="silent[c.alertState] && current.some((a) => a.balance)" class="mt-3 text-xs text-muted-foreground">{{ silent[c.alertState] }}</p>
             </CardContent>
           </Card>
           <div class="grid gap-3" :class="{ 'sm:grid-cols-2': c.monthlyValuePence !== undefined }">
@@ -186,7 +206,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <CardAction v-if="c.monthlyValuePence !== undefined"><Button variant="outline" size="sm" as-child><RouterLink :to="`/agreements/${a.id}`" :aria-label="`Open ${a.name}`">Open</RouterLink></Button></CardAction>
             </CardHeader>
             <CardContent class="mt-auto space-y-2">
-              <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
+              <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" :extra="a.balance.extraMinutes" />
               <p class="flex justify-between text-muted-foreground"><span>{{ period(a) }}</span><span v-if="a.overageRatePence !== undefined" class="text-foreground">{{ price(a) }}</span></p>
             </CardContent>
           </Card>
@@ -204,7 +224,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <TableBody>
                 <TableRow v-for="p in c.projectList" :key="p.id" :class="{ 'opacity-60': !p.active }">
                   <TableCell><span class="font-medium">{{ p.name }}</span><Badge v-if="!p.active" variant="secondary" class="ml-2">Archived</Badge></TableCell>
-                  <TableCell>
+                  <TableCell class="whitespace-normal">
                     <template v-if="agreementOf(p)?.kind === 'fixed'">Fixed price{{ agreementOf(p)!.fixedFeePence == null ? '' : `, ${money(agreementOf(p)!.fixedFeePence!)}` }}</template>
                     <template v-else>{{ p.agreementName || 'Not billable' }}</template>
                   </TableCell>

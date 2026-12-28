@@ -22,7 +22,8 @@ func Up(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	var fsys fs.FS = files
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, fsys, goose.WithSessionLocker(locker))
+	// One that arrives after a later number was applied is still applied.
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, fsys, goose.WithSessionLocker(locker), goose.WithAllowOutofOrder(true))
 	if err != nil {
 		return err
 	}

@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { needsSignIn } from './api'
+import { keepFocus, needsSignIn } from './api'
 import AppDialog from './components/AppDialog.vue'
 import AppSidebar from './components/AppSidebar.vue'
+import LiveTimer from './components/LiveTimer.vue'
 import { signOut, user } from './session'
 import { theme } from './theme'
+import { features } from './time'
 
 const route = useRoute()
 const inside = computed(() => !!user.value && !!route.meta.scope)
+// What was pressed before it asked may have closed since.
+watch(needsSignIn, (on) => on || keepFocus())
 </script>
 
 <template>
@@ -23,6 +27,7 @@ const inside = computed(() => !!user.value && !!route.meta.scope)
         <SidebarTrigger class="mt-0.5" />
         <!-- Each page puts its title and buttons here. See PageHeader. -->
         <div id="bar" class="flex min-h-8 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2" />
+        <LiveTimer v-if="features.timer" />
       </header>
       <div class="mx-auto w-full max-w-[100rem] p-3 pb-12 md:p-4 md:pb-12 print:max-w-none print:p-0">
         <!-- A page about one thing starts afresh when that thing changes. -->
@@ -32,7 +37,7 @@ const inside = computed(() => !!user.value && !!route.meta.scope)
   </SidebarProvider>
   <TooltipProvider v-else><RouterView /></TooltipProvider>
 
-  <AppDialog v-model:open="needsSignIn" title="Sign in again" description="This affects who can get in, so it needs a sign-in from the last 15 minutes. Anything you have not saved on this page will be lost.">
+  <AppDialog v-model:open="needsSignIn" title="Sign in again" description="This needs a sign-in from the last 15 minutes, to be sure it is you. Anything you have not saved on this page will be lost.">
     <Button @click="signOut(route.fullPath)">Sign in again</Button>
   </AppDialog>
   <Toaster :theme="theme" />

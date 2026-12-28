@@ -111,7 +111,7 @@ func (s *server) requireRecent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.app.Now().Sub(time.Unix(s.sessions.GetInt64(r.Context(), sinceKey), 0)) > recentLasts {
 			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error": "Sign in again to change this. It has been a while, and this affects who can get in.", "code": "recent",
+				"error": "Sign in again to change this. It has been a while since you did.", "code": "recent",
 			})
 			return
 		}
@@ -133,6 +133,8 @@ type sessionBody struct {
 	Email   bool               `json:"email"`            // links can be emailed
 	// Reminders is whether the company sends them about late invoices.
 	Reminders bool `json:"reminders,omitempty"`
+	// Time is which ways to log and check time are on for them.
+	Time *app.TimeFeatures `json:"time,omitempty"`
 }
 
 func (s *server) session(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +153,12 @@ func (s *server) describeSession(ctx context.Context) (sessionBody, error) {
 		return body, err
 	}
 	if body.User, err = s.signedIn(ctx); err != nil || body.User != nil {
-		body.Reminders = reminders && body.User != nil && body.User.Can(app.ScopeBilling)
+		if err == nil {
+			body.Reminders = reminders && body.User.Can(app.ScopeBilling)
+			var features app.TimeFeatures
+			features, err = s.app.TimeFeatures(ctx, *body.User)
+			body.Time = &features
+		}
 		return body, err
 	}
 	if body.NeedsSetup, err = s.app.NeedsSetup(ctx); err != nil || body.NeedsSetup {
@@ -182,7 +189,7 @@ func (s *server) begin(ctx context.Context, user app.User, method string) error 
 	if err := s.sessions.RenewToken(ctx); err != nil {
 		return err
 	}
-	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey, contactKey, contactVersionKey} {
+	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey, contactKey, contactVersionKey, accountingKey, accountingNoticeKey} {
 		s.sessions.Remove(ctx, key)
 	}
 	s.sessions.Put(ctx, userKey, user.ID)

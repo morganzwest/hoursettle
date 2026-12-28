@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/morganzwest/hoursettle/internal/app"
+	"github.com/morganzwest/hoursettle/internal/fakestripe"
 	"github.com/morganzwest/hoursettle/internal/testdb"
 )
 
@@ -39,18 +40,26 @@ type world struct {
 	config Config
 	server *httptest.Server
 	routes chi.Routes
+	stripe *fakestripe.Server
+	site   http.HandlerFunc // where calendars are
 }
 
 func newWorld(t *testing.T, today string) *world {
+	t.Helper()
+	return newWorldWith(t, today, func(*app.Options) {})
+}
+
+func newWorldWith(t *testing.T, today string, change func(*app.Options)) *world {
 	t.Helper()
 	t.Parallel()
 	w := &world{t: t}
 	w.travel(today)
 	log := slog.New(slog.NewTextHandler(t.Output(), nil)) // shown when a test fails
 	w.pool = testdb.New(t)
-	a, err := app.New(w.pool, app.Options{
-		URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log,
-	})
+	w.stripe = fakestripe.New(func() time.Time { return w.now })
+	options := app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log, Calendars: calendarSite{w}, Stripe: w.stripe}
+	change(&options)
+	a, err := app.New(w.pool, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,12 +352,12 @@ func TestAFullQuarter(t *testing.T) {
 		{"amountPence": 200_00, "description": "2 hours over the agreed hours, at £100.00 an hour"},
 	})
 	w.expect("total", at(inv, "totalPence"), 1440_00)
-	w.expect("statement months", len(at(inv, "statement", "months").([]any)), 3)
+	w.expect("statement months", len(at(inv, "parts", 0, "statement", "months").([]any)), 3)
 	w.expect("number before issue", at(inv, "number"), nil)
 
 	// Issuing fixes the details, whatever changes afterwards.
-	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
-	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 409)
+	priya.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 204)
+	priya.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 409)
 	priya.call("PUT", "/api/settings", obj{
 		"companyName": "Renamed", "address": "", "paymentDetails": "", "paymentDays": 30,
 		"taxLabel": "VAT", "taxRateBasisPoints": 0, "nextInvoice": 2,
@@ -367,7 +376,7 @@ func TestAFullQuarter(t *testing.T) {
 	sam.add("/api/time", entry(project, "2026-03-30", 60))
 	id = str(at(priya.call("POST", end+"/close", closing("2026-03", 540, 180), 200), "invoice", "id"))
 	w.expect("corrected subtotal", at(priya.get("/api/invoices/"+id), "subtotalPence"), 1300_00)
-	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 204)
 	w.expect("next number", at(priya.get("/api/invoices/"+id), "number"), 2)
 
 	w.travel("2026-05-03")
@@ -393,7 +402,7 @@ func TestWaivingOverage(t *testing.T) {
 	id := str(at(priya.call("POST", path+"/close", in, 200), "invoice", "id"))
 	inv := priya.get("/api/invoices/" + id)
 	w.expect("subtotal", at(inv, "subtotalPence"), 1200_00)
-	w.expect("waived on the statement", at(inv, "statement", "waivedMinutes"), 60)
+	w.expect("waived on the statement", at(inv, "parts", 0, "statement", "waivedMinutes"), 60)
 	if strings.Contains(str(inv), "Our mistake") {
 		t.Error("the private reason is on the invoice")
 	}

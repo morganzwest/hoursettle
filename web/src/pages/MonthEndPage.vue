@@ -9,10 +9,12 @@ import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
 import { api, useAction, useLoad } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ExtraNote from '../components/ExtraNote.vue'
+import MonthWeeks from '../components/MonthWeeks.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SettlementChart from '../components/SettlementChart.vue'
 import TextField from '../components/TextField.vue'
-import { clock, dayMonth, describe, hasAllowance, invoiceNumber, longMonth, money, monthName, parseTime, short, words } from '../format'
+import { clock, dayMonth, describe, hasAllowance, invoiceNumber, longMonth, money, monthName, parseTime, short, waive as without, words } from '../format'
 import type { InvoiceRef, MonthEnd, MonthEndItem } from '../types'
 
 const { data, error: loadError, reload } = useLoad(async () => {
@@ -36,7 +38,9 @@ function reset() {
   error.value = ''
 }
 function startWaiving(i: MonthEndItem) {
-  Object.assign(waive, { on: true, time: clock(i.window.billedMinutes), reason: '' })
+  // Hours the client agreed to are the last to be let off.
+  const open = i.window.parts.filter((p) => !p.agreed).reduce((n, p) => n + p.minutes, 0)
+  Object.assign(waive, { on: true, time: clock(open || i.window.billedMinutes), reason: '' })
 }
 
 const hasChart = (i: MonthEndItem) => hasAllowance(i.agreement)
@@ -45,10 +49,10 @@ const span = (i: MonthEndItem) =>
 const used = (i: MonthEndItem) => i.window.months.reduce((n, m) => n + m.usedMinutes, 0)
 const allowed = (i: MonthEndItem) => i.window.months.reduce((n, m) => n + m.allowedMinutes, i.window.carriedInMinutes)
 
-/** Minutes left to charge after anything being waived in the open review. */
-const charged = (i: MonthEndItem) => Math.max(0, i.window.billedMinutes - (open.value === i.agreement.id ? waived.value : 0))
-const overage = (i: MonthEndItem) =>
-  i.closed ? i.window.amountPence : Math.floor((charged(i) * i.window.ratePence + 30) / 60)
+/** What is left to charge after anything being waived in the open review. */
+const charged = (i: MonthEndItem) => (i.closed || open.value !== i.agreement.id ? i.window.parts : without(i.window.parts, waived.value))
+const overage = (i: MonthEndItem) => charged(i).reduce((sum, p) => sum + p.amountPence, 0)
+const answered = (i: MonthEndItem) => i.requests.some((r) => r.status !== 'withdrawn')
 const total = (i: MonthEndItem) => i.line.feePence + overage(i)
 
 function outcome(i: MonthEndItem): string {
@@ -68,23 +72,25 @@ function outcome(i: MonthEndItem): string {
 }
 
 const { busy, error, run } = useAction()
-const done = ref<{ text: string; invoice: InvoiceRef | null } | null>(null)
+type Drafted = InvoiceRef & { joined?: boolean; fixed?: boolean; hidden?: boolean }
+const done = ref<{ text: string; invoice: Drafted | null } | null>(null)
 
 const close = (i: MonthEndItem) =>
-  run(async () => {
+  i.blocked || run(async () => {
     const { invoice } = await api
-      .post<{ invoice: InvoiceRef | null }>(`/agreements/${i.agreement.id}/close`, {
+      .post<{ invoice: Drafted | null }>(`/agreements/${i.agreement.id}/close`, {
         month: i.month,
         usedMinutes: i.line.usedMinutes,
         balanceMinutes: i.window.balanceMinutes,
         waiveMinutes: waived.value,
+        amountPence: i.window.amountPence,
         reason: waive.on ? waive.reason : '',
       })
       .catch(async (e) => {
         await reload()
         throw e
       })
-    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed.`, invoice }
+    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.${invoice?.fixed ? ' The percentage discount there does not cover it.' : ''}${invoice?.hidden ? ' It is hidden from the portal, as the one before it was.' : ''}`, invoice }
     open.value = null
     reset()
     await reload()
@@ -102,25 +108,26 @@ const close = (i: MonthEndItem) =>
     <template v-else>There was nothing to charge.</template>
   </p>
 
-  <EmptyState v-if="data && !data.items.length" title="Nothing to close" description="Months appear here once they have finished.">
+  <EmptyState v-if="data && !data.items.length && !data.uninvoiced.length" title="Nothing to close" description="Months appear here once they have finished.">
     <Button as-child><RouterLink to="/clients">Go to clients</RouterLink></Button>
   </EmptyState>
-  <Card v-else-if="data" class="gap-0 divide-y py-0">
+  <Card v-else-if="data?.items.length" class="gap-0 divide-y py-0">
     <section v-for="i in data.items" :key="i.agreement.id">
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2 text-sm md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem_5.5rem] md:py-1.5" :class="{ 'text-muted-foreground': i.closed }">
         <div class="2xl:flex 2xl:items-baseline 2xl:gap-2">
-          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium whitespace-nowrap hover:underline">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
+          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline lg:whitespace-nowrap">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
           <p class="truncate text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
         <div class="max-md:hidden 2xl:flex 2xl:items-baseline 2xl:gap-2">
-          <span class="whitespace-nowrap">{{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours</span>
+          <span class="lg:whitespace-nowrap">{{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours</span>
           <p class="truncate text-xs text-muted-foreground">{{ span(i) }}</p>
         </div>
-        <p class="truncate max-md:hidden" :title="outcome(i)">{{ outcome(i) }}</p>
+        <p class="max-md:hidden lg:truncate" :title="outcome(i)">{{ outcome(i) }}</p>
         <span class="text-right font-medium max-md:hidden">{{ money(total(i)) }}</span>
         <div class="justify-self-end">
           <template v-if="i.closed">
             <Button v-if="i.invoice" variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${i.invoice.id}`">{{ i.invoice.number ? invoiceNumber(i.invoice.number) : 'Draft' }}</RouterLink></Button>
+            <Button v-else-if="i.voided" variant="ghost" size="sm" class="text-destructive" as-child><RouterLink :to="`/invoices/${i.voided.id}`">Not invoiced</RouterLink></Button>
             <Badge v-else variant="secondary">Closed</Badge>
           </template>
           <Button v-else variant="outline" size="sm" :aria-expanded="open === i.agreement.id" @click="toggle(i)">
@@ -144,13 +151,12 @@ const close = (i: MonthEndItem) =>
                   <TableCell class="pr-0 text-right">{{ money(i.line.feePence) }}</TableCell>
                 </TableRow>
                 <TableRow v-if="i.window.billedMinutes" class="hover:bg-transparent">
-                  <TableCell class="pl-0 whitespace-normal">
-                    <template v-if="charged(i)">{{ words(charged(i)) }}{{ hasChart(i) ? ' over' : '' }}, at {{ money(i.window.ratePence) }}</template>
-                    <template v-else>Nothing charged for extra hours</template>
+                  <TableCell class="px-0 whitespace-normal" colspan="2">
+                    <p v-for="(p, n) in charged(i)" :key="n" class="flex justify-between gap-4"><span>{{ words(p.minutes) }}{{ hasChart(i) ? ' over' : '' }}{{ p.agreed ? ', agreed' : answered(i) ? ', not agreed' : '' }}, at {{ money(p.ratePence) }}</span><span class="shrink-0">{{ money(p.amountPence) }}</span></p>
+                    <p v-if="!charged(i).length" class="flex justify-between gap-4"><span>Nothing charged for extra hours</span><span class="shrink-0">{{ money(0) }}</span></p>
                     <p v-if="hasChart(i)" class="text-xs text-muted-foreground">{{ short(used(i)) }} used, {{ short(allowed(i)) }} allowed</p>
                     <p v-if="waived" class="text-xs text-muted-foreground">{{ words(waived) }} waived</p>
                   </TableCell>
-                  <TableCell class="pr-0 text-right">{{ money(overage(i)) }}</TableCell>
                 </TableRow>
                 <TableRow v-if="total(i)" class="border-t-foreground text-base font-semibold hover:bg-transparent">
                   <TableCell class="pl-0">Total before tax</TableCell>
@@ -159,18 +165,20 @@ const close = (i: MonthEndItem) =>
                 <TableRow v-else class="hover:bg-transparent"><TableCell class="pl-0">Nothing to charge this month.</TableCell></TableRow>
               </TableBody>
             </Table>
+            <div v-if="i.requests.length" class="mb-3 space-y-2"><ExtraNote v-for="r in i.requests" :key="r.id" :request="r" :client="i.agreement.clientName" /></div>
             <form class="space-y-3" @submit.prevent="close(i)">
               <div v-if="waive.on" class="grid grid-cols-[7rem_minmax(0,1fr)] gap-3">
                 <TextField v-model="waive.time" label="Time to waive" required />
                 <TextField v-model="waive.reason" label="Reason, kept private" maxlength="500" required />
               </div>
+              <MonthWeeks :id="`weeks-${i.agreement.id}`" :item="i" />
               <ErrorNote :message="error" />
               <div class="flex flex-wrap gap-2">
-                <Button :disabled="busy">Close {{ monthName(i.month) }}</Button>
+                <Button :disabled="busy" :aria-disabled="i.blocked" :aria-describedby="i.blocked ? `weeks-${i.agreement.id}` : undefined">Close {{ monthName(i.month) }}</Button>
                 <Button v-if="waive.on" type="button" variant="outline" @click="waive.on = false">Charge it after all</Button>
                 <Button v-else-if="i.window.billedMinutes && hasChart(i)" type="button" variant="outline" @click="startWaiving(i)">Waive overage</Button>
               </div>
-              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.</p>
+              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.<template v-if="i.window.settled && i.requests.some((r) => r.status === 'waiting')">{{ ` ${i.agreement.clientName} can then no longer answer.` }}</template></p>
             </form>
           </div>
         </div>
@@ -198,4 +206,13 @@ const close = (i: MonthEndItem) =>
       </div>
     </section>
   </Card>
+  <template v-if="data?.uninvoiced.length">
+    <h2 class="mt-5 mb-2 font-medium">Voided, and not invoiced again</h2>
+    <Card class="gap-0 divide-y py-0">
+      <div v-for="u in data.uninvoiced" :key="`${u.agreementId} ${u.name}`" class="flex items-center justify-between gap-4 px-3.5 py-1.5 text-sm">
+        <RouterLink :to="`/agreements/${u.agreementId}`" class="min-w-0 font-medium wrap-anywhere hover:underline">{{ u.clientName }}, {{ u.name }}</RouterLink>
+        <Button variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${u.invoice.id}`">{{ invoiceNumber(u.invoice.number!) }}</RouterLink></Button>
+      </div>
+    </Card>
+  </template>
 </template>

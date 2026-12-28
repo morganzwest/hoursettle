@@ -58,6 +58,7 @@ func New(c Config) http.Handler {
 
 	r.Get("/healthz", s.health)
 	r.Route("/scim/v2", s.scimRoutes)
+	r.Route("/v1", s.v1Routes)
 	r.Route("/api", func(r chi.Router) {
 		sameSite := http.NewCrossOriginProtection()
 		// A SAML provider answers by having the browser post a form here from
@@ -76,6 +77,7 @@ func New(c Config) http.Handler {
 		r.Get("/sso/saml/metadata", s.samlMetadata)
 		r.Get("/logo", s.logo)
 		r.Get("/portal/session", s.portalSession)
+		r.With(slowDown(600)).Post("/stripe/webhook", s.stripeWebhook) // signed by Stripe
 		r.Group(func(r chi.Router) {
 			r.Use(slowDown(20)) // for anyone guessing
 			r.Post("/setup", s.setup)
@@ -106,6 +108,8 @@ func New(c Config) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireContact)
 			r.Post("/portal/password", s.portalPassword)
+			r.With(s.slowDownEach(20)).Post("/portal/extra/{id}", s.answerExtra)
+			r.With(s.slowDownEach(20)).Post("/portal/invoices/{invoice}/pay", s.payInvoice)
 			r.Route("/portal", func(r chi.Router) { s.portalRoutes(r, ownClient) })
 		})
 
@@ -121,6 +125,21 @@ func New(c Config) http.Handler {
 				r.Post("/time", s.logTime)
 				r.Put("/time/{id}", s.changeTime)
 				r.Delete("/time/{id}", s.deleteTime)
+
+				r.Get("/week", s.week)
+				r.Post("/week/submit", s.submitWeek)
+				r.Get("/week/todo", s.todo)
+				r.Get("/timer", s.timer)
+				r.Post("/timer", s.startTimer)
+				r.Put("/timer", s.changeTimer)
+				r.Delete("/timer", s.discardTimer)
+				r.Post("/timer/stop", s.stopTimer)
+				r.Get("/calendar", s.calendar)
+				r.With(slowDownPerson(5)).Put("/calendar", s.saveCalendar) // each one has the server fetch it
+				r.Delete("/calendar", s.removeCalendar)
+				r.With(s.slowDownEach(60)).Get("/calendar/meetings", s.meetings)
+				r.With(s.slowDownEach(60)).Post("/calendar/ignore", s.ignoreMeeting)
+				r.With(s.slowDownEach(60)).Post("/calendar/restore", s.restoreMeeting)
 
 				r.Get("/account", s.account)
 				r.Post("/account/password", s.changePassword)
@@ -145,7 +164,13 @@ func New(c Config) http.Handler {
 				r.Get("/clients/{id}", s.client)
 				r.Put("/clients/{id}/teams/{team}", s.assignClient)
 				r.Get("/teams", s.teams)
+				r.Get("/approvals", s.approvals)
+				r.Get("/approvals/week", s.approvalDetail)
+				r.With(slowDownPerson(60)).Post("/approvals/approve", s.approveWeek)
+				r.With(slowDownPerson(60)).Post("/approvals/return", s.returnWeek)
 				r.Get("/agreements/{id}", s.agreement)
+				r.Post("/agreements/{id}/replay", s.replay)
+				r.Delete("/alerts/{id}", s.stopAlert)
 				r.Get("/invoices/{id}", s.invoice)
 				r.With(s.slowDownEach(30)).Get("/invoices/{id}/pdf", s.invoicePDF)
 			})
@@ -177,10 +202,13 @@ func New(c Config) http.Handler {
 				r.Delete("/agreements/{id}", s.deleteAgreement)
 				r.Post("/agreements/{id}/terms", s.changeTerms)
 				r.Put("/agreements/{id}/allowance", s.overrideAllowance)
+				r.Get("/agreements/{id}/ending", s.ending)
 				r.Put("/agreements/{id}/end", s.endAgreement)
 				r.Post("/agreements/{id}/close", s.closeMonth)
 				r.Post("/agreements/{id}/reopen", s.reopenMonth)
 				r.Post("/agreements/{id}/invoice", s.invoiceFixedFee)
+				r.Post("/agreements/{id}/top-ups", s.topUp)
+				r.Delete("/agreements/{id}/top-ups/{block}", s.removeTopUp)
 
 				r.Get("/month-end", s.monthEnd)
 				r.Get("/reports/time", s.timeReport)
@@ -195,10 +223,24 @@ func New(c Config) http.Handler {
 				r.Get("/invoices.csv", s.invoicesCSV)
 				r.Post("/invoices/{id}/issue", s.issueInvoice)
 				r.Put("/invoices/{id}/status", s.markInvoice)
+				r.Put("/invoices/{id}/draft", s.changeDraft)
+				r.Post("/invoices/{id}/combine", s.combineDrafts)
+				r.Post("/invoices/{id}/move-out", s.moveOut)
+				r.Post("/invoices/{id}/redraft", s.redraft)
+				r.Put("/invoices/{id}/options", s.setInvoiceOptions)
 				r.Get("/invoices/{id}/email", s.invoiceEmails)
 				r.Post("/invoices/{id}/email", s.emailInvoice)
 				r.Put("/invoices/{id}/reminders", s.setReminders)
 				r.Get("/email-status", s.emailStatus)
+
+				r.Get("/agreements/{id}/extra", s.quoteExtra)
+				r.Post("/agreements/{id}/extra", s.askExtra)
+				r.Get("/extra", s.recentExtra)
+				r.Delete("/extra/{id}", s.withdrawExtra)
+				r.Get("/invoices/{id}/payments", s.invoicePayments)
+				r.Get("/payment-status", s.paymentStatus)
+				r.Post("/payments/{payment}/dealt-with", s.dealWithPayment)
+				s.billingConnections(r)
 			})
 
 			// Admin: people, sign-in and the company's details.
@@ -211,13 +253,23 @@ func New(c Config) http.Handler {
 				r.Get("/portal-settings", s.portalPanel)
 				r.Put("/portal-settings", s.updatePortal)
 				r.Get("/activity", s.activity)
+				r.Get("/time-settings", s.timePanel)
+				r.Put("/time-settings", s.updateTimeSettings)
 				r.Get("/auth", s.authPanel)
 				r.Get("/email", s.emailPanel)
 				r.Get("/email/sent", s.sentEmails)
 				r.Post("/email/reminders", s.previewReminders)
+				r.Post("/email/alerts", s.previewAlerts)
+				r.Get("/online-payment", s.stripePanel)
+				r.Get("/profit", s.profit)
+				r.Get("/costs", s.costs)
+				r.Put("/costs/{id}", s.setCost)
+				r.Delete("/costs/{id}", s.deleteCost)
+				s.adminConnections(r)
 				r.Group(func(r chi.Router) {
 					r.Use(s.requireRecent)
 					r.Put("/email", s.updateEmail)
+					r.Put("/online-payment", s.updateStripe)
 					r.Post("/email/test", s.testEmail)
 					r.Put("/people/{id}", s.updateAccess)
 					r.Post("/people/{id}/reset", s.resetPassword)
@@ -244,6 +296,11 @@ func slowDown(limit int) func(http.Handler) http.Handler {
 // address do not hold each other up.
 func (s *server) slowDownEach(limit int) func(http.Handler) http.Handler {
 	return limitBy(limit, func(r *http.Request) (string, error) { return s.sessions.Token(r.Context()), nil })
+}
+
+// slowDownPerson limits a person, however many times they are signed in.
+func slowDownPerson(limit int) func(http.Handler) http.Handler {
+	return limitBy(limit, func(r *http.Request) (string, error) { return strconv.FormatInt(currentUser(r).ID, 10), nil })
 }
 
 func limitBy(limit int, key httprate.KeyFunc) func(http.Handler) http.Handler {

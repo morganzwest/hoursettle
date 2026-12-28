@@ -6,7 +6,7 @@ import { portal } from './session'
 
 <template>
   <PortalLayout :title="portal!.contact!.clientName">
-    <h1 class="sr-only">{{ portal!.contact!.clientName }}</h1>
+    <h1 tabindex="-1" class="sr-only">{{ portal!.contact!.clientName }}</h1>
     <PortalHome api="/portal" invoices="/portal/invoices" />
   </PortalLayout>
 </template>

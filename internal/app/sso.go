@@ -101,7 +101,7 @@ func (a *App) firstVisit(ctx context.Context, q *store.Queries, settings store.A
 	case !settings.SsoCreate:
 		return row, conflict("There is no account for %s yet. Ask an admin for an invite.", email)
 	}
-	row, err = q.CreateUser(ctx, store.CreateUserParams{Email: email, Name: shorten(name, 100), Role: role})
+	row, err = q.CreateUser(ctx, store.CreateUserParams{Email: email, Name: shorten(name, 100), Role: role, CreatedAt: a.now()})
 	if err == nil && invite.TeamID != nil {
 		err = q.AddTeamMember(ctx, store.AddTeamMemberParams{TeamID: *invite.TeamID, UserID: row.ID})
 	}

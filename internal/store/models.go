@@ -10,6 +10,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Accounting struct {
+	OnlyRow      bool
+	Provider     string
+	ClientID     string
+	ClientSecret []byte
+	Sandbox      bool
+	Connection   int64
+	BookID       *int64
+	RemoteID     string
+	AccessToken  []byte
+	AccessUntil  *time.Time
+	RefreshToken []byte
+	SignedOut    bool
+	CheckedAt    *time.Time
+	NextCheckAt  *time.Time
+	Problem      string
+	RetryAt      *time.Time
+}
+
 type Agreement struct {
 	ID              int64
 	ClientID        int64
@@ -23,6 +42,9 @@ type Agreement struct {
 	CarryCapMinutes *int64
 	FixedFeePence   *int64
 	EstimateMinutes *int64
+	AlertsReady     bool
+	ReplacesID      *int64
+	ReplacedEnd     *time.Time
 }
 
 type AgreementTerm struct {
@@ -37,6 +59,18 @@ type AllowanceOverride struct {
 	AgreementID int64
 	Month       time.Time
 	Minutes     int64
+}
+
+type ApiKey struct {
+	ID          int64
+	Name        string
+	Hash        []byte
+	Ending      string
+	Permissions []string
+	LastDay     *time.Time
+	CreatedBy   *int64
+	CreatedAt   time.Time
+	LastUsedAt  *time.Time
 }
 
 type AuthSetting struct {
@@ -68,6 +102,51 @@ type Authenticator struct {
 	LockedUntil *time.Time
 }
 
+type Book struct {
+	ID          int64
+	Provider    string
+	OrgID       string
+	Name        string
+	Account     string
+	AccountName string
+	Taxes       []byte
+	Send        bool
+}
+
+type BookContact struct {
+	BookID   int64
+	ClientID int64
+	RemoteID string
+	Name     string
+}
+
+type BookInvoice struct {
+	BookID       int64
+	InvoiceID    int64
+	State        string
+	Problem      string
+	Remedy       string
+	AddClient    bool
+	Attempts     int32
+	NextAt       time.Time
+	AskedAt      *time.Time
+	AskedContact string
+	RemoteID     *string
+	Seen         string
+	TotalPence   *int64
+	OurPence     *int64
+	PaidPence    int64
+	SeenAt       *time.Time
+}
+
+type Calendar struct {
+	UserID  int64
+	ID      int64
+	Address []byte
+	Site    string
+	ReadAt  *time.Time
+}
+
 type Client struct {
 	ID              int64
 	Name            string
@@ -80,6 +159,8 @@ type Client struct {
 	InvoiceEmail    string
 	RemindersPaused bool
 	RemindersFrom   *time.Time
+	CombineInvoices bool
+	AlertsPaused    bool
 }
 
 type ClientPortal struct {
@@ -129,6 +210,10 @@ type Email struct {
 	CreatedAt   time.Time
 	FirstAt     time.Time
 	SentAt      *time.Time
+	AlertID     *int64
+	UserID      *int64
+	Week        *time.Time
+	RequestID   *int64
 }
 
 type EmailSetting struct {
@@ -150,6 +235,9 @@ type EmailSetting struct {
 	Held          bool
 	Problem       string
 	RetryAt       *time.Time
+	StaffAlerts   bool
+	ClientAlerts  bool
+	AlertNote     string
 }
 
 type Event struct {
@@ -161,6 +249,53 @@ type Event struct {
 	Summary string
 }
 
+type ExpectedHour struct {
+	UserID      int64
+	WeekMinutes int32
+	NudgesFrom  time.Time
+}
+
+type ExtraRequest struct {
+	ID              int64
+	AgreementID     int64
+	FirstMonth      time.Time
+	LastMonth       time.Time
+	Minutes         int64
+	IncludedMinutes int64
+	RatePence       int64
+	Message         string
+	Status          string
+	AskedBy         int64
+	AskedByName     string
+	AskedAt         time.Time
+	AnsweredByName  string
+	AnsweredByEmail string
+	Note            string
+	EndedAt         *time.Time
+}
+
+type HourAlert struct {
+	ID          int64
+	AgreementID int64
+	Period      string
+	Audience    string
+	Threshold   int32
+	State       string
+	DueAt       time.Time
+	CreatedAt   time.Time
+}
+
+type HourBlock struct {
+	ID          int64
+	AgreementID int64
+	Minutes     int64
+	PricePence  int64
+	StartsOn    time.Time
+	ExpiresOn   *time.Time
+	InvoiceID   *int64
+	CreatedAt   time.Time
+}
+
 type Identity struct {
 	Provider string
 	Issuer   string
@@ -168,11 +303,19 @@ type Identity struct {
 	UserID   int64
 }
 
+type Import struct {
+	ID        int64
+	Kind      string
+	File      string
+	Added     int32
+	ByName    string
+	CreatedAt time.Time
+	UndoneAt  *time.Time
+}
+
 type Invoice struct {
 	ID                  int64
 	ClientID            int64
-	AgreementID         int64
-	Month               *time.Time
 	Status              string
 	Number              *int32
 	IssuedOn            *time.Time
@@ -185,7 +328,6 @@ type Invoice struct {
 	BuyerAddress        string
 	TaxLabel            string
 	TaxRateBp           int32
-	Statement           []byte
 	CreatedAt           time.Time
 	SellerCompanyNumber string
 	SellerTaxNumber     string
@@ -193,13 +335,36 @@ type Invoice struct {
 	PaidOn              *time.Time
 	RemindersStopped    bool
 	RemindersFrom       *time.Time
+	Note                string
+	InPortal            bool
+	Joins               bool
+	Revision            int32
+	VoidedOn            *time.Time
 }
 
 type InvoiceLine struct {
+	InvoiceID     int64
+	Position      int32
+	Description   string
+	AmountPence   int64
+	PartID        *int64
+	Kind          string
+	PercentBp     *int32
+	DiscountPence *int64
+	ID            int64
+}
+
+type InvoicePart struct {
+	ID          int64
 	InvoiceID   int64
 	Position    int32
-	Description string
-	AmountPence int64
+	AgreementID int64
+	Name        string
+	Month       *time.Time
+	Statement   []byte
+	DraftedAt   *time.Time
+	Live        bool
+	TopUp       bool
 }
 
 type InvoiceReminder struct {
@@ -225,6 +390,18 @@ type Logo struct {
 	Version string
 }
 
+type Meeting struct {
+	UserID  int64
+	Meeting []byte
+	Series  []byte
+	EntryID *int64
+}
+
+type Nudge struct {
+	UserID int64
+	Week   time.Time
+}
+
 type Passkey struct {
 	ID           int64
 	UserID       int64
@@ -233,6 +410,30 @@ type Passkey struct {
 	Credential   []byte
 	CreatedAt    time.Time
 	LastUsedAt   *time.Time
+}
+
+type Payment struct {
+	ID            pgtype.UUID
+	InvoiceID     *int64
+	SessionID     *string
+	Status        string
+	AmountPence   int64
+	OpenedByName  string
+	OpenedByEmail string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	ProcessingAt  *time.Time
+	FinishedAt    *time.Time
+	NextCheckAt   time.Time
+	ChecksFailed  int32
+	Received      *int64
+	Currency      string
+	Reference     string
+	PayerEmail    string
+	Problem       string
+	DealtWithAt   *time.Time
+	DealtWithBy   string
+	Undone        bool
 }
 
 type Period struct {
@@ -244,6 +445,12 @@ type Period struct {
 	BalanceMinutes int64
 	ClosedBy       int64
 	ClosedAt       time.Time
+}
+
+type PersonCost struct {
+	UserID    int64
+	FromDate  time.Time
+	HourPence int64
 }
 
 type PortalSetting struct {
@@ -265,6 +472,7 @@ type Project struct {
 type ProjectMember struct {
 	ProjectID int64
 	UserID    int64
+	AddedOn   time.Time
 }
 
 type RecoveryCode struct {
@@ -333,6 +541,18 @@ type Settlement struct {
 	CarriedOutMinutes int64
 }
 
+type StripeSetting struct {
+	OnlyRow       bool
+	Enabled       bool
+	ApiKey        []byte
+	WebhookSecret []byte
+	KeyHint       string
+	Live          bool
+	HeardAt       *time.Time
+	Problem       string
+	Installation  pgtype.UUID
+}
+
 type Team struct {
 	ID        int64
 	Name      string
@@ -356,6 +576,43 @@ type TimeEntry struct {
 	Minutes     int64
 	Description string
 	CreatedAt   time.Time
+	ImportID    *int64
+	ImportKey   []byte
+}
+
+type TimeSetting struct {
+	OnlyRow      bool
+	Approval     string
+	ApprovalFrom time.Time
+	WeekMinutes  *int32
+	Nudges       bool
+	NudgesFrom   time.Time
+	NudgesSkip   *time.Time
+	Timers       bool
+	Calendars    bool
+}
+
+type Timer struct {
+	UserID      int64
+	ID          int64
+	StartedAt   time.Time
+	StartedOn   time.Time
+	ProjectID   *int64
+	Description string
+	Billable    bool
+}
+
+type Timesheet struct {
+	UserID      int64
+	FirstDay    time.Time
+	Status      string
+	Changed     bool
+	Late        bool
+	Note        string
+	SubmittedAt *time.Time
+	Reason      string
+	DecidedBy   *int64
+	DecidedAt   *time.Time
 }
 
 type User struct {
@@ -370,4 +627,28 @@ type User struct {
 	Handle         pgtype.UUID
 	ScimID         *string
 	ScimDeleted    bool
+}
+
+type Webhook struct {
+	ID        int64
+	Url       string
+	Events    []string
+	Enabled   bool
+	Secret    []byte
+	CreatedAt time.Time
+}
+
+type WebhookMessage struct {
+	ID        int64
+	WebhookID int64
+	MessageID string
+	Event     string
+	Body      string
+	Status    string
+	Attempts  int32
+	NextAt    time.Time
+	Answer    *int32
+	Problem   string
+	CreatedAt time.Time
+	TriedAt   *time.Time
 }
