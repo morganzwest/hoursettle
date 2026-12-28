@@ -18,13 +18,13 @@ const shown = computed(() => props.invoices.slice(0, most.value))
 </script>
 
 <template>
-  <Card class="gap-0 py-1">
+  <Card>
     <CardContent>
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Invoice</TableHead><TableHead v-if="showClient" class="max-sm:hidden">Client</TableHead><TableHead class="max-md:hidden">For</TableHead>
-            <TableHead class="max-lg:hidden">Reference</TableHead><TableHead class="max-lg:hidden">Issued</TableHead><TableHead class="max-sm:hidden">Due</TableHead>
+            <TableHead class="max-wide:hidden">Reference</TableHead><TableHead class="max-lg:hidden">Issued</TableHead><TableHead class="max-sm:hidden">Due</TableHead>
             <TableHead>Status</TableHead><TableHead class="text-right">Total</TableHead>
           </TableRow>
         </TableHeader>
@@ -32,8 +32,8 @@ const shown = computed(() => props.invoices.slice(0, most.value))
           <TableRow v-for="i in shown" :key="i.id" class="cursor-pointer" :class="{ 'text-muted-foreground': i.status === 'void' }" @click="router.push(`${base}/${i.id}`)">
             <TableCell class="max-sm:align-top max-sm:whitespace-normal"><RouterLink :to="`${base}/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs wrap-anywhere text-muted-foreground sm:hidden">{{ i.clientName }}</p><p class="text-xs text-muted-foreground max-sm:wrap-anywhere sm:max-w-48 sm:truncate md:hidden">{{ i.agreementName }}<template v-if="i.month">, <span class="whitespace-nowrap">{{ shortMonth(i.month) }} {{ i.month.slice(0, 4) }}</span></template></p></TableCell>
             <TableCell v-if="showClient" class="max-w-56 truncate max-sm:hidden">{{ i.clientName }}</TableCell>
-            <TableCell class="max-w-72 truncate max-md:hidden" :title="what(i)">{{ what(i) }}</TableCell>
-            <TableCell class="max-w-40 truncate text-muted-foreground max-lg:hidden">{{ i.reference }}</TableCell>
+            <TableCell class="max-w-40 whitespace-normal max-md:hidden lg:max-w-72">{{ what(i) }}</TableCell>
+            <TableCell class="max-w-40 truncate text-muted-foreground max-wide:hidden">{{ i.reference }}</TableCell>
             <TableCell class="text-muted-foreground max-lg:hidden">{{ i.issuedOn ? mediumDate(i.issuedOn) : '' }}</TableCell>
             <TableCell class="max-sm:hidden">{{ i.dueOn ? mediumDate(i.dueOn) : '' }}</TableCell>
             <TableCell class="max-sm:align-top"><InvoiceStatus :invoice="i" :portal="portal" short /><p v-if="i.dueOn && i.status === 'issued'" class="mt-0.5 text-xs text-muted-foreground max-[23rem]:whitespace-normal sm:hidden">Due {{ shortDate(i.dueOn) }}</p><p v-if="i.paymentFailed" class="mt-0.5 text-xs text-muted-foreground max-[23rem]:whitespace-normal">Payment failed</p><p v-if="notEmailed?.includes(i.id)" class="mt-0.5 text-xs text-destructive">Not emailed</p><p v-if="i.hidden" class="mt-0.5 text-xs text-muted-foreground">Not in portal</p></TableCell>

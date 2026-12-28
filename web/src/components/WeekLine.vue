@@ -76,7 +76,7 @@ const said = computed(() => props.week.parts.every((p) => p.status !== 'open'))
 </script>
 
 <template>
-  <div v-if="approves ? lines.length : week.nudged && (missing || said)" class="space-y-1.5 rounded-xl border bg-card px-4 py-2 text-sm">
+  <div v-if="approves ? lines.length : week.nudged && (missing || said)" class="space-y-1.5 rounded-xl bg-muted/70 px-4 py-3 text-sm">
     <template v-if="approves">
       <div v-for="p in lines" :key="p.first" class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <p class="flex min-w-0 items-start gap-2">

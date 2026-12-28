@@ -29,7 +29,7 @@ const owed = computed(() => props.inv.status === 'draft' || (props.inv.status ==
 </script>
 
 <template>
-<Card class="mx-auto block max-w-3xl p-5 max-[23rem]:p-3.5 sm:p-8 print:max-w-none print:p-0 print:ring-0">
+<Card boxed class="mx-auto block max-w-4xl p-5 max-[23rem]:p-3.5 sm:p-11 print:max-w-none print:p-0 print:ring-0">
   <header class="mb-6 flex flex-wrap justify-between gap-6 print:flex-nowrap">
     <div>
       <h2 class="flex items-center gap-3 text-xl font-semibold tracking-tight">

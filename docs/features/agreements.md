@@ -103,7 +103,7 @@ It works if:
 
 **An alert** can be read from the subject alone: "Harbour, Support: 90% of hours used". Below: hours used and left, when the period ends and how many working days that leaves, the forecast if there is one, and a button to the client. A client's says how their hours stand and invites a reply. It has a button only if they can sign in and see their hours, and does not mention Hoursettle.
 
-**Setting alerts up** (Admin, Email): a card "Hours alerts" beside the reminders, with two switches, for your team and for clients, and a sentence of the company's own to add for clients. A client's switch is in "Edit client", like the one for reminders.
+**Setting alerts up** (Settings, Email): a card "Hours alerts" beside the reminders, with two switches, for your team and for clients, and a sentence of the company's own to add for clients. A client's switch is in "Edit client", like the one for reminders.
 
 **Trying other terms** is a page of its own, opened from the agreement. The form is on the left and the answer on the right, and the answer changes as the form does. The first thing to read is one sentence: "Harbour would have paid £340.00 less."
 

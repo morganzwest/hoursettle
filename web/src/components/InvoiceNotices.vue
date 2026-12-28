@@ -53,10 +53,10 @@ const settled = async () => {
 <template>
   <EmailNotices @notices="from.email = $event" @failed="emit('failed', $event)" @changed="emit('changed')" />
   <BookNotices ref="accounts" @notices="from.books = $event" @books="emit('books', $event)" />
-  <section v-if="ready && all.length" aria-label="Needs attention" class="mb-3 divide-y rounded-lg border bg-muted/50 text-sm">
+  <section v-if="ready && all.length" aria-label="Needs attention" class="mb-6 divide-y rounded-xl bg-muted/70 text-sm">
     <template v-for="n in shown" :key="isPayment(n) ? `payment ${n.id}` : n.key">
-      <PaymentProblem v-if="isPayment(n)" :payment="n" class="rounded-none! border-x-0! border-t-0! first:rounded-t-lg!" @changed="settled" />
-      <div v-else class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2">
+      <PaymentProblem v-if="isPayment(n)" :payment="n" class="rounded-none! border-x-0! border-t-0! first:rounded-t-xl!" @changed="settled" />
+      <div v-else class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5 pr-2.5 pl-4">
         <p class="min-w-0 flex-1 basis-60" :class="{ 'text-destructive': n.bad }">{{ n.text }}<template v-if="n.links"><template v-for="(l, i) in n.links.slice(0, most)" :key="l.id">{{ i ? ', ' : ' ' }}<RouterLink :to="`/invoices/${l.id}`" class="font-medium underline underline-offset-4">{{ invoiceNumber(l.number) }}</RouterLink></template>{{ n.links.length > most ? ` and ${n.links.length - most} more` : '' }}.</template></p>
         <Button v-if="n.to" variant="outline" size="sm" as-child><RouterLink :to="n.to">{{ n.label }}</RouterLink></Button>
         <Button v-else-if="n.act" variant="outline" size="sm" @click="act(n)">{{ n.label }}</Button>

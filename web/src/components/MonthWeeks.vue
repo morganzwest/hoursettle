@@ -21,7 +21,7 @@ const link = (w: PersonWeek) =>
 </script>
 
 <template>
-  <div v-if="n || item.unsubmitted.length" class="space-y-1 rounded-lg border bg-background px-3 py-2 text-sm">
+  <div v-if="n || item.unsubmitted.length" class="space-y-1 rounded-xl bg-muted/70 px-4 py-3 text-sm">
     <template v-if="n">
       <p :id="id" class="font-medium">{{ n === 1 ? '1 week is' : `${n} weeks are` }} not approved yet{{ item.blocked ? `, so ${monthName(item.month)} cannot be closed` : '' }}</p>
       <ul class="flex flex-wrap gap-x-4 gap-y-0.5">

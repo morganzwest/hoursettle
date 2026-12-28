@@ -66,7 +66,7 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
   <ErrorNote :message="error" />
 
   <Skeleton v-if="!data && !error" class="h-14 rounded-xl" />
-  <div v-else-if="data" class="space-y-3">
+  <div v-else-if="data" class="space-y-8">
     <StatStrip>
       <StatTile label="Clients" :value="data.clients.length" :note="mine.length ? `${mine.length} yours` : undefined" />
       <StatTile label="Need attention" :value="attention.length" :note="attention.slice(0, 2).map((c) => c.name).join(', ') + (attention.length > 2 ? ' and more' : '')" />
@@ -75,7 +75,7 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
       <StatTile v-else-if="team" label="Without an owner" :value="unowned.length" :note="unowned.map((c) => c.name).join(', ')" />
     </StatStrip>
 
-    <div v-if="data.toClose" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border bg-muted/50 py-1.5 pr-1.5 pl-3.5 text-sm">
+    <div v-if="data.toClose" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-muted/70 py-2.5 pr-2.5 pl-4 text-sm">
       <p>{{ data.toClose }} {{ data.toClose === 1 ? 'agreement has' : 'agreements have' }} a finished month to close</p>
       <Button size="sm" as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
     </div>
@@ -83,13 +83,13 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
     <EmptyState v-if="!data.clients.length" title="No clients yet" :description="team ? 'Clients appear here once they are given to this team.' : 'Add a client, then an agreement or a project for them.'">
       <Button v-if="can('billing')" as-child><RouterLink to="/clients">Go to clients</RouterLink></Button>
     </EmptyState>
-    <div v-else class="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_18rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]">
-      <Card class="gap-1.5 pb-1">
+    <div v-else class="grid items-start gap-x-14 gap-y-10 wide:grid-cols-[minmax(0,1fr)_17rem]">
+      <Card>
         <CardHeader>
           <CardTitle class="self-center">Clients</CardTitle>
           <CardAction>
             <Tabs v-model="show">
-              <TabsList class="h-7!">
+              <TabsList class="h-10!">
                 <TabsTrigger value="all">All</TabsTrigger>
                 <TabsTrigger value="attention">Need attention</TabsTrigger>
                 <TabsTrigger v-if="mine.length" value="mine">Mine</TabsTrigger>
@@ -103,20 +103,20 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
         </CardContent>
       </Card>
 
-      <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-1">
-        <ExtraRequests v-if="can('billing')" class="md:max-xl:col-span-2" />
-        <Card v-if="data.alerts.length" class="md:max-xl:col-span-2">
+      <div class="grid gap-x-14 gap-y-10 md:grid-cols-2 wide:grid-cols-1">
+        <ExtraRequests v-if="can('billing')" class="md:max-wide:col-span-2" />
+        <Card v-if="data.alerts.length" class="md:max-wide:col-span-2">
           <CardHeader><CardTitle>Emails about to go</CardTitle><CardDescription>To clients, about hours used</CardDescription></CardHeader>
           <CardContent>
             <ClientAlerts :alerts="data.alerts.slice(0, most)" named @changed="reload" />
             <p v-if="data.alerts.length > most" class="mt-2 text-xs text-muted-foreground">And {{ data.alerts.length - most }} more, on their clients' pages.</p>
           </CardContent>
         </Card>
-        <Card v-if="team" class="md:max-xl:col-span-2">
+        <Card v-if="team" class="md:max-wide:col-span-2">
           <CardHeader><CardTitle>Who looks after whom</CardTitle></CardHeader>
           <CardContent>
-            <ul class="grid gap-2 md:max-xl:grid-cols-2">
-              <li v-for="m in load" :key="m.userId" class="flex items-start gap-2">
+            <ul class="grid gap-3 md:max-wide:grid-cols-2">
+              <li v-for="m in load" :key="m.userId" class="flex items-start gap-3">
                 <PersonAvatar :name="m.name" />
                 <div class="min-w-0">
                   <p class="flex items-center gap-1.5 font-medium">{{ m.name }}<Badge v-if="m.lead" variant="secondary">Lead</Badge></p>

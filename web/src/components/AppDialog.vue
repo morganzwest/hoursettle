@@ -15,7 +15,7 @@ const stay = (e: Event) => props.keep && e.preventDefault()
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" :class="[wide ? 'sm:max-w-2xl' : 'sm:max-w-md', $props.class]" :aria-describedby="description ? undefined : ''" @interact-outside="stay" @escape-key-down="stay">
+    <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" :class="[wide ? 'sm:max-w-3xl' : 'sm:max-w-lg', $props.class]" :aria-describedby="description ? undefined : ''" @interact-outside="stay" @escape-key-down="stay">
       <DialogHeader>
         <DialogTitle class="pr-8 leading-snug wrap-anywhere">{{ title }}</DialogTitle>
         <DialogDescription v-if="description">{{ description }}</DialogDescription>

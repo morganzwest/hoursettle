@@ -100,8 +100,8 @@ const refused = (hours: string) => (hoursError.value && wrong(hours) ? { 'aria-i
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
   <PageLoading v-if="!panel && !loadError" />
-  <form v-if="panel" id="time-settings" class="grid items-start gap-3 *:min-w-0 lg:grid-cols-2" @submit.prevent="save">
-    <div class="space-y-3">
+  <form v-if="panel" id="time-settings" class="grid items-start gap-x-14 gap-y-10 *:min-w-0 lg:grid-cols-2" @submit.prevent="save">
+    <div class="space-y-10">
       <Card>
         <CardHeader><CardTitle>Weekly approval</CardTitle><CardDescription>People submit each week, and somebody checks it. Managers approve anybody’s, and team leads approve the people on their team.</CardDescription></CardHeader>
         <CardContent class="space-y-4">

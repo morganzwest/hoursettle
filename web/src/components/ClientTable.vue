@@ -22,7 +22,7 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
     <TableHeader>
       <TableRow>
         <TableHead>Client</TableHead>
-        <TableHead v-if="contacts" class="max-xl:hidden">Contact</TableHead>
+        <TableHead v-if="contacts" class="max-wide:hidden">Contact</TableHead>
         <TableHead class="max-lg:hidden">Looked after by</TableHead>
         <TableHead>Hours now</TableHead>
         <TableHead class="max-md:hidden">Attention</TableHead>
@@ -36,7 +36,7 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
           <RouterLink :to="`/clients/${c.id}`" class="font-medium hover:underline" @click.stop>{{ c.name }}</RouterLink>
           <ClientFlags :flags="c.flags" class="mt-1 md:hidden" />
         </TableCell>
-        <TableCell v-if="contacts" class="max-w-56 truncate text-muted-foreground max-xl:hidden">{{ c.contactName }}</TableCell>
+        <TableCell v-if="contacts" class="max-w-56 truncate text-muted-foreground max-wide:hidden">{{ c.contactName }}</TableCell>
         <TableCell class="max-lg:hidden" @click.stop>
           <OwnerSelect v-if="team && assigned(c)" :client="c" :assigned="assigned(c)!" :team="team" @changed="emit('changed')" />
           <span v-else class="block max-w-56 whitespace-normal" :class="{ 'text-muted-foreground': !owners(c) }" :title="c.teams.map((t) => `${t.name}: ${t.ownerName || 'nobody yet'}`).join('\n')">

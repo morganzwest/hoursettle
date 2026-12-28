@@ -44,7 +44,7 @@ watch(open, (on) => on || !gone.value || keepFocus())
 </script>
 
 <template>
-  <Card v-for="r in waiting" :key="r.id" class="ring-primary/40">
+  <Card v-for="r in waiting" :key="r.id" boxed class="ring-primary/40">
     <CardHeader>
       <CardTitle class="text-base">{{ company }} asks for {{ extra(r.minutes) }}</CardTitle>
       <CardDescription>{{ r.agreementName }}, {{ period(r.first, r.last) }}. Asked by {{ r.askedBy }}, {{ longDate(r.askedAt.slice(0, 10)) }}.</CardDescription>

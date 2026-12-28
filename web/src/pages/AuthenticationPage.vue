@@ -101,7 +101,7 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
       <AlertDescription>Set <code>HOURSETTLE_SECRET_KEY</code> on the server and restart it. It encrypts the secrets these store. Everything else works without it.</AlertDescription>
     </Alert>
     <Tabs v-model="tab">
-      <TabsList class="mb-2 max-w-full justify-start overflow-x-auto">
+      <TabsList class="max-w-full justify-start overflow-x-auto">
         <TabsTrigger value="methods">Passwords and passkeys</TabsTrigger>
         <TabsTrigger value="oidc">SSO<Badge v-if="form.oidc.on" variant="secondary">On</Badge></TabsTrigger>
         <TabsTrigger value="saml">SAML<Badge v-if="form.saml.on" variant="secondary">On</Badge></TabsTrigger>
@@ -160,7 +160,7 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
         </Card>
       </TabsContent>
 
-      <TabsContent value="scim" class="space-y-4">
+      <TabsContent value="scim" class="space-y-8">
         <Card>
           <CardHeader>
             <CardTitle>SCIM 2.0</CardTitle>
@@ -201,7 +201,7 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
       </TabsContent>
 
       <!-- SSO, SAML and SCIM share these, so they show with each. -->
-      <Card v-if="tab !== 'methods'" class="mt-2">
+      <Card v-if="tab !== 'methods'" class="mt-1 max-w-3xl border-t pt-8">
         <CardHeader>
           <CardTitle>Who can join this way</CardTitle>
           <CardDescription>Shared by SSO, SAML and SCIM. Invites work for any address.</CardDescription>

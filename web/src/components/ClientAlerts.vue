@@ -34,7 +34,7 @@ async function stop() {
 
 <template>
   <ul class="space-y-2 text-sm">
-    <li v-for="a in alerts" :key="a.id" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg bg-muted/60 py-1.5 pr-1.5 pl-3">
+    <li v-for="a in alerts" :key="a.id" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-xl bg-muted/70 py-2.5 pr-2.5 pl-4">
       <p class="min-w-0 wrap-anywhere">
         <RouterLink v-if="named" :to="`/clients/${a.clientId}`" class="font-medium hover:underline">{{ a.clientName }}</RouterLink>{{ named ? ': ' : '' }}{{ a.to }} will be emailed {{ day(a.on) }}. {{ a.agreementName }}: {{ about(a) }}.
       </p>

@@ -160,20 +160,20 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
   <p role="status" class="sr-only">{{ preview ? importSummary(preview) : '' }}</p>
 
   <!-- Changing it clears the file, so an arrow key only moves along. -->
-  <Tabs v-model="kind" activation-mode="manual" class="mb-3 max-w-full overflow-x-auto">
+  <Tabs v-model="kind" activation-mode="manual" class="mb-6 max-w-full overflow-x-auto">
     <TabsList><TabsTrigger v-for="(k, value) in kinds" :key="value" :value="value">{{ k.label }}</TabsTrigger></TabsList>
   </Tabs>
   <ErrorNote :message="error || saving.error.value" class="mb-3" />
 
   <template v-if="!preview">
     <div
-      class="flex flex-col items-center gap-1 rounded-xl border border-dashed px-6 py-8 text-center transition-colors"
+      class="flex flex-col items-center gap-1.5 rounded-2xl border border-dashed border-input px-6 py-14 text-center transition-colors"
       :class="{ 'border-ring bg-muted/50': over }"
       @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="drop"
     >
       <p class="font-medium">Drop a CSV file here</p>
       <p class="max-w-prose text-sm text-muted-foreground">Saved from Excel or another program. Nothing is saved until you have seen what will happen.</p>
-      <div class="mt-3 flex flex-wrap justify-center gap-2">
+      <div class="mt-4 flex flex-wrap justify-center gap-2">
         <Button :aria-disabled="busy" @click="input?.click()"><FileUpIcon />{{ busy ? 'Reading' : 'Choose a file' }}</Button>
         <Button variant="outline" as-child><a :href="`/api/imports/${kind}/example.csv`" download><DownloadIcon />Download an example</a></Button>
       </div>
@@ -181,8 +181,8 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     <p class="mt-3 text-sm text-muted-foreground">Columns: <span class="font-medium text-foreground">{{ kinds[kind].columns }}</span>. If you like, also {{ kinds[kind].more }}. They can be in any order.</p>
   </template>
 
-  <div v-else class="space-y-3 transition-opacity" :class="{ 'opacity-60': busy }" :aria-busy="busy">
-    <div class="rounded-lg border bg-muted/50 px-3 py-2 text-sm">
+  <div v-else class="space-y-10 transition-opacity" :class="{ 'opacity-60': busy }" :aria-busy="busy">
+    <div class="rounded-xl bg-muted/70 px-4 py-3 text-sm">
       <p class="wrap-anywhere">
         <span class="font-medium">{{ preview.file }}:</span> {{ busy ? 'Checking it again.' : importSummary(preview) }}
         <span v-if="!busy" class="text-muted-foreground">{{ importSpan(preview) }}</span>
@@ -224,14 +224,14 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
           v-if="can('admin') && (preview.canAdd || options.addPeople)" v-model="options.addPeople" label="Add the people who are missing"
           :hint="options.addPeople && preview.newPeople.length ? `Adds ${preview.newPeople.join(', ')}. They cannot sign in unless you turn their accounts on.` : 'They are added as people who have left. They cannot sign in unless you turn their accounts on.'"
         />
-        <div v-if="preview.willAsk.length" class="rounded-lg border px-3 py-2">
+        <div v-if="preview.willAsk.length" class="rounded-xl border px-4 py-3">
           <p class="font-medium">These agreements would still be invoiced for those months</p>
           <p class="text-muted-foreground">The fee, and any other time over, of a month that is not closed is still charged. If the whole month was invoiced already, set the first month to invoice here, before or after you save this. The hours then count towards the agreement.</p>
           <ul class="mt-1">
             <li v-for="b in preview.willAsk" :key="b.id" class="wrap-anywhere"><RouterLink :to="`/agreements/${b.id}?invoicing`" class="underline underline-offset-4">{{ b.agreement }}</RouterLink>: {{ b.from === b.to ? longMonth(b.from) : `${longMonth(b.from)} to ${longMonth(b.to)}` }}</li>
           </ul>
         </div>
-        <div v-for="[title, about, list] in oldTime" :key="title" class="rounded-lg border px-3 py-2">
+        <div v-for="[title, about, list] in oldTime" :key="title" class="rounded-xl border px-4 py-3">
           <p class="font-medium">{{ title }}</p>
           <p class="text-muted-foreground">{{ about }}</p>
           <ul class="mt-1">
@@ -274,7 +274,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
   </div>
 
   <ErrorNote :message="loadError" class="mt-3" />
-  <Card v-if="imports?.length && !preview" class="mt-6">
+  <Card v-if="imports?.length && !preview" class="mt-10 border-t pt-8">
     <CardHeader><CardTitle>Earlier imports</CardTitle></CardHeader>
     <CardContent>
       <Table>

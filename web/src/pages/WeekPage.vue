@@ -71,10 +71,10 @@ const days = computed(() =>
     return { date, list, meetings, slim, total: list.reduce((sum, e) => sum + e.minutes, 0) }
   }),
 )
-const hourHeight = 28 // pixels, so that longer work looks longer
+const hourHeight = 32 // pixels, so that longer work looks longer
 const isLate = (e: TimeEntry) => e.countsIn !== e.workedOn.slice(0, 7)
 const total = computed(() => days.value.reduce((sum, d) => sum + d.total, 0))
-const columns = computed(() => days.value.map((d) => (d.slim ? '3rem' : 'minmax(0,1fr)')).join(' '))
+const columns = computed(() => days.value.map((d) => (d.slim ? '3.5rem' : 'minmax(0,1fr)')).join(' '))
 
 const startOn = () => (today() >= from.value && today() <= addDays(from.value, 6) ? today() : from.value)
 /** `was` is the day that an entry being changed is on now. */
@@ -301,12 +301,12 @@ const remove = () =>
   <ErrorNote class="mb-3" :message="loadError" />
 
   <!-- On a phone the form comes first, so it is not below a whole week. -->
-  <div class="flex flex-col gap-3">
+  <div class="flex flex-col gap-6">
     <OverdueWeeks v-if="week?.overdue.length" :weeks="week.overdue" />
-    <Card ref="board" class="gap-0 py-0 max-md:order-last md:grid" :style="{ gridTemplateColumns: columns }">
+    <Card boxed ref="board" class="gap-0 py-0 max-md:order-last md:grid" :style="{ gridTemplateColumns: columns }">
       <section v-for="d in days" :key="d.date" class="flex min-w-0 flex-col border-t first:border-0 md:border-t-0 md:border-l" :class="{ 'bg-muted/40': d.date === form.date }">
         <button
-          class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm whitespace-nowrap md:h-8 md:py-0 md:max-lg:px-1 outline-none hover:bg-muted/60 focus-visible:bg-muted"
+          class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm whitespace-nowrap md:h-11 md:px-3 md:py-0 md:max-lg:px-1 outline-none hover:bg-muted/60 focus-visible:bg-muted"
           :class="[d.date === form.date && 'shadow-[inset_0_-2px_0_var(--primary)]', d.slim && 'text-muted-foreground']"
           :aria-label="`${shortWeekday(d.date)} ${dayNumber(d.date)}${d.total ? ` ${clock(d.total)}` : ''}, log time on ${longDate(d.date)}`"
           :aria-pressed="d.date === form.date"
@@ -315,18 +315,18 @@ const remove = () =>
           <span :class="d.slim ? 'md:text-xs' : 'font-medium'">{{ shortWeekday(d.date) }} <span :class="{ 'md:hidden': d.slim }">{{ dayNumber(d.date) }}</span></span>
           <span v-if="d.total" class="text-xs" :class="d.date === form.date ? 'font-medium' : 'text-muted-foreground'">{{ clock(d.total) }}</span>
         </button>
-        <div v-if="!d.slim" class="flex flex-1 flex-col gap-1 p-1.5 md:min-h-56" :class="{ 'max-md:hidden': !d.list.length && !d.meetings.length && (d.date !== form.date || !own) }">
+        <div v-if="!d.slim" class="flex flex-1 flex-col gap-1.5 p-2 md:min-h-72" :class="{ 'max-md:hidden': !d.list.length && !d.meetings.length && (d.date !== form.date || !own) }">
           <component
             :is="e.locked ? 'div' : 'button'"
             v-for="e in d.list"
             :key="e.id"
-            class="flex w-full flex-col overflow-hidden rounded-md border px-2 py-1 text-left text-xs leading-snug transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:py-2 md:h-(--h)"
+            class="flex w-full flex-col overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs leading-snug transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:py-2 md:h-(--h)"
             :class="[
               e.billable ? 'border-under/25 bg-under/10' : 'border-dashed text-muted-foreground',
               e.id === form.id && 'ring-2 ring-primary',
               !e.locked && (e.billable ? 'hover:bg-under/20' : 'hover:bg-muted'),
             ]"
-            :style="{ '--h': Math.max(isLate(e) ? 58 : 42, (e.minutes / 60) * hourHeight) + 'px' }"
+            :style="{ '--h': Math.max(isLate(e) ? 68 : 50, (e.minutes / 60) * hourHeight) + 'px' }"
             :title="`${e.description} (${e.clientName ? e.clientName + ': ' : ''}${e.projectName})${e.locked ? '. This month is closed.' : ''}`"
             @click="e.locked || edit(e)"
           >
@@ -366,13 +366,13 @@ const remove = () =>
 
     <form v-if="own || form.id" ref="composer" @submit.prevent="save">
       <Card>
-        <CardContent class="grid grid-cols-[5.5rem_minmax(0,1fr)] items-end gap-3 lg:grid-cols-[4.5rem_minmax(0,1.6fr)_minmax(0,1fr)_11.5rem_auto_auto]">
+        <CardContent class="grid grid-cols-[5.5rem_minmax(0,1fr)] items-end gap-4 lg:grid-cols-[4.5rem_minmax(0,1.6fr)_minmax(0,1fr)_11.5rem_auto_auto]">
           <FormField v-slot="{ id }" label="Time">
             <input
               :id="id"
               ref="timeInput"
               v-model="form.time"
-              class="block h-8 w-full border-b-2 border-input bg-transparent text-xl leading-none font-semibold tracking-tight outline-none placeholder:font-normal placeholder:text-muted-foreground/50 focus:border-primary"
+              class="block h-10 w-full border-b-2 border-input bg-transparent text-xl leading-none font-semibold tracking-tight outline-none placeholder:font-normal placeholder:text-muted-foreground/50 focus:border-primary"
               placeholder="0:00"
               autocomplete="off"
               required
@@ -383,7 +383,7 @@ const remove = () =>
             <AppCombobox :id="id" v-model="form.projectId" :options="projectOptions" placeholder="Choose a project" search="Search projects" @update:model-value="suggestBillable" />
           </FormField>
           <FormField v-slot="{ id }" label="Day" class="max-lg:col-span-full"><DatePicker :id="id" v-model="form.date" /></FormField>
-          <label class="flex h-8 items-center gap-2 text-sm" :class="{ 'text-muted-foreground': !project?.agreementId && !form.billable }">
+          <label class="flex h-10 items-center gap-2 text-sm" :class="{ 'text-muted-foreground': !project?.agreementId && !form.billable }">
             <Checkbox v-model="form.billable" :disabled="!project?.agreementId && !form.billable" />Billable
           </label>
           <Button class="max-lg:justify-self-end" :disabled="!options.length" :aria-disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
@@ -408,10 +408,10 @@ const remove = () =>
       </Button>
     </div>
 
-    <Card v-if="shownBalances.length" class="max-md:order-last">
+    <Card v-if="shownBalances.length" class="border-t pt-8 max-md:order-last">
       <CardHeader><CardTitle>Hours left</CardTitle></CardHeader>
       <CardContent>
-        <ul class="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+        <ul class="grid grid-cols-1 gap-x-12 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
           <li v-for="b in shownBalances" :key="b.agreementId" class="min-w-0">
             <p class="flex justify-between gap-3">
               <span class="min-w-0 font-medium wrap-anywhere">{{ b.clientName }}: {{ b.agreementName }}</span>

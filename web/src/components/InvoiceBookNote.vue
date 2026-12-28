@@ -31,7 +31,7 @@ const check = () => act(() => api.post('/books/check'))
 </script>
 
 <template>
-  <div :class="line || contact || old.length ? 'mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden' : 'sr-only'">
+  <div :class="line || contact || old.length ? 'mx-auto mb-5 max-w-4xl space-y-1.5 rounded-xl bg-muted/70 px-4 py-3 text-sm print:hidden' : 'sr-only'">
     <div v-if="line" class="flex flex-wrap items-center justify-between gap-2">
       <p role="status" class="min-w-0 flex-1 basis-60 wrap-anywhere"><span :class="{ 'text-destructive': line.bad }">{{ line.text }}</span> <span class="text-muted-foreground">{{ line.more }}</span></p>
       <div v-if="book.canSend" class="flex flex-wrap gap-2">

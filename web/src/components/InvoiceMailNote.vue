@@ -47,7 +47,7 @@ const toggle = () => run(async () => { await api.put(`/invoices/${props.invoice.
 </script>
 
 <template>
-  <div :class="shown ? 'mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden' : 'sr-only'">
+  <div :class="shown ? 'mx-auto mb-5 max-w-4xl space-y-1.5 rounded-xl bg-muted/70 px-4 py-3 text-sm print:hidden' : 'sr-only'">
     <!-- Always here, so that a screen reader says what becomes of an email. -->
     <div role="status" aria-atomic="false" class="space-y-1.5 empty:mb-0">
       <p v-for="s in waiting" :key="s.at" class="wrap-anywhere">{{ s.kind === 'reminder' ? 'A reminder is on its way' : 'On its way' }} to <span class="font-medium">{{ to(s.waiting) }}</span>.{{ held(s.waiting) }}</p>

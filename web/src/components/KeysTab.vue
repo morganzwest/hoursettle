@@ -78,7 +78,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 <template>
   <ErrorNote :message="loadError" />
   <EmptyState v-if="keys && !keys.length" title="No keys yet" description="A key lets another program see or change what is in Hoursettle, and no more than you choose." />
-  <Card v-else-if="keys" class="gap-0 py-1">
+  <Card v-else-if="keys">
     <CardContent>
       <Table>
         <TableHeader><TableRow><TableHead>Name</TableHead><TableHead class="max-md:hidden">May</TableHead><TableHead class="max-sm:hidden">Last used</TableHead><TableHead class="max-sm:hidden">Last day</TableHead><TableHead class="max-lg:hidden">Made by</TableHead><TableHead><span class="sr-only">Delete</span></TableHead></TableRow></TableHeader>
@@ -102,7 +102,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
       </Table>
     </CardContent>
   </Card>
-  <p v-if="keys" class="mt-3 text-sm wrap-anywhere text-muted-foreground">Programs use keys at <code>{{ base }}</code>. <a href="https://github.com/morganzwest/hoursettle/blob/main/docs/API.md" target="_blank" rel="noreferrer" class="underline underline-offset-4">How to use the API</a></p>
+  <p v-if="keys" class="mt-5 text-sm wrap-anywhere text-muted-foreground">Programs use keys at <code>{{ base }}</code>. <a href="https://github.com/morganzwest/hoursettle/blob/main/docs/API.md" target="_blank" rel="noreferrer" class="underline underline-offset-4">How to use the API</a></p>
 
   <AppDialog v-model:open="adding" title="Make a key">
     <form class="space-y-4" @submit.prevent="make">

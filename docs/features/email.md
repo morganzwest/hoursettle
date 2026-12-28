@@ -76,7 +76,7 @@ It works if:
 
 ## How it should feel
 
-**Setting it up** (Admin, Email). One page: mail server, late payment reminders, and recent email. Choosing the encryption fills in the usual port. "Send a test" sits beside the settings, and its answer appears next to it. While email is off, reminders stay hidden. Once reminders are on, the page says when the first one goes and how many invoices are late.
+**Setting it up** (Settings, Email). One page: mail server, late payment reminders, and recent email. Choosing the encryption fills in the usual port. "Send a test" sits beside the settings, and its answer appears next to it. While email is off, reminders stay hidden. Once reminders are on, the page says when the first one goes and how many invoices are late.
 
 **Emailing an invoice.** "Issue invoice" on a draft opens one small dialog: who it goes to and the message, both filled in. "Issue and email" is the main button and "Issue only" the other. With email off, issuing works as it does today, in one click. An issued invoice has "Email" beside "Download PDF". On a phone, everything but the main button moves into a menu.
 

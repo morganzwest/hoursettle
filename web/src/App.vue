@@ -23,15 +23,18 @@ watch(needsSignIn, (on) => on || keepFocus())
   <SidebarProvider v-if="inside">
     <AppSidebar />
     <SidebarInset class="min-w-0">
-      <!-- On a phone, a timer that is running shares the top row with the title, and
-           the page's buttons get a row of their own. -->
-      <header class="group/top sticky top-0 z-20 flex min-h-11 shrink-0 items-start gap-2 border-b bg-background px-3 py-1.5 max-sm:has-data-running:flex-wrap print:hidden">
-        <SidebarTrigger class="mt-0.5" />
+      <!-- It scrolls away with a mouse, unless it holds a running timer or the button
+           that saves the page. On a phone, a timer that is running shares the top row
+           with the title, and the page's buttons get a row of their own. -->
+      <header class="group/top sticky top-0 z-20 bg-background max-md:border-b md:not-has-[[form],[data-running]]:static md:-top-5 md:rounded-t-2xl print:hidden">
+        <div class="mx-auto flex min-h-14 max-w-[80.5rem] items-start gap-2 px-3 py-2 max-sm:group-has-data-running/top:flex-wrap md:gap-3 md:px-7 md:pt-9 lg:px-11">
+        <SidebarTrigger class="mt-0.5 md:hidden" />
         <!-- Each page puts its title and buttons here. See PageHeader. -->
-        <div id="bar" class="flex min-h-8 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2 max-sm:group-has-data-running/top:contents" />
-        <LiveTimer v-if="features.timer" />
+        <div id="bar" class="flex min-h-10 min-w-0 flex-1 max-md:[&_[data-slot=button]]:h-9 max-md:[&_[data-slot=button]]:px-2.5 flex-wrap items-center md:items-end justify-between gap-x-4 gap-y-2 max-sm:group-has-data-running/top:contents" />
+        <LiveTimer v-if="features.timer" class="md:self-end" />
+        </div>
       </header>
-      <div class="mx-auto w-full max-w-[100rem] p-3 pb-12 md:p-4 md:pb-12 print:max-w-none print:p-0">
+      <div class="mx-auto w-full max-w-[80.5rem] p-4 pb-12 md:px-7 md:pt-7 lg:px-11 md:pb-16 print:max-w-none print:p-0">
         <!-- A page about one thing starts afresh when that thing changes. -->
         <RouterView :key="route.path" />
       </div>

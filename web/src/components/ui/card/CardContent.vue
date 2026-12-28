@@ -10,7 +10,7 @@ const props = defineProps<{
 <template>
   <div
     data-slot="card-content"
-    :class="cn('px-3.5 group-data-[size=sm]/card:px-3', props.class)"
+    :class="cn('group-data-boxed/card:px-6', props.class)"
   >
     <slot />
   </div>

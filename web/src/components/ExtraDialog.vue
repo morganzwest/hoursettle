@@ -78,7 +78,7 @@ async function ask() {
       <TextField v-model="message" label="What they are for" multiline maxlength="1000" required />
       <SwitchField v-if="quote.email" v-model="email" label="Email it to them" :hint="`To ${listed(quote.to)}. They answer in the portal.`" />
       <p v-else class="text-sm text-muted-foreground">{{ listed(quote.to) }} can answer in the portal. Email is not set up, so tell them to look.</p>
-      <p class="rounded-lg border bg-muted/50 px-3 py-2 text-sm" aria-live="polite">
+      <p class="rounded-xl bg-muted/70 px-4 py-3 text-sm" aria-live="polite">
         {{ minutes ? `${extra(minutes)} at ${money(quote.ratePence)} an hour is ${money(cost)}${quote.taxLabel ? `, before ${quote.taxLabel}` : ''}.` : `${money(quote.ratePence)} an hour${quote.taxLabel ? `, before ${quote.taxLabel}` : ''}.` }}
         <span class="text-muted-foreground">Only hours still over at the end are charged. {{ quote.showsUsed ? 'They also see the hours used so far.' : 'They do not see the hours used so far.' }}</span>
       </p>

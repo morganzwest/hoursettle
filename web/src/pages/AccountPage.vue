@@ -75,7 +75,7 @@ const finishSetup = async () => {
   <PageHeader title="Account and security" :description="user?.email" />
   <ErrorNote :message="loadError" />
   <PageLoading v-if="!account && !loadError" />
-  <div v-if="account" class="max-w-2xl space-y-3">
+  <div v-if="account" class="sections max-w-2xl">
     <CalendarCard v-if="features.calendar" />
     <Card v-if="account.allowPasskeys">
       <CardHeader>

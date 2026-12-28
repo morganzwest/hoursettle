@@ -74,7 +74,7 @@ const status = computed(() => {
     </Alert>
     <Alert v-else-if="!panel.enabled && panel.problem && panel.unfinished" class="mb-3"><CircleAlertIcon /><AlertTitle>Payments made before cannot be followed</AlertTitle><AlertDescription>{{ panel.problem }} {{ panel.unfinished === 1 ? 'One payment is' : `${panel.unfinished} payments are` }} not finished. If that lasts, {{ panel.unfinished === 1 ? 'it is' : 'they are' }} listed under <RouterLink to="/invoices">Invoices</RouterLink>, where a manager can say what became of {{ panel.unfinished === 1 ? 'it' : 'them' }}. The keys can be removed after that.</AlertDescription></Alert>
     <Alert v-if="panel.enabled && panel.missed" class="mb-3"><CircleAlertIcon /><AlertTitle>Stripe has stopped sending messages</AlertTitle><AlertDescription>Something was paid since the last one, and none came about it. Check the address and the signing secret of the webhook in Stripe. Until then, a payment that fails after some days is only noticed after two weeks.</AlertDescription></Alert>
-    <div class="grid items-start gap-3 lg:grid-cols-2">
+    <div class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-2">
       <Card>
         <CardHeader><CardTitle>Stripe</CardTitle><CardDescription>Card details go to Stripe and never reach Hoursettle.</CardDescription></CardHeader>
         <CardContent>
@@ -82,7 +82,7 @@ const status = computed(() => {
             <SwitchField v-model="form.enabled" label="Take payments online" hint="Saving checks that the key works." :disabled="!!panel.blocked && !form.enabled" />
             <TextField v-model="form.key" label="Key" type="password" autocomplete="off" spellcheck="false" :placeholder="panel.hasKey ? `Saved, ending ${panel.keyHint}. Type to replace it` : ''" hint="A restricted key is safest. It starts with rk_live_." :required="form.enabled && !panel.hasKey" />
             <TextField v-model="form.webhookSecret" label="Webhook signing secret" type="password" autocomplete="off" spellcheck="false" :placeholder="panel.hasSecret ? 'Saved. Type to replace it' : ''" hint="It starts with whsec_." :required="form.enabled && !panel.hasSecret" />
-            <p v-if="panel.enabled && !panel.live" class="rounded-lg border bg-muted/50 px-3 py-2"><span class="font-medium">Test mode.</span> This key only tries the connection. Clients see nothing until you use a live one.</p>
+            <p v-if="panel.enabled && !panel.live" class="rounded-xl bg-muted/70 px-4 py-3"><span class="font-medium">Test mode.</span> This key only tries the connection. Clients see nothing until you use a live one.</p>
             <p v-if="status" role="status" class="text-muted-foreground">{{ status }}</p>
             <Button v-if="!panel.enabled && (panel.hasKey || panel.hasSecret) && !panel.unfinished" type="button" variant="outline" size="sm" @click="removing = true">Remove the keys</Button>
           </form>

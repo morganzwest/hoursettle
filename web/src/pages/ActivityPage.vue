@@ -45,7 +45,7 @@ const when = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', 
   </PageHeader>
   <ErrorNote :message="error" class="mb-3" />
   <EmptyState v-if="events && !events.length" title="Nothing yet" description="Changes are listed here, with who made them and when." />
-  <Card v-else-if="events" class="gap-0 py-1">
+  <Card v-else-if="events">
     <CardContent>
       <Table>
         <TableHeader><TableRow><TableHead>When</TableHead><TableHead class="max-sm:hidden">Who</TableHead><TableHead>What</TableHead></TableRow></TableHeader>

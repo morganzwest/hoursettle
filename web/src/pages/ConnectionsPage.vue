@@ -23,7 +23,7 @@ const adding = ref(false)
     <Button v-if="tab === 'webhooks'" @click="adding = true">Add an address</Button>
   </PageHeader>
   <Tabs v-model="tab">
-    <TabsList class="mb-1 max-w-full justify-start overflow-x-auto">
+    <TabsList class="max-w-full justify-start overflow-x-auto">
       <TabsTrigger value="accounting">Accounting</TabsTrigger>
       <TabsTrigger value="keys">API keys</TabsTrigger>
       <TabsTrigger value="webhooks">Webhooks</TabsTrigger>

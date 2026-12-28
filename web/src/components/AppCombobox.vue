@@ -22,7 +22,7 @@ function choose(o: Option<T>) {
 <template>
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <Button variant="outline" role="combobox" :aria-expanded="open" :disabled="disabled" class="w-full justify-between font-normal" v-bind="$attrs">
+      <Button variant="outline" role="combobox" :aria-expanded="open" :disabled="disabled" class="w-full justify-between px-3 font-normal" v-bind="$attrs">
         <span class="truncate" :class="{ 'text-muted-foreground': !chosen }">{{ chosen?.label ?? placeholder ?? 'Choose' }}</span>
         <ChevronsUpDownIcon class="text-muted-foreground" />
       </Button>

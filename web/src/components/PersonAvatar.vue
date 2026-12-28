@@ -6,5 +6,5 @@ defineProps<{ name: string }>()
 </script>
 
 <template>
-  <Avatar class="size-7" aria-hidden="true"><AvatarFallback class="text-xs text-foreground/75">{{ initials(name) }}</AvatarFallback></Avatar>
+  <Avatar class="size-8" aria-hidden="true"><AvatarFallback class="text-xs text-foreground/75">{{ initials(name) }}</AvatarFallback></Avatar>
 </template>

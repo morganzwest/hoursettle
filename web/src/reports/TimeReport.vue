@@ -54,7 +54,7 @@ const change = computed(() => {
 
 <template>
   <EmptyState v-if="!report.count" title="No time matches" description="Try other dates, or fewer choices." />
-  <div v-else class="space-y-3">
+  <div v-else class="space-y-10">
     <StatStrip>
       <StatTile label="Hours" :value="clock(report.totalMinutes)" :note="change" />
       <StatTile label="Billable" :value="clock(report.billableMinutes)" :note="percent(report.billableMinutes, report.totalMinutes)" />
@@ -66,15 +66,15 @@ const change = computed(() => {
       <CardContent><TrendChart :trend="report.trend" /></CardContent>
     </Card>
 
-    <Card class="gap-1">
+    <Card>
       <CardHeader class="flex flex-wrap items-center gap-2">
         <span class="text-muted-foreground">Group by</span>
-        <AppSelect :model-value="group" :options="firsts" size="sm" class="w-32" aria-label="Group by" @update:model-value="emit('set', { group: $event!, then: $event === then ? null : then })" />
+        <AppSelect :model-value="group" :options="firsts" size="sm" class="w-40" aria-label="Group by" @update:model-value="emit('set', { group: $event!, then: $event === then ? null : then })" />
         <template v-if="group !== 'entry'">
           <span class="text-muted-foreground">then</span>
-          <AppSelect :model-value="then" :options="thens" size="sm" class="w-32" aria-label="Then by" @update:model-value="emit('set', { then: $event! })" />
+          <AppSelect :model-value="then" :options="thens" size="sm" class="w-40" aria-label="Then by" @update:model-value="emit('set', { then: $event! })" />
           <span class="text-muted-foreground">across</span>
-          <AppSelect :model-value="across" :options="acrosses" size="sm" class="w-32" aria-label="Across the top" @update:model-value="emit('set', { across: $event! })" />
+          <AppSelect :model-value="across" :options="acrosses" size="sm" class="w-40" aria-label="Across the top" @update:model-value="emit('set', { across: $event! })" />
         </template>
       </CardHeader>
       <CardContent>

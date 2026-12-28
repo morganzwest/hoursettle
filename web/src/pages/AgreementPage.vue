@@ -183,7 +183,7 @@ const remove = async () => {
     </Card>
 
     <PrepaidPanel v-else-if="a.prepaid" :agreement="a" @changed="reload" />
-    <div v-else class="space-y-3">
+    <div v-else class="sections">
       <EmptyState v-if="!a.windows.length" title="Not started yet" description="Its months appear here once it starts." />
       <Card v-for="w in a.windows" :key="w.first">
         <CardHeader>
@@ -191,8 +191,8 @@ const remove = async () => {
           <CardDescription v-if="measured || w.billedMinutes">{{ result(w) }}</CardDescription>
           <CardAction v-if="w.canAsk && can('billing')"><Button variant="outline" size="sm" :aria-label="`Ask for extra hours in ${period(w.first, w.last)}`" @click="ask(w)">Ask for extra hours</Button></CardAction>
         </CardHeader>
-        <CardContent v-if="heading(w)"><ForecastLine :of="heading(w)!" full class="rounded-lg bg-muted/60 px-3 py-2" /></CardContent>
-        <CardContent class="grid items-start gap-x-10 gap-y-6" :class="{ 'xl:grid-cols-2': measured }">
+        <CardContent v-if="heading(w)"><ForecastLine :of="heading(w)!" full class="rounded-xl bg-muted/70 px-4 py-3" /></CardContent>
+        <CardContent class="grid items-start gap-x-14 gap-y-7" :class="{ 'xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]': measured }">
           <SettlementChart v-if="measured" :window="w" />
           <div class="min-w-0">
             <Table class="max-sm:[&_td]:px-1 max-sm:[&_th]:px-1">
@@ -208,7 +208,7 @@ const remove = async () => {
               <TableBody>
                 <TableRow v-if="w.carriedInMinutes"><TableCell class="pl-0">Carried in</TableCell><TableCell class="max-sm:hidden" /><TableCell colspan="2" /><TableCell class="text-right">{{ signed(-w.carriedInMinutes) }}</TableCell></TableRow>
                 <TableRow v-for="m in w.months" :key="m.month">
-                  <TableCell class="pl-0">{{ monthName(m.month) }}<Badge v-if="m.closed" variant="secondary" class="ml-2 max-sm:hidden">Closed</Badge><span v-if="m.elsewhere" class="ml-2 text-xs text-muted-foreground max-sm:hidden">Invoiced elsewhere</span></TableCell>
+                  <TableCell class="pl-0 whitespace-normal">{{ monthName(m.month) }}<Badge v-if="m.closed" variant="secondary" class="ml-2 max-sm:hidden">Closed</Badge><span v-if="m.elsewhere" class="ml-2 text-xs text-muted-foreground max-sm:hidden">Invoiced elsewhere</span></TableCell>
                   <TableCell v-if="a.kind !== 'payg'" class="text-right" :class="{ 'max-sm:hidden': measured }">{{ m.elsewhere ? '' : money(m.feePence) }}</TableCell>
                   <TableCell v-if="measured" class="text-right">
                     <template v-if="m.closed || !can('billing')">{{ short(m.allowedMinutes) }}</template>

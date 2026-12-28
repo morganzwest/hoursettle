@@ -59,7 +59,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 </script>
 
 <template>
-  <div class="mb-3 flex flex-wrap gap-2">
+  <div class="mb-6 flex flex-wrap gap-2">
     <Button size="sm" :disabled="!hook.enabled" :aria-disabled="busy" @click="send()">Send a test</Button>
     <slot />
   </div>

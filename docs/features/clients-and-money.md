@@ -83,7 +83,7 @@ It works if:
 
 **Answering.** At the top of the portal, before anything else: who is asking, for how many hours, why, and what they cost. "Agree" and "Decline" sit together. Each asks once more, in a few words, and has room for a note. The answer then stays on the page, under "Extra hours".
 
-**Setting up Stripe** (Admin, Online payment). Three steps on one page: get a key, add the webhook, paste both. The address to copy is there, and so are the names of the events. The saved keys show as "Saved. Type to replace it". Once it is on, the page says when Stripe last sent a message, or that none has come yet.
+**Setting up Stripe** (Settings, Online payment). Three steps on one page: get a key, add the webhook, paste both. The address to copy is there, and so are the names of the events. The saved keys show as "Saved. Type to replace it". Once it is on, the page says when Stripe last sent a message, or that none has come yet.
 
 **Paying.** "Pay £2,160.00" is the main button on an unpaid invoice in the portal, and "Download PDF" stands beside it. Coming back from Stripe, the page says "Thank you. Invoice 0012 is paid." If Stripe has not confirmed it yet, it says so and keeps looking for a while. Emails about the invoice say "View and pay".
 

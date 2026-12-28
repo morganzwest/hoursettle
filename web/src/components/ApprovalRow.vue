@@ -105,7 +105,7 @@ const ask = () => {
       </div>
     </div>
     <ErrorNote class="mt-2" :message="error" />
-    <div v-if="open && detail" class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-sm sm:ml-6">
+    <div v-if="open && detail" class="mt-2 rounded-xl bg-muted/70 px-4 py-3 text-sm sm:ml-6">
       <p v-if="!days.length" class="text-muted-foreground">No time logged.</p>
       <ul v-else class="space-y-1.5">
         <li v-for="e in days" :key="e.id" class="grid grid-cols-[3.25rem_minmax(0,1fr)_auto] gap-x-2">

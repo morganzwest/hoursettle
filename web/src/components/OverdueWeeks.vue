@@ -16,7 +16,7 @@ const text = computed(() => {
 </script>
 
 <template>
-  <p class="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border bg-muted/50 px-3 py-1.5 text-sm">
+  <p class="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl bg-muted/70 px-4 py-3 text-sm">
     {{ text }}
     <Button variant="outline" size="sm" as-child><RouterLink :to="{ path: '/week', query: { week: monday(next.first) } }" aria-current-value="false">Open it</RouterLink></Button>
   </p>

@@ -77,19 +77,19 @@ async function decided(w: ApprovalWeek) {
   <ErrorNote class="mb-3" :message="error || otherError" />
   <PageLoading v-if="!data && !error" />
   <EmptyState v-else-if="!features.approver" title="Nothing to approve" description="Weekly approval is off, or you do not lead a team." />
-  <div v-else-if="data" ref="page" class="space-y-3">
+  <div v-else-if="data" ref="page" class="sections">
     <EmptyState v-if="empty" title="Nothing is waiting" description="Weeks show here when people submit them." />
-    <Card v-if="data.other" class="gap-1">
+    <Card v-if="data.other">
       <CardHeader><CardTitle>The week you opened</CardTitle></CardHeader>
       <CardContent><ul><ApprovalRow :data-week="key(data.other)" :week="data.other" :open="open.has(key(data.other))" @update:open="toggle(data.other, $event)" @decided="decided(data.other)" /></ul></CardContent>
     </Card>
-    <Card v-if="data.submitted.length" class="gap-1">
+    <Card v-if="data.submitted.length">
       <CardHeader><CardTitle>Submitted</CardTitle></CardHeader>
       <CardContent>
         <ul><ApprovalRow v-for="w in data.submitted" :key="key(w)" :data-week="key(w)" :week="w" :open="open.has(key(w))" @update:open="toggle(w, $event)" @decided="decided(w)" /></ul>
       </CardContent>
     </Card>
-    <Card v-if="data.missing.length" class="gap-1">
+    <Card v-if="data.missing.length">
       <CardHeader>
         <CardTitle>Not submitted</CardTitle>
         <CardDescription>Weeks that are over, or were sent back. If somebody cannot submit theirs, you can approve it as it is.</CardDescription>
@@ -98,7 +98,7 @@ async function decided(w: ApprovalWeek) {
         <ul><ApprovalRow v-for="w in data.missing" :key="key(w)" :data-week="key(w)" :week="w" :open="open.has(key(w))" @update:open="toggle(w, $event)" @decided="decided(w)" /></ul>
       </CardContent>
     </Card>
-    <Card v-if="approved.length" class="gap-1">
+    <Card v-if="approved.length">
       <CardHeader>
         <CardTitle>Approved lately</CardTitle>
         <CardDescription>If one was a mistake, open it and send it back.</CardDescription>

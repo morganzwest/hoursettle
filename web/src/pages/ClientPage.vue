@@ -112,7 +112,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
   <template v-if="c">
     <!-- Moving between tabs with the arrow keys does not open them, as one can ask about changes first. -->
     <Tabs v-model="tab" activation-mode="manual">
-      <div class="mb-1 flex max-w-full flex-wrap items-center justify-between gap-x-6 gap-y-2">
+      <div class="flex max-w-full flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div class="max-w-full overflow-x-auto"><TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="agreements">Agreements {{ agreements.length }}</TabsTrigger>
@@ -123,12 +123,12 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
         <p class="min-w-0 text-sm wrap-anywhere text-muted-foreground">{{ details }}</p>
       </div>
 
-      <TabsContent value="overview" class="grid items-start gap-3 lg:grid-cols-3">
-        <div class="space-y-3 lg:col-span-2">
+      <TabsContent value="overview" class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-3">
+        <div class="space-y-10 lg:col-span-2">
           <Card>
             <CardHeader><CardTitle>Hours now</CardTitle></CardHeader>
             <CardContent>
-              <ul v-if="current.length" class="space-y-3">
+              <ul v-if="current.length" class="space-y-6">
                 <li v-for="a in current" :key="a.id">
                   <p class="flex flex-wrap justify-between gap-x-3">
                     <span class="font-medium wrap-anywhere">{{ a.name }}</span>
@@ -146,7 +146,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <p v-if="silent[c.alertState] && current.some((a) => a.balance)" class="mt-3 text-xs text-muted-foreground">{{ silent[c.alertState] }}</p>
             </CardContent>
           </Card>
-          <div class="grid gap-3" :class="{ 'sm:grid-cols-2': c.monthlyValuePence !== undefined }">
+          <div class="grid gap-x-12 gap-y-10" :class="{ 'sm:grid-cols-2': c.monthlyValuePence !== undefined }">
             <Card>
               <CardHeader><CardTitle>Hours worked</CardTitle></CardHeader>
               <CardContent><MonthChart label="Hours worked each month" :points="c.months.map((m) => ({ month: m.month, value: m.usedMinutes }))" :format="short" /></CardContent>
@@ -157,7 +157,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
             </Card>
           </div>
         </div>
-        <div class="space-y-3">
+        <div class="space-y-10">
           <Card>
             <CardHeader>
               <CardTitle class="self-center">Looked after by</CardTitle>
@@ -175,7 +175,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
                     <p class="font-medium">{{ t.name }}</p>
                     <p v-if="teamKinds[t.kind].toLowerCase() !== t.name.toLowerCase()" class="text-xs text-muted-foreground">{{ teamKinds[t.kind] }}</p>
                   </div>
-                  <OwnerSelect :client="c" :assigned="t" :team="teams?.find((x) => x.id === t.teamId)" class="w-36" @changed="reload" />
+                  <OwnerSelect :client="c" :assigned="t" :team="teams?.find((x) => x.id === t.teamId)" class="w-41" @changed="reload" />
                   <Button v-if="billing" variant="ghost" size="icon-sm" :aria-label="`Take ${c.name} away from ${t.name}`" @click="unassign(t.teamId)"><XIcon /></Button>
                 </li>
               </ul>
@@ -185,7 +185,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
           <Card>
             <CardHeader><CardTitle>Latest work</CardTitle></CardHeader>
             <CardContent>
-              <ul v-if="c.work.length" class="space-y-2">
+              <ul v-if="c.work.length" class="space-y-3.5">
                 <li v-for="w in c.work" :key="w.id" class="flex justify-between gap-3">
                   <div class="min-w-0"><p class="truncate">{{ w.description }}</p><p class="truncate text-xs text-muted-foreground">{{ w.userName }}, {{ w.projectName }}</p></div>
                   <div class="text-right whitespace-nowrap"><p>{{ clock(w.minutes) }}</p><p class="text-xs text-muted-foreground">{{ shortDate(w.workedOn) }}</p></div>
@@ -201,8 +201,8 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
         <EmptyState v-if="!agreements.length" title="No agreements yet" description="An agreement is what you have agreed with them: hours each month, a fee, or an hourly rate.">
           <Button v-if="billing" @click="agreeing = true"><PlusIcon />Add agreement</Button>
         </EmptyState>
-        <div v-else class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
-          <Card v-for="a in agreements" :key="a.id" :class="{ 'opacity-60': !a.inForce }">
+        <div v-else class="grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
+          <Card v-for="a in agreements" :key="a.id" boxed :class="{ 'opacity-60': !a.inForce }">
             <CardHeader>
               <CardTitle class="wrap-anywhere">{{ a.name }}</CardTitle>
               <CardDescription>{{ describeKind(a) }}</CardDescription>
@@ -220,7 +220,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
         <EmptyState v-if="!c.projectList.length" title="No projects yet" description="A project is what people log time to. It can come under an agreement, or have a price of its own.">
           <Button v-if="billing" @click="openProject()"><PlusIcon />Add project</Button>
         </EmptyState>
-        <Card v-else class="py-1">
+        <Card v-else>
           <CardContent>
             <Table>
               <TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Billing</TableHead><TableHead class="max-sm:hidden">Progress</TableHead><TableHead><span class="sr-only">Actions</span></TableHead></TableRow></TableHeader>
