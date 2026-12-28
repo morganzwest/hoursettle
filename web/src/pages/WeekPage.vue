@@ -45,9 +45,11 @@ const { data: projects } = useLoad(() => api.get<Project[]>('/projects'))
 const { data: users } = useLoad(async () => (can('billing') ? (await api.get<People>('/people')).users : null))
 
 // Where the week stands, and how many hours it should have.
-const { data: week, reload: reloadWeek } = useLoad(async () =>
+const { data: weekInfo, reload: reloadWeek } = useLoad(async () =>
   own.value && (features.value.approval || features.value.expected) ? await api.get<WeekView>(`/week?day=${from.value}`) : null,
 )
+/** Not the last one that was in view, while the next one loads. */
+const week = computed(() => (own.value && weekInfo.value && monday(weekInfo.value.parts[0]!.first) === from.value ? weekInfo.value : null))
 // Meetings come after the board, which never waits for a calendar.
 const { data: calendar, reload: reloadMeetings } = useLoad(async () =>
   own.value && features.value.calendar ? await api.get<Meetings>(`/calendar/meetings?zone=${encodeURIComponent(timeZone())}`) : null,
@@ -71,7 +73,8 @@ const isLate = (e: TimeEntry) => e.countsIn !== e.workedOn.slice(0, 7)
 const total = computed(() => days.value.reduce((sum, d) => sum + d.total, 0))
 const columns = computed(() => days.value.map((d) => (d.slim ? '3rem' : 'minmax(0,1fr)')).join(' '))
 
-const form = reactive({ id: 0, date: today(), time: '', description: '', projectId: 0, billable: true, meeting: '' })
+const startOn = () => (today() >= from.value && today() <= addDays(from.value, 6) ? today() : from.value)
+const form = reactive({ id: 0, date: startOn(), time: '', description: '', projectId: 0, billable: true, meeting: '' })
 const options = computed(() => (projects.value ?? []).filter((p) => p.active || p.id === form.projectId))
 const project = computed(() => projects.value?.find((p) => p.id === form.projectId))
 const projectOptions = computed(() => options.value.map((p) => ({ value: p.id, label: p.name, hint: p.clientName || 'Internal' })))
@@ -80,8 +83,7 @@ watch(from, () => {
   void reload()
   void reloadWeek()
   showIgnored.value = false
-  const inWeek = today() >= from.value && today() <= addDays(from.value, 6)
-  clear(inWeek ? today() : from.value)
+  clear(startOn())
 })
 watch(personId, () => {
   void reload()
