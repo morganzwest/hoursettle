@@ -9,7 +9,7 @@ const id = useId()
 <template>
   <Field class="min-w-0">
     <FieldLabel :for="id">{{ label }}</FieldLabel>
-    <slot :id="id" />
-    <FieldDescription v-if="hint">{{ hint }}</FieldDescription>
+    <slot :id="id" :hint-id="hint && `${id}-hint`" />
+    <FieldDescription v-if="hint" :id="`${id}-hint`">{{ hint }}</FieldDescription>
   </Field>
 </template>

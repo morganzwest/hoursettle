@@ -148,7 +148,7 @@ func New(c Config) http.Handler {
 				r.Get("/teams", s.teams)
 				r.Get("/agreements/{id}", s.agreement)
 				r.Get("/invoices/{id}", s.invoice)
-				r.Get("/invoices/{id}/pdf", s.invoicePDF)
+				r.With(s.slowDownEach(30)).Get("/invoices/{id}/pdf", s.invoicePDF)
 			})
 
 			// Billing: managers and admins.
@@ -240,7 +240,17 @@ func New(c Config) http.Handler {
 
 // slowDown limits how many requests a minute one address can make.
 func slowDown(limit int) func(http.Handler) http.Handler {
-	return httprate.Limit(limit, time.Minute, httprate.WithKeyByIP(),
+	return limitBy(limit, httprate.KeyByIP)
+}
+
+// slowDownEach limits whoever is signed in, so that people who share an
+// address do not hold each other up.
+func (s *server) slowDownEach(limit int) func(http.Handler) http.Handler {
+	return limitBy(limit, func(r *http.Request) (string, error) { return s.sessions.Token(r.Context()), nil })
+}
+
+func limitBy(limit int, key httprate.KeyFunc) func(http.Handler) http.Handler {
+	return httprate.Limit(limit, time.Minute, httprate.WithKeyFuncs(key),
 		httprate.WithLimitHandler(func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusTooManyRequests, "Too many attempts. Wait a minute, then try again.")
 		}))

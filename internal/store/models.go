@@ -193,6 +193,7 @@ type Email struct {
 	NextAt      time.Time
 	Problem     string
 	CreatedAt   time.Time
+	FirstAt     time.Time
 	SentAt      *time.Time
 }
 
@@ -212,6 +213,7 @@ type EmailSetting struct {
 	ReminderDays  []int32
 	ReminderNote  string
 	RemindersFrom *time.Time
+	Held          bool
 	Problem       string
 	RetryAt       *time.Time
 }

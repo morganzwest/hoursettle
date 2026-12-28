@@ -182,7 +182,7 @@ func (s *server) portalRoutes(r chi.Router, client whose) {
 			}
 		}
 	})
-	r.Get("/invoices/{invoice}/pdf", func(w http.ResponseWriter, r *http.Request) {
+	r.With(s.slowDownEach(30)).Get("/invoices/{invoice}/pdf", func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := client(w, r); ok {
 			if invoice, ok := number(w, r, "invoice"); ok {
 				out, err := s.app.PortalInvoicePDF(r.Context(), id, invoice)

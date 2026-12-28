@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"net"
 	"net/url"
-	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -15,8 +13,8 @@ import (
 // connecting keeps track of the work that is for other services. It is apart
 // from sending email, so that neither waits for the other.
 type connecting struct {
-	woken map[string]chan struct{} // one for each loop
-	busy  sync.WaitGroup
+	tell, keep chan struct{} // to look for webhooks, and at the accounts, now
+	busy       sync.WaitGroup
 
 	mu    sync.Mutex
 	going map[int64]bool // webhooks that are being told something
@@ -24,18 +22,15 @@ type connecting struct {
 }
 
 func newConnecting() *connecting {
-	woken := map[string]chan struct{}{"webhooks": make(chan struct{}, 1), "accounting": make(chan struct{}, 1)}
-	return &connecting{woken: woken, going: map[int64]bool{}, last: map[string]time.Time{}}
+	return &connecting{
+		tell: make(chan struct{}, 1), keep: make(chan struct{}, 1), going: map[int64]bool{}, last: map[string]time.Time{},
+	}
 }
 
 // wake has the work looked at now. Call it once a change is committed.
 func (c *connecting) wake() {
-	for _, woken := range c.woken {
-		select {
-		case woken <- struct{}{}:
-		default: // it is about to look anyway
-		}
-	}
+	wake(c.tell)
+	wake(c.keep)
 }
 
 // start runs f by itself, unless the last one for the same webhook has not
@@ -76,43 +71,17 @@ func (a *App) connect(ctx context.Context) {
 		}
 		return
 	}
-	var loops sync.WaitGroup
-	for name, work := range map[string]func(context.Context) error{"webhooks": a.tell, "accounting": a.keepBooks} {
-		loops.Go(func() { a.repeat(ctx, name, work) })
-	}
-	loops.Wait()
+	var work sync.WaitGroup
+	work.Go(func() { a.repeat(ctx, a.connecting.tell, a.tell) })
+	work.Go(func() { a.repeat(ctx, a.connecting.keep, a.keepBooks) })
+	work.Wait()
 	a.connecting.busy.Wait()
 }
 
-func (a *App) repeat(ctx context.Context, name string, work func(context.Context) error) {
-	tick := time.NewTicker(checkEvery)
-	defer tick.Stop()
-	for {
-		if err := safely(ctx, work); err != nil && ctx.Err() == nil {
-			a.log.Error(name+" failed", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		case <-a.connecting.woken[name]:
-		}
-	}
-}
-
-func safely(ctx context.Context, work func(context.Context) error) (err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
-		}
-	}()
-	return work(ctx)
-}
-
-// Connect does what is waiting to be done with other services, once.
-func (a *App) Connect(ctx context.Context) error {
+// connectOnce does what is waiting to be done with other services, once.
+func (a *App) connectOnce(ctx context.Context) error {
 	if a.connectionsOff {
-		return nil
+		return a.q.CancelAllWebhookMessages(ctx)
 	}
 	err := errors.Join(safely(ctx, a.tell), safely(ctx, a.keepBooks))
 	a.connecting.busy.Wait()

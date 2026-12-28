@@ -54,7 +54,7 @@ const to = ref(today())
   <template v-else-if="invoices">
     <div class="mb-3 flex flex-wrap items-center gap-2">
       <Tabs v-model="show" class="max-w-full overflow-x-auto">
-        <TabsList><TabsTrigger v-for="[value, label, test] in tests" :key="value" :value="value">{{ label }} <span class="text-muted-foreground">{{ invoices.filter(test).length }}</span></TabsTrigger></TabsList>
+        <TabsList><TabsTrigger v-for="[value, label, test] in tests" :key="value" :value="value">{{ label }} {{ invoices.filter(test).length }}</TabsTrigger></TabsList>
       </Tabs>
       <InputGroup class="max-w-56"><InputGroupInput v-model="search" type="search" placeholder="Search invoices" aria-label="Search invoices" /><InputGroupAddon><SearchIcon /></InputGroupAddon></InputGroup>
       <p v-if="owed" class="ml-auto text-sm text-muted-foreground"><span class="font-medium text-foreground">{{ money(owed) }}</span> unpaid</p>

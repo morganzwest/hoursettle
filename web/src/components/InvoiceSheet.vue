@@ -17,6 +17,7 @@ const facts = computed(() => {
     ['Your reference', i.reference],
   ].filter((f): f is [string, string] => !!f[1])
 })
+const owed = computed(() => props.inv.status === 'draft' || props.inv.status === 'issued')
 const sum = (key: 'allowedMinutes' | 'usedMinutes') => props.inv.statement!.months.reduce((n, m) => n + m[key], 0)
 </script>
 
@@ -51,7 +52,7 @@ const sum = (key: 'allowedMinutes' | 'usedMinutes') => props.inv.statement!.mont
       <TableRow v-for="(l, i) in inv.lines" :key="i" class="hover:bg-transparent"><TableCell class="pl-0 whitespace-normal">{{ l.description }}</TableCell><TableCell class="pr-0 text-right">{{ money(l.amountPence) }}</TableCell></TableRow>
       <TableRow v-if="inv.taxRateBasisPoints" class="border-t-foreground/40 hover:bg-transparent"><TableCell class="pl-0">Total before {{ inv.taxLabel }}</TableCell><TableCell class="pr-0 text-right">{{ money(inv.subtotalPence) }}</TableCell></TableRow>
       <TableRow v-if="inv.taxRateBasisPoints" class="hover:bg-transparent"><TableCell class="pl-0">{{ inv.taxLabel }} at {{ inv.taxRateBasisPoints / 100 }}%</TableCell><TableCell class="pr-0 text-right">{{ money(inv.taxPence) }}</TableCell></TableRow>
-      <TableRow class="border-t-foreground text-base font-semibold hover:bg-transparent"><TableCell class="pl-0">Total due</TableCell><TableCell class="pr-0 text-right">{{ money(inv.totalPence) }}</TableCell></TableRow>
+      <TableRow class="border-t-foreground text-base font-semibold hover:bg-transparent"><TableCell class="pl-0">{{ owed ? 'Total due' : 'Total' }}</TableCell><TableCell class="pr-0 text-right">{{ money(inv.totalPence) }}</TableCell></TableRow>
     </TableBody>
   </Table>
 
@@ -83,6 +84,6 @@ const sum = (key: 'allowedMinutes' | 'usedMinutes') => props.inv.statement!.mont
       <template v-else-if="inv.statement.carriedOutMinutes">{{ words(inv.statement.carriedOutMinutes) }} carried forward.</template>
     </p>
   </section>
-  <p v-if="inv.paymentDetails" class="mt-6 break-inside-avoid whitespace-pre-line">{{ inv.paymentDetails }}</p>
+  <p v-if="inv.paymentDetails && owed" class="mt-6 break-inside-avoid whitespace-pre-line">{{ inv.paymentDetails }}</p>
 </Card>
 </template>

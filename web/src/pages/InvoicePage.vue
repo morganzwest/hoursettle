@@ -3,7 +3,7 @@ import { EllipsisIcon } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { api, useAction, useLoad, useWatching } from '../api'
+import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import InvoiceMailDialog from '../components/InvoiceMailDialog.vue'
@@ -21,7 +21,7 @@ const loading = useLoad(async () => {
   return { inv, emails }
 })
 const { data, error: loadError, reload } = loading
-useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
+const watchAgain = useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
 const inv = computed(() => data.value?.inv)
 const emails = computed(() => data.value?.emails)
 const title = computed(() => (inv.value?.number ? `Invoice ${invoiceNumber(inv.value.number)}` : inv.value ? 'Draft invoice' : 'Invoice'))
@@ -31,12 +31,23 @@ const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] :
 const { busy, error, run } = useAction()
 const voiding = ref(false)
 const mailing = ref(false)
-const issue = () => run(async () => { await api.post(path + '/issue'); await reload() })
+const issue = async () => {
+  await run(async () => { await api.post(path + '/issue'); await reload() })
+  keepFocus()
+}
+const mailed = async () => {
+  watchAgain()
+  await reload()
+  keepFocus()
+}
 const change = async (status: Status) => {
   await api.put(path + '/status', { status })
   await reload()
 }
-const mark = (status: Status) => run(() => change(status))
+const mark = async (status: Status) => {
+  await run(() => change(status))
+  keepFocus()
+}
 const download = () => location.assign(`/api${path}/pdf`)
 
 /** What can be done now, with the likeliest last. Phones have room for one, and a menu for the others. */
@@ -76,7 +87,7 @@ const actions = computed<[string, () => unknown][]>(() => {
     </p>
     <InvoiceMailNote v-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
-    <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="reload" />
-    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" description="This cannot be undone. The number stays used." confirm="Void invoice" destructive :action="() => change('void')" />
+    <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" />
+    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" description="This cannot be undone. The number stays used." confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
   </template>
 </template>

@@ -38,11 +38,12 @@ type App struct {
 	http     *http.Client // for reaching an identity provider
 	emailOff bool
 	woken    chan struct{} // see Run
+	asked    chan struct{} // for somebody who asked for a link
 
 	mu     sync.Mutex
 	cached cachedProvider
 
-	drawing chan struct{} // holds one for each PDF being made
+	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo
 
 	connectionsOff bool
@@ -101,7 +102,7 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	}
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
-		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1),
+		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1), asked: make(chan struct{}, 1),
 		drawing: make(chan struct{}, 2), connectionsOff: o.ConnectionsOff, connecting: newConnecting(),
 		webhooks: webhooks, anyAddress: o.Webhooks != nil, booksAt: o.BooksAt,
 	}, nil
