@@ -10,6 +10,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import PersonAvatar from '../components/PersonAvatar.vue'
 import TeamDialog from '../components/TeamDialog.vue'
 import { can, teamKinds } from '../session'
@@ -44,6 +45,7 @@ const remove = async () => {
     <Button v-if="can('billing')" @click="open()"><PlusIcon />Create team</Button>
   </PageHeader>
   <ErrorNote :message="error" />
+  <PageLoading v-if="!data && !error" />
   <template v-if="data">
     <EmptyState v-if="!data.teams.length" title="No teams yet" description="People on a team see a dashboard of the clients it looks after. Create one for sales or customer success, then give it clients.">
       <Button @click="open()"><PlusIcon />Create team</Button>

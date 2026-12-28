@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
+import { Skeleton } from '@/components/ui/skeleton'
 import { api, useAction, useLoad } from '../api'
 import { longDate, parseMoney, parseTime, today } from '../format'
 import type { Agreement, ClientCard, People, Project } from '../types'
@@ -41,7 +42,7 @@ const over = (a: Agreement) => !!a.end && a.end < today()
 const billing = computed(() => [
   ...(choices.value?.agreements.filter((a) => a.clientId === form.clientId && (a.id === props.project?.agreementId || (a.kind !== 'fixed' && !a.succeeded))) ?? [])
     .sort((a, b) => Number(over(a)) - Number(over(b))).map((a) => ({
-    value: a.id as Billing, label: a.name, hint: over(a) ? `Ended ${longDate(a.end!)}` : { fixed: 'Fixed price', prepaid: 'Its hours come out of these prepaid ones' }[a.kind as string] ?? 'Its hours come out of this retainer',
+    value: a.id as Billing, label: a.name, hint: over(a) ? `Ended ${longDate(a.end!)}` : { fixed: 'Fixed price', prepaid: 'Its hours come out of these prepaid ones' }[a.kind as string] ?? 'Its hours come out of this agreement',
   })),
   ...(props.project ? [] : [{ value: 'fixed' as Billing, label: 'Fixed price', hint: 'One price for the whole project' }]),
   { value: 'none' as Billing, label: 'Not billable', hint: 'Time is recorded, and never charged' },
@@ -59,7 +60,7 @@ watch(open, (now) => {
   })
   error.value = ''
 }, { immediate: true })
-// Offer the client's first retainer, for a new project.
+// Offer the client's first agreement, for a new project.
 watch([() => form.clientId, choices], () => {
   if (!choices.value) return // it is not known yet what there is
   if (!billing.value.some((b) => b.value === form.billing) || (!props.project && form.billing === 'none')) form.billing = billing.value[0]!.value
@@ -89,8 +90,10 @@ function save() {
 <template>
   <AppDialog v-model:open="open" :title="project ? 'Edit project' : 'Add project'">
     <ErrorNote :message="loadError" />
-    <form v-if="choices" class="space-y-4" @submit.prevent="save">
+    <form class="space-y-4" @submit.prevent="save">
       <TextField v-model="form.name" label="Name" maxlength="100" required />
+      <Skeleton v-if="!choices && !loadError" class="h-48" />
+      <template v-if="choices">
       <FormField v-if="!clientId" v-slot="{ id }" label="Client">
         <AppCombobox :id="id" v-model="form.clientId" :options="clients" search="Search clients" :disabled="!!project?.clientId" />
       </FormField>
@@ -114,10 +117,11 @@ function save() {
         <p class="text-xs text-muted-foreground">Managers and admins can log time to any project.</p>
       </FieldSet>
       <SwitchField v-if="project" v-model="form.active" label="Open for new time" />
+      </template>
       <ErrorNote :message="error" />
       <DialogFooter>
         <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-        <Button :disabled="busy">{{ project ? 'Save changes' : 'Add project' }}</Button>
+        <Button :disabled="busy || !choices">{{ project ? 'Save changes' : 'Add project' }}</Button>
       </DialogFooter>
     </form>
   </AppDialog>

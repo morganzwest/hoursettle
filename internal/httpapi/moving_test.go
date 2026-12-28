@@ -32,6 +32,8 @@ func TestAnAgreementThatWasRunningAlready(t *testing.T) {
 	a := priya.get(path)
 	w.expect("this quarter", at(a, "balance", "usedMinutes"), 36*60)
 	w.expect("elsewhere", at(a, "windows", 1, "months", 0, "elsewhere"), true)
+	w.expect("nothing to agree for the last quarter", at(a, "windows", 1, "canAsk"), false)
+	w.expect("this one can still be asked about", at(a, "windows", 0, "canAsk"), true)
 	w.expect("nothing to close", at(priya.get("/api/month-end"), "items"), []obj{})
 	w.travel("2027-01-04")
 	items := at(priya.get("/api/month-end"), "items").([]any)

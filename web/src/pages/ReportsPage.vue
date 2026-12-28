@@ -10,6 +10,7 @@ import AppSelect from '../components/AppSelect.vue'
 import DatePicker from '../components/DatePicker.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import { monthRange, today } from '../format'
 import AgreementReport from '../reports/AgreementReport.vue'
 import ExportDialog from '../reports/ExportDialog.vue'
@@ -121,6 +122,7 @@ const address = computed(() => new URLSearchParams(Object.entries(route.query as
   </div>
 
   <ErrorNote :message="error" class="mb-3" />
+  <PageLoading v-if="!report && !error" />
   <template v-if="report && !error">
     <TimeReport v-if="report.kind === 'time'" :report="report.data" :group="group" :then="text('then')" :across="text('across')" @set="change" />
     <AgreementReport v-else-if="report.kind === 'agreements'" :report="report.data" />

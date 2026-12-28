@@ -12,6 +12,7 @@ import CodeSetup from '../components/CodeSetup.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import RecoveryCodes from '../components/RecoveryCodes.vue'
 import TextField from '../components/TextField.vue'
 import { shortDate } from '../format'
@@ -73,6 +74,7 @@ const finishSetup = async () => {
 <template>
   <PageHeader title="Account and security" :description="user?.email" />
   <ErrorNote :message="loadError" />
+  <PageLoading v-if="!account && !loadError" />
   <div v-if="account" class="max-w-2xl space-y-3">
     <CalendarCard v-if="features.calendar" />
     <Card v-if="account.allowPasskeys">

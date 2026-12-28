@@ -113,7 +113,7 @@ func (l *ledger) takesExtra() bool {
 
 // canAsk reports whether a client can be asked for extra hours in a window.
 func (l *ledger) canAsk(w billing.Window) bool {
-	return l.takesExtra() && !l.closed(w.Last) && l.waiting() == nil && l.finalRate(w) > 0
+	return l.takesExtra() && !l.closed(w.Last) && !w.Elsewhere && l.waiting() == nil && l.finalRate(w) > 0
 }
 
 // finalRate is the overage rate on a window's last day.
@@ -264,6 +264,8 @@ func (a *App) askable(l *ledger, first billing.Month) (billing.Window, error) {
 		return w, err
 	case !ok || w.First.After(a.today().In()):
 		return w, invalid("Choose a period that has begun.")
+	case w.Elsewhere:
+		return w, conflict("%s was invoiced elsewhere, so there is nothing left to agree.", formatPeriod(w.First, w.Last))
 	case l.closed(w.Last):
 		return w, conflict("%s is closed, so there is nothing left to agree.", formatPeriod(w.First, w.Last))
 	case l.waiting() != nil:

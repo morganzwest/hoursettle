@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronDownIcon, PencilIcon } from '@lucide/vue'
-import { computed, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -19,7 +19,9 @@ import ExtraNote from '../components/ExtraNote.vue'
 import ForecastLine from '../components/ForecastLine.vue'
 import FormField from '../components/FormField.vue'
 import HoursBar from '../components/HoursBar.vue'
+import InvoicedFromField from '../components/InvoicedFromField.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import PrepaidPanel from '../components/PrepaidPanel.vue'
 import SettlementChart from '../components/SettlementChart.vue'
 import TermsDialog from '../components/TermsDialog.vue'
@@ -31,6 +33,7 @@ import type { AgreementDetail, ExtraRequest, InvoiceRef, MonthLine, Window } fro
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
+const route = useRoute()
 const path = '/agreements/' + props.id
 const { data: a, error: loadError, reload } = useLoad(() => api.get<AgreementDetail>(path))
 
@@ -44,6 +47,7 @@ const otherRequests = computed(() => a.value?.requests.filter((r) => !a.value!.w
 const running = (w: Window) => w.last >= today().slice(0, 7) && !w.months.at(-1)!.closed && !(a.value!.end && a.value!.end < today())
 
 function result(w: Window): string {
+  if (w.months.every((m) => m.elsewhere)) return 'Invoiced elsewhere.'
   if (!w.settled || running(w)) return `Settles at the end of ${monthName(w.last)}.`
   const parts: string[] = []
   if (w.parts.length) {
@@ -57,20 +61,27 @@ function result(w: Window): string {
   return parts.join(' ') || 'Exactly on target.'
 }
 
-type Panel = 'terms' | 'end' | 'allowance' | 'reopen' | 'delete'
+type Panel = 'terms' | 'end' | 'allowance' | 'from' | 'reopen' | 'delete'
 const panel = ref<Panel | null>(null)
 /** Lets each dialog close itself. */
 const showing = (p: Panel) => computed({ get: () => panel.value === p, set: (on) => (panel.value = on ? p : null) })
-const [terms, end, allowance, reopening, deleting] = [showing('terms'), showing('end'), showing('allowance'), showing('reopen'), showing('delete')]
-const form = reactive({ hours: '', end: '', month: '' })
+const [terms, end, allowance, invoicing, reopening, deleting] = [showing('terms'), showing('end'), showing('allowance'), showing('from'), showing('reopen'), showing('delete')]
+const form = reactive({ hours: '', end: '', month: '', from: null as string | null })
 const toppingUp = ref(false)
 const { busy, error, run } = useAction()
 
 function open(p: Panel, month?: MonthLine) {
-  Object.assign(form, { hours: short(month?.allowedMinutes ?? 0), end: a.value!.end ?? '', month: month?.month ?? '' })
+  Object.assign(form, { hours: short(month?.allowedMinutes ?? 0), end: a.value!.end ?? '', month: month?.month ?? '', from: a.value!.invoicedFrom ?? null })
   error.value = ''
   panel.value = p
 }
+/** Until a month is closed, it can still turn out that the first ones were invoiced before. */
+const canMove = computed(() => !!a.value && can('billing') && a.value.kind !== 'fixed' && !a.value.prepaid && a.value.firstOpen === a.value.start.slice(0, 7) && a.value.start.slice(0, 7) < today().slice(0, 7))
+watch(canMove, (now) => {
+  if (!now || route.query.invoicing === undefined) return
+  open('from') // another page sent them here to say so
+  void router.replace({ query: {} })
+})
 const act = (action: () => Promise<unknown>) =>
   run(async () => {
     await action()
@@ -132,13 +143,14 @@ const deletes = computed(() => {
 })
 const remove = async () => {
   await api.delete(path)
-  await router.push(`/clients/${a.value!.clientId}?tab=retainers`)
+  await router.push(`/clients/${a.value!.clientId}?tab=agreements`)
 }
 </script>
 
 <template>
   <PageHeader v-if="!a" title="Agreement" :trail="[['/clients', 'Clients']]" />
   <ErrorNote :message="loadError" />
+  <PageLoading v-if="!a && !loadError" />
   <template v-if="a">
     <PageHeader :title="a.name" :trail="[['/clients', 'Clients'], [`/clients/${a.clientId}`, a.clientName]]">
       <template #description>{{ describe(a) }}. Started {{ longDate(a.start) }}{{ a.end ? `, ${a.end < today() ? 'ended' : 'ends'} ${longDate(a.end)}` : '' }}.</template>
@@ -150,6 +162,7 @@ const remove = async () => {
           <DropdownMenuContent align="end" :collision-padding="12" class="w-48">
             <DropdownMenuItem v-if="a.kind !== 'fixed' && !a.prepaid" class="sm:hidden" @select="router.push(`/agreements/${a.id}/other-terms`)">Try other terms</DropdownMenuItem>
             <DropdownMenuItem @select="open('end')">{{ a.end ? 'Change end date' : 'Set end date' }}</DropdownMenuItem>
+            <DropdownMenuItem v-if="canMove" @select="open('from')">First month to invoice</DropdownMenuItem>
             <DropdownMenuItem v-if="a.canReopen" @select="open('reopen')">Reopen {{ monthName(lastClosed) }}</DropdownMenuItem>
             <DropdownMenuItem v-if="unused" variant="destructive" @select="open('delete')">Delete</DropdownMenuItem>
           </DropdownMenuContent>
@@ -195,8 +208,8 @@ const remove = async () => {
               <TableBody>
                 <TableRow v-if="w.carriedInMinutes"><TableCell class="pl-0">Carried in</TableCell><TableCell class="max-sm:hidden" /><TableCell colspan="2" /><TableCell class="text-right">{{ signed(-w.carriedInMinutes) }}</TableCell></TableRow>
                 <TableRow v-for="m in w.months" :key="m.month">
-                  <TableCell class="pl-0">{{ monthName(m.month) }}<Badge v-if="m.closed" variant="secondary" class="ml-2 max-sm:hidden">Closed</Badge></TableCell>
-                  <TableCell v-if="a.kind !== 'payg'" class="text-right" :class="{ 'max-sm:hidden': measured }">{{ money(m.feePence) }}</TableCell>
+                  <TableCell class="pl-0">{{ monthName(m.month) }}<Badge v-if="m.closed" variant="secondary" class="ml-2 max-sm:hidden">Closed</Badge><span v-if="m.elsewhere" class="ml-2 text-xs text-muted-foreground max-sm:hidden">Invoiced elsewhere</span></TableCell>
+                  <TableCell v-if="a.kind !== 'payg'" class="text-right" :class="{ 'max-sm:hidden': measured }">{{ m.elsewhere ? '' : money(m.feePence) }}</TableCell>
                   <TableCell v-if="measured" class="text-right">
                     <template v-if="m.closed || !can('billing')">{{ short(m.allowedMinutes) }}</template>
                     <Button v-else variant="ghost" size="xs" class="-mr-2" :aria-label="`Change the hours allowed in ${monthName(m.month)}, now ${short(m.allowedMinutes)}`" @click="open('allowance', m)">
@@ -212,6 +225,7 @@ const remove = async () => {
                 </TableRow>
               </TableBody>
             </Table>
+            <p v-if="w.months.some((m) => m.elsewhere) && !w.months.every((m) => m.elsewhere)" class="mt-2 text-xs text-muted-foreground">Months before {{ longMonth(a.invoicedFrom!) }} were invoiced elsewhere.{{ measured ? ' Their hours count here.' : '' }}</p>
             <p v-if="w.months.some((m) => a!.overrides[m.month] !== undefined)" class="mt-2 text-xs text-muted-foreground">* Set by hand.</p>
           </div>
           <div v-if="requestsIn(w).length" class="space-y-2" :class="{ 'xl:col-span-2': measured }">
@@ -263,6 +277,13 @@ const remove = async () => {
           <Button v-if="a.overrides[form.month] !== undefined" type="button" variant="outline" :disabled="busy" @click="act(() => api.put(path + '/allowance', { month: form.month, minutes: null }))">Use the agreed hours</Button>
           <Button :disabled="busy">Save hours</Button>
         </DialogFooter>
+      </form>
+    </AppDialog>
+    <AppDialog v-model:open="invoicing" title="First month to invoice" description="For an agreement that was running, and invoiced, before it was added here.">
+      <form class="space-y-4" @submit.prevent="act(() => api.put(path + '/invoiced-from', { month: form.from }))">
+        <InvoicedFromField v-model="form.from" :start="a.start" :end="a.end" :counts="a.kind !== 'retainer'" />
+        <ErrorNote :message="error" />
+        <DialogFooter><Button :disabled="busy">Save</Button></DialogFooter>
       </form>
     </AppDialog>
     <ConfirmDialog

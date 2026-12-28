@@ -389,7 +389,7 @@ func TestOneInvoiceForEverything(t *testing.T) {
 	// Names have their months when they differ.
 	d.combine(third, 204, id)
 	row := at(d.get("/api/invoices"), 0)
-	w.expect("name", at(row, "agreementName"), "Support February 2026, Advice February 2026, Support January 2026 and Advice January 2026")
+	w.expect("name", at(row, "agreementName"), "Support January 2026, Support February 2026, Advice January 2026 and Advice February 2026")
 	w.expect("month", at(row, "month"), nil)
 	w.expect("hidden", at(row, "hidden"), true)
 

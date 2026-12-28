@@ -386,3 +386,16 @@ func TestKeysSeeNoCosts(t *testing.T) {
 		}
 	}
 }
+
+// A deposit can be dated before its invoice. It was paid as fast as can be, and
+// must not make the others look faster.
+func TestADepositBeforeTheInvoice(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		_, invoice := o.owed()
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid, i.PaidOn = i.Total, "2026-03-12" })
+		o.later(61 * time.Minute)
+		o.state("paid", invoice, "paid sent paid")
+		o.expect("its own date", at(o.priya.get("/api/invoices/"+invoice), "paidOn"), "2026-03-12")
+		o.expect("days to pay", at(o.priya.get("/api/reports/invoices?from=2026-04-01&to=2026-04-30"), "daysToPay"), 0)
+	})
+}

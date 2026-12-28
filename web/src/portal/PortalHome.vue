@@ -90,10 +90,10 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
       <CardContent class="space-y-4">
         <ErrorNote :message="timeError" />
         <div class="grid gap-x-8 gap-y-3" :class="{ 'sm:grid-cols-2': time.people }">
-          <dl v-for="[title, rows] in [['Projects', time.projects], ['People', time.people]] as const" v-show="rows?.length" :key="title">
-            <div class="mb-1 text-xs text-muted-foreground">{{ title }}</div>
-            <div v-for="r in rows" :key="r.name" class="flex justify-between gap-3 border-t py-1.5"><dt>{{ r.name }}</dt><dd>{{ clock(r.minutes) }}</dd></div>
-          </dl>
+          <section v-for="[title, rows] in [['Projects', time.projects], ['People', time.people]] as const" v-show="rows?.length" :key="title" :aria-label="title">
+            <p class="mb-1 text-xs text-muted-foreground">{{ title }}</p>
+            <dl><div v-for="r in rows" :key="r.name" class="flex justify-between gap-3 border-t py-1.5"><dt>{{ r.name }}</dt><dd>{{ clock(r.minutes) }}</dd></div></dl>
+          </section>
         </div>
         <Table v-if="time.entries">
           <TableHeader>

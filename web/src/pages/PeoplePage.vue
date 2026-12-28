@@ -16,6 +16,7 @@ import CopyField from '../components/CopyField.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import PersonAvatar from '../components/PersonAvatar.vue'
 import TextField from '../components/TextField.vue'
 import { shortDate } from '../format'
@@ -92,6 +93,7 @@ const cancelInvite = async (id: number) => {
     <Button v-if="can('admin')" @click="startInvite"><PlusIcon />Invite someone</Button>
   </PageHeader>
   <ErrorNote class="mb-3" :message="loadError || error" />
+  <PageLoading v-if="!data && !loadError" />
   <template v-if="data">
     <Card class="py-1">
       <CardContent>

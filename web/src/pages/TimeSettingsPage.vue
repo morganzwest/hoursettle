@@ -12,7 +12,9 @@ import AppSelect from '../components/AppSelect.vue'
 import DatePicker from '../components/DatePicker.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
+import LeaveGuard from '../components/LeaveGuard.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import SwitchField from '../components/SwitchField.vue'
 import TextField from '../components/TextField.vue'
 import { clock, dayMonth, monday, parseTime } from '../format'
@@ -94,7 +96,9 @@ const refused = (hours: string) => (hoursError.value && wrong(hours) ? { 'aria-i
   <PageHeader title="Time settings" description="Get time logged and checked before it is billed. Turn on what suits your company.">
     <Button v-if="panel" form="time-settings" :disabled="busy || !changed">Save changes</Button>
   </PageHeader>
+  <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
+  <PageLoading v-if="!panel && !loadError" />
   <form v-if="panel" id="time-settings" class="grid items-start gap-3 *:min-w-0 lg:grid-cols-2" @submit.prevent="save">
     <div class="space-y-3">
       <Card>

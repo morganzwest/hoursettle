@@ -9,7 +9,9 @@ import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyField from '../components/CopyField.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import LeaveGuard from '../components/LeaveGuard.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import SwitchField from '../components/SwitchField.vue'
 import TextField from '../components/TextField.vue'
 import { moment } from '../format'
@@ -60,7 +62,9 @@ const status = computed(() => {
   <PageHeader title="Online payment" description="Lets clients pay an invoice from the portal, through your own Stripe account.">
     <Button v-if="panel" form="payment" :disabled="busy || !(changed || again)">{{ again ? 'Check again' : 'Save changes' }}</Button>
   </PageHeader>
+  <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || (error === panel?.problem ? '' : error)" class="mb-3" />
+  <PageLoading v-if="!panel && !loadError" />
   <template v-if="panel">
     <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>{{ panel.enabled ? 'Online payment is stopped' : 'Online payment cannot be turned on yet' }}</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
     <Alert v-else-if="panel.enabled && panel.problem" variant="destructive" class="mb-3"><CircleAlertIcon /><AlertTitle>Clients cannot pay at the moment</AlertTitle><AlertDescription>{{ panel.problem }}</AlertDescription></Alert>
@@ -89,12 +93,12 @@ const status = computed(() => {
         <CardContent>
           <ol class="space-y-4">
             <li>
-              <h3 class="font-medium">1. Make a key</h3>
+              <h2 class="font-medium">1. Make a key</h2>
               <p class="text-muted-foreground">In Stripe, find API keys and create a restricted key. Give it Write for Checkout Sessions and nothing else. Stripe shows it only once, so keep it somewhere safe until it is saved here.</p>
             </li>
             <li class="space-y-2">
               <div>
-                <h3 class="font-medium">2. Add a webhook</h3>
+                <h2 class="font-medium">2. Add a webhook</h2>
                 <p class="text-muted-foreground">Find Webhooks in Stripe and add an endpoint with this address, so that Stripe can say when an invoice is paid.</p>
               </div>
               <CopyField label="Address" :value="panel.webhook" />
@@ -104,7 +108,7 @@ const status = computed(() => {
               </div>
             </li>
             <li>
-              <h3 class="font-medium">3. Paste both here</h3>
+              <h2 class="font-medium">3. Paste both here</h2>
               <p class="text-muted-foreground">Paste the key and the webhook's signing secret, turn it on and save. You choose the ways to pay in Stripe. Refunds are made there too.</p>
             </li>
           </ol>

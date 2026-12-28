@@ -210,7 +210,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     <Card v-if="kind === 'time'">
       <CardHeader><CardTitle>How to save it</CardTitle></CardHeader>
       <CardContent class="space-y-4">
-        <FormField v-slot="{ id, hintId }" label="Already billed up to" hint="Time up to this day is saved as not billable, so nobody is charged again.">
+        <FormField v-slot="{ id, hintId }" label="Already billed up to" hint="Time up to this day is not charged again.">
           <DatePicker :id="id" v-model="options.billedTo" :max="today()" :aria-describedby="hintId" optional placeholder="None of it" class="sm:max-w-60" />
         </FormField>
         <SwitchField
@@ -221,6 +221,13 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
           v-if="can('admin') && (preview.canAdd || options.addPeople)" v-model="options.addPeople" label="Add the people who are missing"
           :hint="options.addPeople && preview.newPeople.length ? `Adds ${preview.newPeople.join(', ')}. They cannot sign in unless you turn their accounts on.` : 'They are added as people who have left. They cannot sign in unless you turn their accounts on.'"
         />
+        <div v-if="preview.willAsk.length" class="rounded-lg border px-3 py-2">
+          <p class="font-medium">These agreements would still be invoiced for those months</p>
+          <p class="text-muted-foreground">The fee, and any other time over, of a month that is not closed is still charged. If the whole month was invoiced already, set the first month to invoice here, then choose the file again.</p>
+          <ul class="mt-1">
+            <li v-for="b in preview.willAsk" :key="b.id" class="wrap-anywhere"><RouterLink :to="`/agreements/${b.id}?invoicing`" class="underline underline-offset-4">{{ b.agreement }}</RouterLink>: {{ b.from === b.to ? longMonth(b.from) : `${longMonth(b.from)} to ${longMonth(b.to)}` }}</li>
+          </ul>
+        </div>
         <div v-for="[title, about, list] in oldTime" :key="title" class="rounded-lg border px-3 py-2">
           <p class="font-medium">{{ title }}</p>
           <p class="text-muted-foreground">{{ about }}</p>

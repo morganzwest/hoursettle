@@ -756,32 +756,42 @@ func (a *App) unapproved(ctx context.Context, q *store.Queries, agreement int64,
 	return out, s.Approval == approvalBlock && len(out) > 0, err
 }
 
-// checkMonth adds what approval has to say about a month to close.
-func (a *App) checkMonth(ctx context.Context, item *MonthEndItem) error {
+// checkMonths adds what approval has to say about months to close.
+func (a *App) checkMonths(ctx context.Context, items []MonthEndItem) error {
 	s, err := a.q.GetTimeSettings(ctx)
 	if err != nil || s.Approval == approvalOff {
 		return err
 	}
-	if item.Unapproved, item.Blocked, err = a.unapproved(ctx, a.q, item.Agreement.ID, item.Month); err != nil {
-		return err
-	}
-	first, last := item.Month.First().Time(), item.Month.Last().Time()
-	for _, start := range []time.Time{item.Agreement.Start.Time(), s.ApprovalFrom} {
-		if start.After(first) {
-			first = start
+	var ask store.ListUnsubmittedParams
+	byAgreement := map[int64]*MonthEndItem{}
+	for i := range items {
+		item := &items[i]
+		if item.Unapproved, item.Blocked, err = a.unapproved(ctx, a.q, item.Agreement.ID, item.Month); err != nil {
+			return err
 		}
-	}
-	for _, end := range []*billing.Date{item.Agreement.End, new(a.today())} {
-		if end != nil && end.Time().Before(last) {
-			last = end.Time()
+		first, last := item.Month.First().Time(), item.Month.Last().Time()
+		for _, start := range []time.Time{item.Agreement.Start.Time(), s.ApprovalFrom} {
+			if start.After(first) {
+				first = start
+			}
 		}
+		for _, end := range []*billing.Date{item.Agreement.End, new(a.today())} {
+			if end != nil && end.Time().Before(last) {
+				last = end.Time()
+			}
+		}
+		if first.After(last) {
+			continue
+		}
+		byAgreement[item.Agreement.ID] = item
+		ask.AgreementIds, ask.FirstDays, ask.LastDays = append(ask.AgreementIds, item.Agreement.ID), append(ask.FirstDays, first), append(ask.LastDays, last)
 	}
-	if first.After(last) {
+	if len(ask.AgreementIds) == 0 {
 		return nil
 	}
-	rows, err := a.q.ListUnsubmitted(ctx, store.ListUnsubmittedParams{AgreementID: item.Agreement.ID, FirstDay: first, LastDay: last})
+	rows, err := a.q.ListUnsubmitted(ctx, ask) // all at once, as it is slow to ask for each
 	for _, r := range rows {
-		w := personWeek(r.ID, r.Name, r.FirstDay, r.Status)
+		item, w := byAgreement[r.AgreementID], personWeek(r.ID, r.Name, r.FirstDay, r.Status)
 		if !slices.ContainsFunc(item.Unapproved, func(u PersonWeek) bool { return u.UserID == w.UserID && u.First == w.First }) {
 			item.Unsubmitted = append(item.Unsubmitted, w)
 		}

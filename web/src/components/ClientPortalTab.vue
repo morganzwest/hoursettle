@@ -15,6 +15,7 @@ import AppDialog from './AppDialog.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import CopyField from './CopyField.vue'
 import ErrorNote from './ErrorNote.vue'
+import LeaveGuard from './LeaveGuard.vue'
 import PortalViewForm from './PortalViewForm.vue'
 import SwitchField from './SwitchField.vue'
 import TextField from './TextField.vue'
@@ -84,6 +85,7 @@ const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.e
 </script>
 
 <template>
+  <LeaveGuard :changed="!!changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
   <p v-if="portal && !portal.companyOn" class="mb-3 rounded-lg bg-muted px-3 py-2">
     The client portal is off for the whole company, so nobody can use it yet.

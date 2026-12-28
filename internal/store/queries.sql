@@ -1471,32 +1471,42 @@ WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in = sqlc.arg(month)
   AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= sqlc.arg(starts)::date)
 ORDER BY 3, 2, 1;
 
--- People on an agreement's projects with a week in the month they have not
--- submitted. A week whose billable time is all in closed months is finished.
--- Projects move on to an agreement that takes over, and to any after that.
+-- People on the projects of some agreements, each with days to look at, who have
+-- not submitted a week in them. A week whose billable time is all in closed
+-- months is finished. Projects move on to an agreement that takes over, and to
+-- any after that.
 -- name: ListUnsubmitted :many
-WITH RECURSIVE later AS (
-    SELECT g.id FROM agreements g WHERE g.id = sqlc.arg(agreement_id)::bigint
-    UNION ALL SELECT g.id FROM agreements g JOIN later ON g.replaces_id = later.id
+WITH RECURSIVE asked AS (
+    SELECT unnest(sqlc.arg(agreement_ids)::bigint[]) AS id, unnest(sqlc.arg(first_days)::date[]) AS first_day, unnest(sqlc.arg(last_days)::date[]) AS last_day
+), later AS (
+    SELECT k.id AS asked, k.id FROM asked k
+    UNION ALL SELECT l.asked, g.id FROM agreements g JOIN later l ON g.replaces_id = l.id
+), weeks AS (
+    SELECT k.id AS asked, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day, max(d.day)::date AS last_workday
+    FROM asked k CROSS JOIN generate_series(k.first_day::timestamp, k.last_day::timestamp, interval '1 day') AS d(day)
+    WHERE extract(isodow FROM d.day) < 6
+    GROUP BY 1, 2
+), expected AS (
+    SELECT DISTINCT l.asked, m.user_id, w.first_day
+    FROM later l
+    JOIN projects p ON p.agreement_id = l.id AND p.active
+    JOIN project_members m ON m.project_id = p.id
+    JOIN users u ON u.id = m.user_id AND u.active
+    JOIN weeks w ON w.asked = l.asked AND w.last_workday >= greatest(u.created_at::date, m.added_on)
+), finished AS (
+    SELECT t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day
+    FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+    WHERE t.agreement_id IS NOT NULL AND t.worked_on BETWEEN (SELECT min(w.first_day) FROM weeks w) AND (SELECT max(w.first_day) + 6 FROM weeks w)
+    GROUP BY 1, 2 HAVING bool_and(x.month IS NOT NULL)
 )
-SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day,
-    coalesce((SELECT s.status FROM timesheets s WHERE s.user_id = u.id
-        AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date), 'open')::text AS status
-FROM projects p
-JOIN project_members m ON m.project_id = p.id
-JOIN users u ON u.id = m.user_id
-CROSS JOIN generate_series(sqlc.arg(first_day)::date::timestamp, sqlc.arg(last_day)::date::timestamp, interval '1 day') AS d(day)
-WHERE p.agreement_id IN (SELECT id FROM later) AND p.active AND u.active AND extract(isodow FROM d.day) < 6
-  AND d.day >= greatest(u.created_at::date, m.added_on)
-  AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
-  AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
-      AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
-  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
-      WHERE t.user_id = u.id AND t.agreement_id IS NOT NULL
-        AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
-            AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
-      HAVING bool_and(x.month IS NOT NULL))
-ORDER BY 1, 2, 4;
+SELECT e.asked::bigint AS agreement_id, lower(u.name) AS sorted, u.id, u.name, e.first_day::date AS first_day, coalesce(s.status, 'open')::text AS status
+FROM expected e
+JOIN users u ON u.id = e.user_id
+LEFT JOIN timesheets s ON s.user_id = e.user_id AND s.first_day = e.first_day
+LEFT JOIN finished f ON f.user_id = e.user_id AND f.first_day = e.first_day
+WHERE f.user_id IS NULL AND coalesce(s.status, 'open') NOT IN ('submitted', 'approved')
+  AND NOT EXISTS (SELECT 1 FROM expected_hours h WHERE h.user_id = e.user_id AND h.week_minutes = 0)
+ORDER BY 1, 2, 3, 5;
 
 -- name: MinutesByDay :many
 SELECT worked_on, sum(minutes)::bigint AS minutes FROM time_entries

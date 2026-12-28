@@ -119,6 +119,9 @@ func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 			closed = append(closed, item)
 		}
 	}
+	if err := a.checkMonths(ctx, out.Items); err != nil {
+		return out, err
+	}
 	out.Items = append(out.Items, closed...)
 	rows, err := a.q.ListUninvoiced(ctx, a.today().AddDays(-400).Time())
 	for _, r := range rows {
@@ -188,7 +191,7 @@ func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (Mon
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return item, err
 	}
-	return item, a.checkMonth(ctx, &item)
+	return item, nil
 }
 
 // CloseInput closes one month of an agreement.

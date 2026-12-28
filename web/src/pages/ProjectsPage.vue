@@ -11,6 +11,7 @@ import AppSelect from '../components/AppSelect.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import ProjectDialog from '../components/ProjectDialog.vue'
 import { can } from '../session'
 import type { People, Project } from '../types'
@@ -38,6 +39,7 @@ function open(p?: Project) {
     <Button v-if="can('billing')" @click="open()"><PlusIcon />Add project</Button>
   </PageHeader>
   <ErrorNote :message="error" />
+  <PageLoading v-if="!projects && !error" />
   <EmptyState v-if="projects && !projects.length" title="No projects yet" :description="can('billing') ? 'Add a project so people have something to log time to.' : 'Ask a manager to add you to one.'">
     <Button v-if="can('billing')" @click="open()"><PlusIcon />Add project</Button>
   </EmptyState>

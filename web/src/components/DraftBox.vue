@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { api, useAction } from '../api'
-import { longMonth, money } from '../format'
+import { listed, longMonth, money } from '../format'
+import { can } from '../session'
 import { partLabel } from '../invoices'
 import type { Invoice, InvoicePart, InvoiceRef } from '../types'
 import CombineDialog from './CombineDialog.vue'
@@ -16,7 +17,7 @@ import ErrorNote from './ErrorNote.vue'
 import InvoicePortalSwitch from './InvoicePortalSwitch.vue'
 
 // Above a draft: what needs doing, what is on it, and its switches.
-const props = defineProps<{ invoice: Invoice }>()
+const props = defineProps<{ invoice: Invoice; lacks: string[] }>()
 const emit = defineEmits<{ changed: [] }>()
 const router = useRouter()
 const id = useId()
@@ -47,6 +48,7 @@ const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${prop
 <template>
   <div class="mx-auto mb-3 max-w-3xl space-y-2 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden">
     <p v-if="invoice.problem" class="text-destructive">{{ invoice.problem }} <RouterLink v-if="invoice.parts.some((p) => p.waiting)" to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
+    <p v-if="lacks.length" class="text-over-text">It does not say {{ listed(lacks) }}.{{ invoice.taxRateBasisPoints ? '' : ' It charges no tax either.' }} <RouterLink v-if="can('admin')" to="/settings" class="underline underline-offset-4">Fill in your company’s details</RouterLink><template v-else>Ask an admin to fill in the company’s details.</template></p>
     <p v-if="invoice.unclosed?.length">{{ invoice.unclosed.join('; ') }} {{ invoice.unclosed.length === 1 ? 'is' : 'are' }} not closed yet. <RouterLink to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
     <div v-if="others.length" class="flex items-center justify-between gap-4">
       <p>{{ invoice.buyerName }} has {{ others.length === 1 ? 'another draft' : `${others.length} other drafts` }}, for {{ money(others.reduce((n, o) => n + o.subtotalPence, 0)) }}{{ before }}.</p>

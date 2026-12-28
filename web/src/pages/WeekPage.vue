@@ -394,7 +394,7 @@ const remove = () =>
               <Button type="button" variant="destructive" size="sm" :disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined" @click="remove">Delete this entry</Button>
             </template>
             <Button v-else-if="form.meeting" type="button" variant="outline" size="sm" @click="cancel">Cancel</Button>
-            <span v-if="!form.id && projects && !options.length">You are not on any projects yet. Ask a manager to add you to one.</span>
+            <span v-if="!form.id && projects && !options.length"><template v-if="can('billing')">There are no projects yet. <RouterLink to="/projects" class="underline underline-offset-4">Add one</RouterLink> to log time to it.</template><template v-else>You are not on any projects yet. Ask a manager to add you to one.</template></span>
           </div>
           <ErrorNote class="col-span-full" :message="error" />
         </CardContent>

@@ -656,7 +656,8 @@ func (a *App) ReportInvoices(ctx context.Context, f TimeFilter) (InvoiceReport, 
 			c.Paid += i.Total
 			out.Paid += i.Total
 			if i.PaidOn != nil {
-				days += int(i.PaidOn.Time().Sub(i.IssuedOn.Time()).Hours() / 24)
+				// A deposit can come before the invoice, which is as quick as it gets.
+				days += max(0, int(i.PaidOn.Time().Sub(i.IssuedOn.Time()).Hours()/24))
 				paid++
 			}
 		}

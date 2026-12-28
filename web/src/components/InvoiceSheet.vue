@@ -29,7 +29,7 @@ const owed = computed(() => props.inv.status === 'draft' || (props.inv.status ==
 </script>
 
 <template>
-<Card class="mx-auto block max-w-3xl p-5 sm:p-8 print:max-w-none print:p-0 print:ring-0">
+<Card class="mx-auto block max-w-3xl p-5 max-[23rem]:p-3.5 sm:p-8 print:max-w-none print:p-0 print:ring-0">
   <header class="mb-6 flex flex-wrap justify-between gap-6 print:flex-nowrap">
     <div>
       <h2 class="flex items-center gap-3 text-xl font-semibold tracking-tight">
@@ -66,7 +66,7 @@ const owed = computed(() => props.inv.status === 'draft' || (props.inv.status ==
   <p v-if="inv.note" class="mt-4 break-inside-avoid whitespace-pre-line wrap-anywhere">{{ inv.note }}</p>
   <section v-for="{ part, s, heading } in hours" :key="inv.parts.indexOf(part)" class="mt-7 break-inside-avoid">
     <h2 class="mb-1 font-medium">{{ heading }}</h2>
-    <Table>
+    <Table class="max-sm:[&_td]:px-1 max-sm:[&_td:first-child]:pl-0 max-sm:[&_td:first-child]:whitespace-normal max-sm:[&_td:last-child]:pr-0 max-sm:[&_th]:px-1 max-sm:[&_th:first-child]:pl-0 max-sm:[&_th:last-child]:pr-0">
       <TableHeader>
         <TableRow class="hover:bg-transparent"><TableHead class="pl-0">Month</TableHead><TableHead class="text-right">Allowed</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="pr-0 text-right">Difference</TableHead></TableRow>
       </TableHeader>

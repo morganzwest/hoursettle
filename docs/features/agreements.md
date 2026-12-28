@@ -80,6 +80,14 @@ It works if:
 45. In the portal, a client who can see hours left sees them, and when they expire. If open months are hidden, work is counted to the end of last month. Hours that have expired since are gone all the same.
 46. Reports list prepaid hours apart from monthly agreements: added, used, expired and left, and their price before any discount. On the Profit page a top-up counts in the month its invoice was issued, and the work in the months it was done, as for a fixed price. The page says when those are not the same.
 
+### Agreements that were already running
+
+47. An agreement can be older than Hoursettle. If it starts in an earlier month, the form asks for the **first month to invoice here**. The months before it were invoiced somewhere else, so nothing is charged for them.
+48. Their hours still count. If averaging runs from January to March and March is the first month invoiced here, the time of January and February is part of what March settles. So that time can be logged or imported as billable, and it is not charged by itself.
+49. Those months need no closing. Closing the first month invoiced here closes them too, and the invoice has the fee of that month only. A period that ended before it was settled elsewhere, so hours over in it are not charged. Unused ones carry on if the agreement carries them, which is another reason to bring the old time in.
+50. It can be changed from the agreement's menu until a month has been closed. Month end and Import point to it when they come across months that look as if they were invoiced already.
+51. Reports leave those months out, because what they earned is not known here. The Profit page says how many there are, as their cost is counted.
+
 ## Left out
 
 - Stopping people from logging time when hours run out.

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { api, keepFocus, useAction, useLoad } from '../api'
 import { dayMonth, invoiceNumber, listed, mediumDate, money, today, weekday } from '../format'
+import { failedToLoad, type Notice } from '../notices'
 import { can } from '../session'
 import type { EmailStatus } from '../types'
 import AppDialog from './AppDialog.vue'
@@ -11,9 +12,8 @@ import ErrorNote from './ErrorNote.vue'
 
 // On the list of invoices: email that is not getting through, and reminders
 // that are about to go, in case somebody has already paid.
-const emit = defineEmits<{ changed: []; failed: [ids: number[]] }>()
-const most = 5
-const { data: status, reload } = useLoad(async () => {
+const emit = defineEmits<{ changed: []; failed: [ids: number[]]; notices: [list: Notice[]] }>()
+const { data: status, error: loadError, reload } = useLoad(async () => {
   const s = await api.get<EmailStatus>('/email-status')
   emit('failed', s.failed.map((f) => f.id))
   return s
@@ -30,24 +30,20 @@ const settle = (id: number, paid: boolean) =>
     keepFocus()
     if (paid) emit('changed')
   })
+const notices = computed(() => {
+  if (!status.value) return [failedToLoad('email', 'Email', reload)]
+  const { problem, failed, next, nextOn } = status.value
+  const list: Notice[] = []
+  if (problem) list.push({ key: 'email', rank: 2, bad: true, text: `Email is not getting through. ${problem}${can('admin') ? '' : ' Tell an admin.'}`, ...(can('admin') && { label: 'Email settings', to: '/email' }) })
+  if (failed.length) list.push({ key: 'failed', rank: 4, bad: true, text: 'Not emailed to everybody:', links: failed })
+  if (next.length) list.push({ key: 'reminders', rank: 6, text: `${next.length === 1 ? 'A reminder goes' : `${next.length} reminders go`} out ${day(nextOn!)}. Has anybody paid already?`, label: next.length === 1 ? 'Check it' : 'Check them', act: () => (open.value = true) })
+  return list
+})
+watch([status, loadError], () => emit('notices', notices.value))
 const day = (d: string) => (d === today() ? 'today' : `on ${weekday(d)} ${dayMonth(d)}`)
 </script>
 
 <template>
-  <div v-if="status && (status.problem || status.failed.length || status.next.length)" class="mb-3 space-y-2 text-sm">
-    <div v-if="status.problem" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
-      <p class="text-destructive">Email is not getting through. {{ status.problem }} {{ can('admin') ? '' : 'Tell an admin.' }}</p>
-      <Button v-if="can('admin')" variant="outline" size="sm" as-child><RouterLink to="/email">Email settings</RouterLink></Button>
-    </div>
-    <p v-if="status.failed.length" class="rounded-lg border bg-card px-3 py-2 text-destructive">
-      Not emailed to everybody:
-      <template v-for="(f, i) in status.failed.slice(0, most)" :key="f.id">{{ i ? ', ' : '' }}<RouterLink :to="`/invoices/${f.id}`" class="font-medium underline underline-offset-4">{{ invoiceNumber(f.number) }}</RouterLink></template>{{ status.failed.length > most ? ` and ${status.failed.length - most} more` : '' }}.
-    </p>
-    <div v-if="status.next.length" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/50 px-3 py-2">
-      <p>{{ status.next.length === 1 ? 'A reminder goes' : `${status.next.length} reminders go` }} out {{ day(status.nextOn!) }}. <span class="text-muted-foreground">Has anybody paid already?</span></p>
-      <Button variant="outline" size="sm" @click="open = true">{{ status.next.length === 1 ? 'Check it' : 'Check them' }}</Button>
-    </div>
-  </div>
   <AppDialog v-if="status" v-model:open="open" title="Reminders about to go" description="Mark any that have been paid, so that nobody is chased by mistake." wide>
     <ul class="divide-y">
       <li v-for="r in status.next" :key="r.invoiceId" class="flex flex-wrap items-center justify-between gap-2 py-2">

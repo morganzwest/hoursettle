@@ -14,7 +14,9 @@ import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
+import LeaveGuard from '../components/LeaveGuard.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import SwitchField from '../components/SwitchField.vue'
 import TextField from '../components/TextField.vue'
 import { dayMonth, invoiceNumber, moment, weekday } from '../format'
@@ -125,7 +127,9 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
   <PageHeader title="Email" description="Sends invoices, invites and password links from your own address.">
     <Button v-if="panel" form="email" :disabled="busy || !changed">Save changes</Button>
   </PageHeader>
+  <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
+  <PageLoading v-if="!panel && !loadError" />
   <template v-if="panel">
     <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>{{ panel.enabled ? 'Email is stopped' : 'Email cannot be turned on yet' }}</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
     <Alert v-else-if="panel.problem" variant="destructive" class="mb-3"><CircleAlertIcon /><AlertTitle>Email is not getting through</AlertTitle><AlertDescription>{{ panel.problem }} Everything waits, for up to a day, and is tried again every few minutes.</AlertDescription></Alert>

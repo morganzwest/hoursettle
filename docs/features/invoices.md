@@ -1,10 +1,10 @@
 # Invoices
 
-A draft invoice can be changed before it goes, a client's retainers and projects can share one invoice, and a single invoice can be kept out of the client portal.
+A draft invoice can be changed before it goes, a client's agreements and projects can share one invoice, and a single invoice can be kept out of the client portal.
 
 ## Why
 
-Today a draft holds exactly what the month came to. A one-off charge, a goodwill discount or a line of explanation means making the invoice somewhere else. A client with a retainer and two projects gets three invoices, three emails and three reminders for one month. And the portal shows every invoice or none, so one that is still being talked over cannot wait.
+Today a draft holds exactly what the month came to. A one-off charge, a goodwill discount or a line of explanation means making the invoice somewhere else. A client with a monthly agreement and two projects gets three invoices, three emails and three reminders for one month. And the portal shows every invoice or none, so one that is still being talked over cannot wait.
 
 It works if:
 
