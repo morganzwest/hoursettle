@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,7 @@ type measure struct {
 	last      *billing.Date // the last day of the period, if it has one
 
 	allowed, used billing.Minutes
+	expired       billing.Minutes // prepaid hours that went unused, and are not in allowed
 }
 
 // reach sets the threshold. An allowance of no hours has none.
@@ -114,8 +116,8 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 	return out, nil
 }
 
-// prepaidMeasures counts from the latest top-up. Its date names the period, so
-// that voiding it and topping up again from the same day repeats nothing.
+// prepaidMeasures counts from the latest top-up. Its date and hours name the
+// period, so that voiding it and topping up again the same way repeats nothing.
 func (l *ledger) prepaidMeasures(today billing.Date) []measure {
 	p := l.prepaid(today)
 	if p.Since == nil {
@@ -124,14 +126,23 @@ func (l *ledger) prepaidMeasures(today billing.Date) []measure {
 	out := []measure{}
 	end := datePtr(l.row.EndDate)
 	if l.inForce(today) {
-		m := measure{period: "from " + p.Since.String(), last: end, allowed: p.Pool, used: p.Used}
+		var added billing.Minutes
+		for _, b := range p.Blocks {
+			if b.From == *p.Since {
+				added += b.Minutes
+			}
+		}
+		m := measure{period: "from " + p.Since.String() + ", " + formatMinutes(added), last: end, used: p.Used, expired: p.Expired}
+		// Only time sends an alert, so what expired since anybody last worked
+		// does not bring one closer.
+		m.allowed = p.Pool - p.Missed
 		m.reach()
 		if p.Over > 0 {
 			m.reached = 100
-		} else {
-			// Hours that expired were not used, so they do not count here.
-			m.allowed -= p.Expired
 		}
+		m.allowed = p.Pool - p.Expired
+		// That hours expired is for staff to tell the client.
+		m.staffOnly = p.Expired > 0
 		out = append(out, m)
 	}
 	expiring := map[billing.Date]billing.Minutes{}
@@ -165,25 +176,59 @@ const (
 	alertsHidden  = "hidden"  // the portal does not show them these hours
 )
 
-func (a *App) alertWay(ctx context.Context, q *store.Queries, s store.EmailSetting, client store.Client) (alertWay, error) {
+func (a *App) alertWay(s store.EmailSetting, client store.Client, p portal) alertWay {
 	on := s.Enabled && !s.Held && a.canSend() == nil && client.Active
 	w := alertWay{staff: on && s.StaffAlerts, client: alertsOff}
 	switch {
 	case !on || !s.ClientAlerts:
-		return w, nil
 	case client.AlertsPaused:
 		w.client = alertsPaused
-		return w, nil
 	case client.ContactEmail == "":
 		w.client = alertsNowhere
-		return w, nil
-	}
-	p, err := a.portal(ctx, q, client)
-	w.client = alertsOn
-	if p.open && !(p.view.HoursLeft && p.view.OpenMonths) {
+	case hidesHours(p):
 		w.client = alertsHidden
+	default:
+		w.client = alertsOn
 	}
-	return w, err
+	return w
+}
+
+// hidesHours reports whether a client's portal keeps the hours in an alert from
+// them. That was chosen for them, so it holds while the portal is off too.
+func hidesHours(p portal) bool {
+	return (p.enabled || p.own != nil) && !(p.view.HoursLeft && p.view.OpenMonths)
+}
+
+// hiddenHours counts the clients with hours to run out of that hidesHours is
+// true of.
+func (a *App) hiddenHours(ctx context.Context) (int, error) {
+	clients, err := a.q.ListClients(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	portalOf, err := a.portals(ctx, a.q)
+	if err != nil {
+		return 0, err
+	}
+	ledgers, err := a.ledgers(ctx, nil)
+	n := 0
+	for _, c := range clients {
+		p, err := portalOf(c)
+		if err != nil {
+			return 0, err
+		}
+		if c.Active && hidesHours(p) && slices.ContainsFunc(ledgers, func(l *ledger) bool {
+			return l.row.ClientID == c.ID && l.inForce(a.today()) && slices.Contains([]string{Monthly, Rollover, Averaged, Prepaid}, l.row.Kind)
+		}) {
+			n++
+		}
+	}
+	return n, err
+}
+
+func (a *App) alertWayOf(ctx context.Context, q *store.Queries, s store.EmailSetting, client store.Client) (alertWay, error) {
+	p, err := a.portal(ctx, q, client)
+	return a.alertWay(s, client, p), err
 }
 
 func (w alertWay) open(audience string) bool {
@@ -197,7 +242,7 @@ func (w alertWay) open(audience string) bool {
 type alertPlan struct {
 	add    []store.AddAlertParams
 	forget []int64 // no longer true, or overtaken by a higher one
-	skip   []int64
+	skip   []int64 // waiting, or queued and not gone yet
 	send   []store.HourAlert
 }
 
@@ -208,7 +253,7 @@ func (p alertPlan) empty() bool {
 // planAlerts compares what has been reached with what is already known. If
 // quiet, something other than time has just changed the figures, and whatever
 // that reached is left out for good.
-func (a *App) planAlerts(l *ledger, known []store.HourAlert, w alertWay, quiet bool) (alertPlan, error) {
+func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, quiet bool) (alertPlan, error) {
 	var p alertPlan
 	today, now := a.today(), a.now()
 	measures, err := l.measures(today)
@@ -224,14 +269,18 @@ func (a *App) planAlerts(l *ledger, known []store.HourAlert, w alertWay, quiet b
 			watched[m.period+audience] = true
 			var top int32
 			var waiting *store.HourAlert
-			for i, k := range known {
+			for _, row := range known {
+				k := row.HourAlert
 				if k.Period != m.period || k.Audience != audience {
 					continue
 				}
 				if k.State == alertWaiting {
-					waiting = &known[i]
+					waiting = &k
 				} else {
 					top = max(top, k.Threshold)
+				}
+				if quiet && row.Queued && m.reached > k.Threshold {
+					p.skip = append(p.skip, k.ID) // it would give the new figures
 				}
 			}
 			switch {
@@ -242,6 +291,9 @@ func (a *App) planAlerts(l *ledger, known []store.HourAlert, w alertWay, quiet b
 			case m.reached < waiting.Threshold:
 				p.forget = append(p.forget, waiting.ID)
 				waiting = nil
+			case quiet && m.reached > waiting.Threshold:
+				p.skip = append(p.skip, waiting.ID) // it would give the new figures
+				top, waiting = max(top, waiting.Threshold), nil
 			}
 			if waiting != nil && m.reached == waiting.Threshold || m.reached <= top {
 				if waiting != nil && !quiet && !waiting.DueAt.After(now) && (audience == forStaff || a.reminderHours()) {
@@ -270,8 +322,8 @@ func (a *App) planAlerts(l *ledger, known []store.HourAlert, w alertWay, quiet b
 			p.add = append(p.add, add)
 		}
 	}
-	for _, k := range known {
-		if k.State == alertWaiting && !watched[k.Period+k.Audience] {
+	for _, row := range known {
+		if k := row.HourAlert; k.State == alertWaiting && !watched[k.Period+k.Audience] {
 			p.skip = append(p.skip, k.ID)
 		}
 	}
@@ -289,7 +341,7 @@ func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, quiet
 	if err != nil {
 		return err
 	}
-	way, err := a.alertWay(ctx, q, s, client)
+	way, err := a.alertWayOf(ctx, q, s, client)
 	if err != nil {
 		return err
 	}
@@ -312,7 +364,7 @@ func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, quiet
 		}
 	}
 	for _, id := range p.skip {
-		if _, err := q.SettleAlert(ctx, store.SettleAlertParams{ID: id, State: alertSkipped}); err != nil {
+		if _, err := stopAlert(ctx, q, id); err != nil {
 			return err
 		}
 	}
@@ -327,6 +379,16 @@ func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, quiet
 		}
 	}
 	return nil
+}
+
+// stopAlert keeps an alert that has not gone yet from going, even if its email
+// is waiting for the mail server. It reports whether there was one.
+func stopAlert(ctx context.Context, q *store.Queries, id int64) (bool, error) {
+	n, err := q.SettleAlert(ctx, store.SettleAlertParams{ID: id, State: alertSkipped})
+	if err == nil && n == 0 {
+		n, err = q.CancelAlertEmail(ctx, id)
+	}
+	return n > 0, err
 }
 
 func (a *App) queueAlert(ctx context.Context, q *store.Queries, alert store.HourAlert, client store.Client) error {
@@ -386,35 +448,40 @@ func (a *App) checkAlerts(ctx context.Context) error {
 		return nil
 	}
 	defer a.wake() // there may be some to send
-	return a.lookAtAll(ctx)
+	return a.lookFor(ctx, nil)
 }
 
-// catchUp notes every threshold passed so far, as things stand. Call it before
-// a change that lets alerts out, so that those from before it stay out.
-func (a *App) catchUp(ctx context.Context) {
-	if err := safely(ctx, a.lookAtAll); err != nil && ctx.Err() == nil {
-		a.log.Error("could not check for alerts", "error", err)
-	}
+// catchUp notes every threshold that the given clients have passed so far, or
+// all of them if none are given, as things stand. Call it before a change that
+// lets alerts out, so that those from before it stay out.
+func (a *App) catchUp(ctx context.Context, clients ...int64) error {
+	return safely(ctx, func(ctx context.Context) error { return a.lookFor(ctx, clients) })
 }
 
-// lookAtAll brings every agreement's alerts up to date. A fault with one is
-// logged, and does not keep the others waiting.
-func (a *App) lookAtAll(ctx context.Context) error {
+// lookFor brings the alerts of some clients' agreements up to date, or of all
+// if clients is nil. A fault with one does not keep the others waiting.
+func (a *App) lookFor(ctx context.Context, ids []int64) error {
 	s, err := a.q.GetEmailSettings(ctx)
 	if err != nil {
 		return err
 	}
-	clients, err := a.q.ListClients(ctx, nil)
+	clients, err := a.q.ListClients(ctx, ids)
+	if err != nil {
+		return err
+	}
+	portalOf, err := a.portals(ctx, a.q)
 	if err != nil {
 		return err
 	}
 	ways := map[int64]alertWay{}
 	for _, c := range clients {
-		if ways[c.ID], err = a.alertWay(ctx, a.q, s, c); err != nil {
+		p, err := portalOf(c)
+		if err != nil {
 			return err
 		}
+		ways[c.ID] = a.alertWay(s, c, p)
 	}
-	ledgers, err := a.ledgers(ctx, nil)
+	ledgers, err := a.ledgers(ctx, ids)
 	if err != nil {
 		return err
 	}
@@ -422,6 +489,7 @@ func (a *App) lookAtAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var faults []error
 	for _, l := range ledgers {
 		err := safely(ctx, func(ctx context.Context) error {
 			p, err := a.planAlerts(l, known[l.row.ID], ways[l.row.ClientID], !l.row.AlertsReady)
@@ -435,20 +503,20 @@ func (a *App) lookAtAll(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err != nil {
-			a.log.Error("could not check an agreement for alerts", "agreement", l.row.ID, "error", err)
+			faults = append(faults, fmt.Errorf("alerts for agreement %d: %w", l.row.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(faults...)
 }
 
-func (a *App) alertsOf(ctx context.Context, ledgers []*ledger) (map[int64][]store.HourAlert, error) {
-	ids, out := []int64{}, map[int64][]store.HourAlert{}
+func (a *App) alertsOf(ctx context.Context, ledgers []*ledger) (map[int64][]store.ListAlertsRow, error) {
+	ids, out := []int64{}, map[int64][]store.ListAlertsRow{}
 	for _, l := range ledgers {
 		ids = append(ids, l.row.ID)
 	}
 	rows, err := a.q.ListAlerts(ctx, ids)
 	for _, r := range rows {
-		out[r.AgreementID] = append(out[r.AgreementID], r)
+		out[r.HourAlert.AgreementID] = append(out[r.HourAlert.AgreementID], r)
 	}
 	return out, err
 }
@@ -500,7 +568,7 @@ func (a *App) alertFits(ctx context.Context, s store.EmailSetting, e store.Email
 		}
 		return false, err
 	}
-	way, err := a.alertWay(ctx, a.q, s, n.client)
+	way, err := a.alertWayOf(ctx, a.q, s, n.client)
 	if err != nil || !way.open(n.row.Audience) {
 		return false, err
 	}
@@ -518,10 +586,13 @@ type ClientAlert struct {
 	ClientName    string       `json:"clientName"`
 	AgreementID   int64        `json:"agreementId"`
 	AgreementName string       `json:"agreementName"`
-	Threshold     int32        `json:"threshold"`
 	To            string       `json:"to"`
 	On            billing.Date `json:"on"`
 	CanStop       bool         `json:"canStop"`
+
+	// What it would say now.
+	Allowed billing.Minutes `json:"allowedMinutes"`
+	Used    billing.Minutes `json:"usedMinutes"`
 }
 
 // clientAlerts lists what the given clients are about to be sent, soonest
@@ -540,19 +611,33 @@ func (a *App) clientAlerts(ctx context.Context, u User, cards []ClientCard, ledg
 	if err != nil {
 		return out, states, err
 	}
+	portalOf, err := a.portals(ctx, a.q)
+	if err != nil {
+		return out, states, err
+	}
 	for _, c := range cards {
 		row := store.Client{ID: c.ID, Active: c.Active, ContactEmail: c.ContactEmail, AlertsPaused: c.AlertsPaused}
-		way, err := a.alertWay(ctx, a.q, s, row)
+		p, err := portalOf(row)
 		if err != nil {
 			return out, states, err
 		}
+		way := a.alertWay(s, row, p)
 		if states[c.ID] = way.client; way.client != alertsOn {
 			continue
 		}
 		for _, l := range ledgers[c.ID] {
-			for _, k := range known[l.row.ID] {
-				if k.Audience != forClient || k.State != alertWaiting {
+			for _, r := range known[l.row.ID] {
+				k := r.HourAlert
+				if k.Audience != forClient || k.State != alertWaiting && !r.Queued {
 					continue
+				}
+				measures, err := l.measures(a.today())
+				if err != nil {
+					return out, states, err
+				}
+				i := slices.IndexFunc(measures, func(m measure) bool { return m.period == k.Period && !m.staffOnly && m.reached > 0 })
+				if i < 0 {
+					continue // it will not go
 				}
 				on := billing.DateOf(k.DueAt.In(a.now().Location()))
 				if next := a.nextReminderDay(); on.Before(next) {
@@ -560,7 +645,8 @@ func (a *App) clientAlerts(ctx context.Context, u User, cards []ClientCard, ledg
 				}
 				out = append(out, ClientAlert{
 					ID: k.ID, ClientID: c.ID, ClientName: c.Name, AgreementID: l.row.ID, AgreementName: l.row.Name,
-					Threshold: k.Threshold, To: c.ContactEmail, On: on, CanStop: u.Can(ScopeBilling) || c.lookedAfterBy(u),
+					To: c.ContactEmail, On: on, CanStop: u.Can(ScopeBilling) || c.lookedAfterBy(u),
+					Allowed: measures[i].allowed, Used: measures[i].used,
 				})
 			}
 		}
@@ -576,18 +662,23 @@ func (c ClientCard) lookedAfterBy(u User) bool {
 // StopAlert keeps one alert from going to a client.
 func (a *App) StopAlert(ctx context.Context, u User, id int64) error {
 	gone := &Error{NotFound, "That alert has gone, or was already stopped."}
+	r, err := a.reach(ctx, u)
+	if err != nil {
+		return err
+	}
 	alert, err := a.q.GetAlert(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && alert.Audience != forClient {
 		return gone
 	} else if err != nil {
 		return err
 	}
+	// Before anything is locked, or takes long enough to notice.
+	if row, err := a.q.GetAgreement(ctx, alert.AgreementID); err != nil {
+		return missing(err, "agreement")
+	} else if !r.sees(row.Agreement.ClientID) {
+		return gone
+	}
 	return a.changeAgreement(ctx, alert.AgreementID, func(q *store.Queries, l *ledger) error {
-		if r, err := a.reach(ctx, u); err != nil {
-			return err
-		} else if !r.sees(l.row.ClientID) {
-			return gone
-		}
 		if !u.Can(ScopeBilling) {
 			links, err := q.ListClientTeams(ctx)
 			if err != nil {
@@ -599,11 +690,11 @@ func (a *App) StopAlert(ctx context.Context, u User, id int64) error {
 				return &Error{Forbidden, "Only a manager, or whoever looks after this client, can stop it."}
 			}
 		}
-		n, err := q.SettleAlert(ctx, store.SettleAlertParams{ID: id, State: alertSkipped})
+		stopped, err := stopAlert(ctx, q, id)
 		if err != nil {
 			return err
 		}
-		if n == 0 {
+		if !stopped {
 			return conflict("It is too late: that alert has gone, or was already stopped.")
 		}
 		return a.record(ctx, q, AreaClients, "Stopped the email to %s about %d%% of %s", l.clientName, alert.Threshold, l.row.Name)

@@ -41,10 +41,17 @@ type Replay struct {
 	To        *billing.Month   `json:"to"`
 	Agreed    *ReplaySide      `json:"agreed"`
 	Other     *ReplaySide      `json:"other"`
-	// Billed is what was charged at the time, if every month is closed and it
-	// is not what the terms come to.
-	Billed      *billing.Pence `json:"billedPence"`
+	// Charged is null if they were charged what the terms come to.
+	Charged     *ReplayCharged `json:"charged"`
 	Suggestions []Suggestion   `json:"suggestions"`
+}
+
+// ReplayCharged is what was charged at the time, up to the last period that is
+// closed, and what the terms as agreed come to for the same months.
+type ReplayCharged struct {
+	To     billing.Month `json:"to"`
+	Billed billing.Pence `json:"billedPence"`
+	Agreed billing.Pence `json:"agreedPence"`
 }
 
 // ReplaySide is what one set of terms comes to, before tax.
@@ -90,14 +97,9 @@ func toSide(o billing.Outcome) *ReplaySide {
 // under others, for anyone who may see its client's money. It changes nothing.
 func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Replay, error) {
 	out := Replay{Starts: []billing.Month{}, Suggestions: []Suggestion{}}
-	l, err := loadLedger(ctx, a.q, id)
+	l, err := a.moneyLedger(ctx, u, id)
 	if err != nil {
 		return out, err
-	}
-	if r, err := a.reach(ctx, u); err != nil {
-		return out, err
-	} else if !r.seesMoney(l.row.ClientID) {
-		return out, &Error{NotFound, "That agreement does not exist."}
 	}
 	if !hasMonths(l.row.Kind) {
 		return out, invalid("Only an agreement with monthly terms can be tried under others.")
@@ -134,21 +136,9 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 		return out, err
 	}
 	out.Agreed = toSide(agreed)
-	out.Suggestions = l.suggest(agreed)
-	if l.closed(last) && !agreed.Cut {
-		settlements, err := a.q.ListSettlements(ctx, id)
-		if err != nil {
-			return out, err
-		}
-		billed := agreed.Fees
-		for _, s := range settlements {
-			if m := monthOf(s.Month); !m.Before(from) && !m.After(last) {
-				billed += billing.Pence(s.AmountPence)
-			}
-		}
-		if billed != agreed.Total() {
-			out.Billed = &billed
-		}
+	out.Suggestions = l.suggest(agreed, today)
+	if out.Charged, err = a.charged(ctx, l, from, last); err != nil {
+		return out, err
 	}
 	if in.Other == nil {
 		return out, nil
@@ -169,6 +159,44 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 	return out, nil
 }
 
+// charged compares what a replay's closed periods were charged with what the
+// terms come to. It is nil if that is the same, or if none is closed.
+func (a *App) charged(ctx context.Context, l *ledger, from, last billing.Month) (*ReplayCharged, error) {
+	agreement := l.agreement()
+	var to *billing.Month
+	for m := from; !m.After(last); m = m.Add(agreement.WindowMonths) {
+		end := m.Add(agreement.WindowMonths - 1)
+		if agreement.End != nil && end.After(agreement.End.In()) {
+			end = agreement.End.In()
+		}
+		if end.After(last) || !l.closed(end) {
+			break
+		}
+		to = &end
+	}
+	if to == nil {
+		return nil, nil
+	}
+	agreed, err := billing.Replay(agreement, l.used, from, *to)
+	if err != nil {
+		return nil, err
+	}
+	settlements, err := a.q.ListSettlements(ctx, l.row.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := &ReplayCharged{To: *to, Billed: agreed.Fees, Agreed: agreed.Total()}
+	for _, s := range settlements {
+		if m := monthOf(s.Month); !m.Before(from) && !m.After(*to) {
+			out.Billed += billing.Pence(s.AmountPence)
+		}
+	}
+	if out.Billed == out.Agreed {
+		return nil, nil
+	}
+	return out, nil
+}
+
 func (t OtherTerms) agreement(start billing.Date, end *billing.Date) (billing.Agreement, error) {
 	in := AgreementInput{
 		Name: "Other terms", Kind: t.Kind, Start: start, WindowMonths: t.WindowMonths,
@@ -177,9 +205,6 @@ func (t OtherTerms) agreement(start billing.Date, end *billing.Date) (billing.Ag
 	}
 	if !hasMonths(t.Kind) {
 		return billing.Agreement{}, invalid("Choose a type of agreement with monthly terms.")
-	}
-	if t.MonthlyFee > mostPence || t.OverageRate > mostPence || t.Allowance > mostMinutes {
-		return billing.Agreement{}, invalid("Those figures are too large.")
 	}
 	if err := in.normalise(); err != nil {
 		return billing.Agreement{}, err
@@ -196,9 +221,9 @@ func (t OtherTerms) agreement(start billing.Date, end *billing.Date) (billing.Ag
 }
 
 // suggest offers terms that often suit better than hours settled each month.
-func (l *ledger) suggest(o billing.Outcome) []Suggestion {
+func (l *ledger) suggest(o billing.Outcome, today billing.Date) []Suggestion {
 	out := []Suggestion{}
-	now := l.terms[len(l.terms)-1]
+	now := l.termsOn(today)
 	terms := OtherTerms{
 		Kind: l.row.Kind, WindowMonths: l.row.WindowMonths, BillOverage: l.row.BillOverage, CarryUnused: l.row.CarryUnused,
 		CarryCap: (*billing.Minutes)(l.row.CarryCapMinutes), MonthlyFee: now.MonthlyFee, Allowance: now.Allowance, OverageRate: now.OverageRate,
@@ -218,7 +243,7 @@ func (l *ledger) suggest(o billing.Outcome) []Suggestion {
 	}
 	slices.Sort(used)
 	typical := (used[len(used)/2] + 30) / 60 * 60
-	if dearer := int64(now.OverageRate)*int64(now.Allowance) > int64(now.MonthlyFee)*60; dearer && l.row.BillOverage && typical > now.Allowance {
+	if dearer := int64(now.OverageRate)*int64(now.Allowance) > int64(now.MonthlyFee)*60; dearer && now.MonthlyFee > 0 && l.row.BillOverage && typical > now.Allowance {
 		more := terms
 		more.Allowance = typical
 		more.MonthlyFee = billing.Pence((int64(now.MonthlyFee)*int64(typical)/int64(now.Allowance) + 50) / 100 * 100)

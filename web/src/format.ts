@@ -40,7 +40,7 @@ export function parseTime(text: string): number | null {
   const t = text.trim().toLowerCase().replace(',', '.')
   let minutes: number
   let m: RegExpMatchArray | null
-  if ((m = t.match(/^(\d{0,2}):([0-5]\d)$/))) minutes = Number(m[1]) * 60 + Number(m[2])
+  if ((m = t.match(/^(\d*):([0-5]\d)$/))) minutes = Number(m[1]) * 60 + Number(m[2])
   else if ((m = t.match(/^(\d+)\s*m(?:ins?|inutes?)?$/))) minutes = Number(m[1])
   else if ((m = t.match(/^(\d*\.?\d+)\s*(?:h(?:rs?|ours?)?)?$/))) minutes = Number(m[1]) * 60
   else if ((m = t.match(/^(\d+)\s*h(?:rs?|ours?)?\s*([0-5]?\d)\s*(?:m(?:ins?|inutes?)?)?$/)))
@@ -158,7 +158,7 @@ export function forecast(f: Forecast, now = today()): string {
     case 'little':
       return 'Too little work so far to say where this is heading.'
     case 'over':
-      return `At this pace, about ${words(f.minutes)} over by ${by}.`
+      return f.already ? `Already over. At this pace, about ${words(f.minutes)} over in all by ${by}.` : `At this pace, about ${words(f.minutes)} over by ${by}.`
     case 'spare':
       return `At this pace, about ${words(f.minutes)} to spare by ${by}.`
     case 'target':

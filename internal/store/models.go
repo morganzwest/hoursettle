@@ -24,6 +24,7 @@ type Agreement struct {
 	FixedFeePence   *int64
 	EstimateMinutes *int64
 	AlertsReady     bool
+	ReplacesID      *int64
 }
 
 type AgreementTerm struct {

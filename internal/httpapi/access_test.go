@@ -57,7 +57,7 @@ var scopes = map[string][]string{
 		"GET /api/settings", "PUT /api/settings", "PUT /api/logo", "DELETE /api/logo", "GET /api/portal-settings", "PUT /api/portal-settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
-		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "GET /api/email/sent",
+		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "POST /api/email/alerts", "GET /api/email/sent",
 	},
 }
 

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useLoad } from '../api'
+import { api, useAction, useLoad } from '../api'
 import AgreementForm from '../components/AgreementForm.vue'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
@@ -19,7 +19,7 @@ import TermsDialog from '../components/TermsDialog.vue'
 import TermsFields from '../components/TermsFields.vue'
 import { addDays, clock, describeKind, longDate, longMonth, money, monthRange, short, today } from '../format'
 import { can } from '../session'
-import type { OtherTerms, Replay, ReplaySide } from '../types'
+import type { AgreementDetail, OtherTerms, Replay, ReplaySide } from '../types'
 
 // Works out an agreement's finished months again, under terms it did not have.
 const props = defineProps<{ id: string }>()
@@ -27,25 +27,34 @@ const router = useRouter()
 
 const form = ref<TermsForm>()
 const from = ref<string>()
-/** The terms the answer on the page is for. */
-const tried = ref<OtherTerms>()
+/** Counts changes to the form, to tell which one an answer is for. */
+let asked = 0
+const stale = ref(false)
 const { data, error, reload } = useLoad(async () => {
+  const mine = asked
   const path = `/agreements/${props.id}/replay`
   if (!form.value) {
     const first = await api.post<Replay>(path, { from: null, other: null })
-    if (!first.starts.length) return first
+    if (!first.starts.length) return { ...first, tried: undefined, mine }
     from.value = first.from!
     form.value = typed(first.suggestions[0]?.terms ?? agreedTerms(first.agreement))
   }
   const other = readTerms(form.value)
   const answer = await api.post<Replay>(path, { from: from.value, other })
-  tried.value = other
-  return answer
+  return { ...answer, tried: other, mine }
 })
 const again = useDebounceFn(reload, 300)
 watch([form, from], (_, [before]) => {
-  if (before) void again()
+  if (!before) return
+  asked++
+  stale.value = true // until the answer for these terms is here
+  void again()
 }, { deep: true })
+watch(data, (d) => {
+  if (d?.mine === asked) stale.value = false
+})
+/** The terms the answer on the page is for. */
+const tried = computed(() => data.value?.tried)
 
 const agreement = computed(() => data.value?.agreement)
 const agreed = computed(() => (agreement.value ? agreedTerms(agreement.value) : undefined))
@@ -60,23 +69,23 @@ const sides = computed(() => {
   return d?.agreed && d.other ? { ...d, agreed: d.agreed, other: d.other, from: d.from!, to: d.to! } : null
 })
 const months = computed(() => sides.value?.agreed.months.length ?? 0)
-/** More or less than the terms as agreed, and than what was charged. */
-const change = computed(() => sides.value!.other.totalPence - sides.value!.agreed.totalPence)
-const real = computed(() => sides.value!.other.totalPence - (sides.value!.billedPence ?? sides.value!.agreed.totalPence))
-const mixed = computed(() => change.value * real.value < 0)
+/** What they were charged, with months not settled yet as the agreed terms have them. */
+const paid = computed(() => {
+  const { agreed: a, charged } = sides.value!
+  return a.totalPence + (charged ? charged.billedPence - charged.agreedPence : 0)
+})
+const change = computed(() => sides.value!.other.totalPence - paid.value)
 const by = (pence: number) => `${money(Math.abs(pence))} ${pence < 0 ? 'less' : 'more'}`
 /** Nothing has been changed yet. */
-const same = computed(() => move.value === 'none' && !change.value)
+const same = computed(() => move.value === 'none' && sides.value!.other.totalPence === sides.value!.agreed.totalPence)
 const headline = computed(() => {
   const name = agreement.value!.clientName
-  if (mixed.value) return 'There is no clear difference'
   if (same.value) return 'These are the terms they have'
   return change.value ? `${name} would have paid ${by(change.value)}` : `${name} would have paid the same`
 })
 const share = computed(() => {
-  const all = sides.value!.agreed.totalPence
-  if (!all || !change.value || mixed.value) return ''
-  const percent = Math.round((Math.abs(change.value) / all) * 100)
+  if (paid.value <= 0 || !change.value || same.value) return ''
+  const percent = Math.round((Math.abs(change.value) / paid.value) * 100)
   return ` That is ${percent || 'under 1'}% ${change.value < 0 ? 'less' : 'more'}.`
 })
 const span = computed(() => {
@@ -100,11 +109,12 @@ const rows = computed(() => {
 })
 /** What to know before relying on it. */
 const notes = computed(() => {
-  const { agreed: a, other: b, billedPence, from: first, to } = sides.value!
+  const { agreed: a, other: b, charged, from: first, to } = sides.value!
   const last = agreement.value!.end && agreement.value!.end.slice(0, 7) === to ? agreement.value!.end : monthRange(to)[1]
   const out: string[] = []
-  if (billedPence !== null) {
-    out.push(`They were charged ${money(billedPence)} at the time, because hours were waived, set by hand or carried in. ${real.value ? `Against that, the other terms come to ${by(real.value)}.` : 'The other terms come to the same as that.'}`)
+  if (charged) {
+    const when = charged.to === to ? 'They were' : `Up to ${longMonth(charged.to)} they were`
+    out.push(`${when} charged ${money(charged.billedPence)}. That is ${by(charged.billedPence - charged.agreedPence)} than the terms as agreed come to, because hours were waived, set by hand or carried in.${same.value ? '' : ' The difference above is from what they were charged.'}`)
   }
   if (a.cut || b.cut) {
     const whose = a.cut && b.cut ? 'Both would' : a.cut ? 'The agreed terms would' : 'The other terms would'
@@ -126,6 +136,14 @@ const next = computed(() => {
 })
 const changing = ref(false)
 const starting = ref(false)
+const old = ref<AgreementDetail>()
+const starter = useAction()
+/** With how its hours stand now, because starting another settles them. */
+const start = () =>
+  starter.run(async () => {
+    if (!over.value) old.value = await api.get<AgreementDetail>(`/agreements/${props.id}`)
+    starting.value = true
+  })
 </script>
 
 <template>
@@ -135,8 +153,15 @@ const starting = ref(false)
   <EmptyState v-else-if="data && !data.starts.length" title="Nothing to compare yet" description="This works from finished months. Come back when the first one is over.">
     <Button variant="outline" as-child><RouterLink :to="`/agreements/${id}`">Back to the agreement</RouterLink></Button>
   </EmptyState>
-  <div v-else-if="data && form" class="grid items-start gap-3 lg:grid-cols-[22rem_minmax(0,1fr)]">
-    <Card>
+  <div v-else-if="data && form" class="grid items-start gap-3 lg:grid-cols-[22rem_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
+    <!-- First, so that on a phone it is above the form it answers. -->
+    <Card v-if="sides" class="lg:col-start-2" :aria-busy="stale && !error">
+      <CardHeader class="transition-opacity" :class="{ 'opacity-50': stale }">
+        <CardTitle class="text-xl leading-tight" role="status">{{ headline }}</CardTitle>
+        <CardDescription>{{ span }}{{ share }}<template v-if="months < 3 && !same">{{ ' ' }}That is little to go on.</template></CardDescription>
+      </CardHeader>
+    </Card>
+    <Card class="lg:col-start-1 lg:row-span-2 lg:row-start-1">
       <CardHeader><CardTitle>Other terms</CardTitle></CardHeader>
       <CardContent class="space-y-4">
         <div class="flex flex-wrap gap-1.5" role="group" aria-label="Terms to start from">
@@ -149,12 +174,8 @@ const starting = ref(false)
       </CardContent>
     </Card>
 
-    <div v-if="sides" class="min-w-0 space-y-3 transition-opacity" :class="{ 'opacity-50': error }">
+    <div v-if="sides" class="min-w-0 space-y-3 transition-opacity lg:col-start-2" :class="{ 'opacity-50': stale }">
       <Card>
-        <CardHeader>
-          <CardTitle class="text-xl leading-tight" role="status">{{ headline }}</CardTitle>
-          <CardDescription>{{ span }}{{ share }}<template v-if="months < 3 && !same">{{ ' ' }}That is little to go on.</template></CardDescription>
-        </CardHeader>
         <CardContent class="space-y-3">
           <Table>
             <TableHeader><TableRow><TableHead><span class="sr-only">What</span></TableHead><TableHead class="text-right">As agreed</TableHead><TableHead class="text-right">Other terms</TableHead></TableRow></TableHeader>
@@ -167,13 +188,14 @@ const starting = ref(false)
           </Table>
           <p v-for="n in notes" :key="n" class="text-muted-foreground">{{ n }}</p>
           <div v-if="can('billing') && move === 'figures' && !over" class="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Button :disabled="!!error" @click="changing = true">Use these terms</Button>
+            <Button :disabled="stale" @click="changing = true">Use these terms</Button>
             <p class="text-xs text-muted-foreground">From a date you choose. Closed months stay as they are.</p>
           </div>
           <div v-else-if="can('billing') && move !== 'none'" class="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Button :disabled="!!error" @click="starting = true">Start an agreement like this</Button>
+            <Button :disabled="stale" @click="start">Start an agreement like this</Button>
             <p class="text-xs text-muted-foreground">{{ over ? 'The one they had has ended.' : 'This ends the one they have, and moves its projects.' }}</p>
           </div>
+          <ErrorNote :message="starter.error.value" />
         </CardContent>
       </Card>
       <Card class="gap-1.5">
@@ -195,7 +217,7 @@ const starting = ref(false)
 
     <TermsDialog v-if="tried" v-model:open="changing" :agreement="agreement!" :terms="tried" @saved="router.push(`/agreements/${id}`)" />
     <AppDialog v-model:open="starting" :title="`Start an agreement for ${agreement!.clientName}`" wide>
-      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
+      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next, balance: over ? null : old?.balance }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
     </AppDialog>
   </div>
 </template>

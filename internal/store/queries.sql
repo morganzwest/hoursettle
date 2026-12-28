@@ -132,8 +132,8 @@ SELECT id FROM agreements WHERE id = $1 FOR UPDATE;
 
 -- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id;
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id;
 
 -- name: SetAgreementEnd :exec
 UPDATE agreements SET end_date = $2 WHERE id = $1;
@@ -677,6 +677,9 @@ SELECT * FROM portal_settings FOR UPDATE;
 -- name: UpdatePortalSettings :exec
 UPDATE portal_settings SET enabled = $1, colour = $2, welcome = $3, view = $4;
 
+-- name: ListClientPortals :many
+SELECT * FROM client_portals;
+
 -- name: GetClientPortal :one
 SELECT * FROM client_portals WHERE client_id = $1;
 
@@ -995,8 +998,10 @@ UPDATE projects SET agreement_id = sqlc.arg(new_id)::bigint WHERE agreement_id =
 -- name: SetAlertsReady :exec
 UPDATE agreements SET alerts_ready = true WHERE id = $1;
 
+-- One that is queued counts as sent, but its email has not gone yet.
 -- name: ListAlerts :many
-SELECT * FROM hour_alerts WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY id;
+SELECT sqlc.embed(h), EXISTS (SELECT 1 FROM emails e WHERE e.alert_id = h.id AND e.status = 'waiting') AS queued
+FROM hour_alerts h WHERE h.agreement_id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY h.id;
 
 -- name: GetAlert :one
 SELECT * FROM hour_alerts WHERE id = $1;
@@ -1006,6 +1011,10 @@ INSERT INTO hour_alerts (agreement_id, period, audience, threshold, state, due_a
 
 -- name: SettleAlert :execrows
 UPDATE hour_alerts SET state = $2 WHERE id = $1 AND state = 'waiting';
+
+-- name: CancelAlertEmail :execrows
+WITH stopped AS (UPDATE emails SET status = 'cancelled' WHERE alert_id = sqlc.arg(id)::bigint AND status = 'waiting' RETURNING id)
+UPDATE hour_alerts SET state = 'skipped' WHERE hour_alerts.id = sqlc.arg(id)::bigint AND EXISTS (SELECT 1 FROM stopped);
 
 -- name: DeleteWaitingAlert :exec
 DELETE FROM hour_alerts WHERE id = $1 AND state = 'waiting';

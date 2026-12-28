@@ -203,10 +203,12 @@ export interface ClientAlert {
   clientName: string
   agreementId: number
   agreementName: string
-  threshold: number
   to: string
   on: string
   canStop: boolean
+  /** What it would say now. */
+  allowedMinutes: number
+  usedMinutes: number
 }
 
 /** Whether a client is sent alerts, and if not, why. */
@@ -251,6 +253,8 @@ export interface Balance {
   /** The next prepaid hours to expire, and the last day to use them. */
   expires?: string
   expiringMinutes?: number
+  /** Prepaid hours that have expired since the latest top-up. */
+  expiredMinutes?: number
 }
 
 /** Where an agreement's hours are heading at the pace so far. */
@@ -271,6 +275,8 @@ export interface Forecast {
 /** How an agreement's hours stand. Clients only ever see the balance. */
 export interface Standing extends Balance {
   forecast: Forecast | null
+  /** The user's own projects behind these hours, in a list of them. */
+  projectIds?: number[]
 }
 
 export interface Terms {
@@ -354,8 +360,10 @@ export interface Block {
   minutes: number
   pricePence: number
   from: string
-  /** The last day to use them. */
+  /** The last day to use them, which is no later than the agreement's. */
   until: string | null
+  /** The time limit chosen for them. */
+  months: number | null
   leftMinutes: number
   expiredMinutes: number
   /** They have not begun. */
@@ -384,8 +392,8 @@ export interface Replay {
   to: string | null
   agreed: ReplaySide | null
   other: ReplaySide | null
-  /** What was charged at the time, if that is known and different. */
-  billedPence: number | null
+  /** What was charged up to the last closed period, and what the agreed terms come to for the same months, if that differs. */
+  charged: { to: string; billedPence: number; agreedPence: number } | null
   suggestions: { name: string; terms: OtherTerms }[]
 }
 
@@ -734,6 +742,8 @@ export interface EmailPanel extends EmailSettings {
   late: number
   /** When the next reminder goes. */
   next: string | null
+  /** Clients who are not told, because their portal hides these hours. */
+  hidden: number
 }
 
 export interface SentEmail {

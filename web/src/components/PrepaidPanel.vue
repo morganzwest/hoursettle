@@ -47,6 +47,7 @@ const remove = async () => {
           <HoursBar :used="balance.usedMinutes" :allowed="balance.allowedMinutes" />
           <p class="mt-1 text-xs text-muted-foreground">Counted from the latest top-up.</p>
         </div>
+        <p v-if="balance?.expiredMinutes">{{ words(balance.expiredMinutes) }} expired unused.</p>
         <ForecastLine v-if="balance?.forecast" :of="balance.forecast" full />
         <p v-if="left < 0" class="text-muted-foreground">The next top-up pays these off first.</p>
         <p v-if="balance?.expires && balance.forecast?.state !== 'expires'" class="text-muted-foreground">{{ words(balance.expiringMinutes!) }} to use by {{ longDate(balance.expires) }}.</p>
@@ -83,7 +84,7 @@ const remove = async () => {
                 <span v-else class="text-muted-foreground">None</span>
               </TableCell>
               <TableCell class="w-0 pl-0 text-right align-top">
-                <Button v-if="removable(b)" variant="ghost" size="icon-xs" :aria-label="`Remove the top-up of ${words(b.minutes)} from ${mediumDate(b.from)}`" @click="ask(b)"><XIcon /></Button>
+                <Button v-if="removable(b)" variant="ghost" size="icon-sm" class="max-sm:size-9" :aria-label="`Remove the top-up of ${words(b.minutes)} from ${mediumDate(b.from)}`" @click="ask(b)"><XIcon /></Button>
               </TableCell>
             </TableRow>
           </TableBody>

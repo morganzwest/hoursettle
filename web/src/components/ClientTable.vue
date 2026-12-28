@@ -32,7 +32,7 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
     </TableHeader>
     <TableBody>
       <TableRow v-for="c in clients" :key="c.id" class="cursor-pointer" :class="{ 'opacity-60': !c.active }" @click="router.push(`/clients/${c.id}`)">
-        <TableCell class="max-md:whitespace-normal">
+        <TableCell class="max-w-72 wrap-anywhere whitespace-normal md:min-w-32">
           <RouterLink :to="`/clients/${c.id}`" class="font-medium hover:underline" @click.stop>{{ c.name }}</RouterLink>
           <ClientFlags :flags="c.flags" class="mt-1 md:hidden" />
         </TableCell>

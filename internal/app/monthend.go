@@ -287,7 +287,7 @@ func (l *ledger) statement(w billing.Window, waived billing.Minutes) *Statement 
 // ReopenMonth undoes the latest close. Its draft invoice is deleted, or if
 // there is more to it than that month, keeps a place for it.
 func (a *App) ReopenMonth(ctx context.Context, agreementID int64) error {
-	return a.changeAgreement(ctx, agreementID, func(q *store.Queries, l *ledger) error {
+	return a.changeHours(ctx, agreementID, func(q *store.Queries, l *ledger) error {
 		if l.lastClosed == nil {
 			return conflict("No months are closed.")
 		}

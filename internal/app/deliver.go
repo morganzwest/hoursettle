@@ -100,7 +100,9 @@ func (a *App) sendMail(ctx context.Context) error {
 		return a.hold(ctx, s)
 	}
 	if s.Held {
-		a.catchUp(ctx) // hours used meanwhile are left out too
+		if err := a.catchUp(ctx); err != nil { // hours used meanwhile are left out too
+			return err
+		}
 		if err := a.q.ReleaseEmail(ctx, a.tomorrow()); err != nil {
 			return err
 		}
@@ -272,6 +274,19 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 		now := a.now()
 		if err := q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "sent", SentAt: &now}); err != nil {
 			return err
+		}
+		if e.Kind == mailHoursClient {
+			alert, err := q.GetAlert(ctx, *e.AlertID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // its agreement was deleted meanwhile
+			} else if err != nil {
+				return err
+			}
+			row, err := q.GetAgreement(ctx, alert.AgreementID)
+			if err != nil {
+				return err
+			}
+			return a.record(ctx, q, AreaClients, "Told %s about the hours used of %s, at %s", row.ClientName, row.Agreement.Name, e.Recipient)
 		}
 		if e.Kind != mailReminder || e.IsCopy {
 			return nil

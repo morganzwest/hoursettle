@@ -5,8 +5,8 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, useAction } from '../api'
-import { addDays, longDate, parseMoney, parseTime, today } from '../format'
-import type { OtherTerms } from '../types'
+import { addDays, longDate, parseMoney, parseTime, today, words } from '../format'
+import type { Balance, OtherTerms } from '../types'
 import AppSelect from './AppSelect.vue'
 import DatePicker from './DatePicker.vue'
 import ErrorNote from './ErrorNote.vue'
@@ -20,7 +20,7 @@ const props = defineProps<{
   /** Terms to begin with. */
   terms?: OtherTerms
   /** The agreement this one takes over from, and the first day it can. */
-  replaces?: { id: number; name: string; from: string }
+  replaces?: { id: number; name: string; from: string; balance?: Balance | null }
 }>()
 const emit = defineEmits<{ saved: [id: number]; cancel: [] }>()
 
@@ -35,6 +35,14 @@ const form = reactive<TermsForm & { name: string; start: string; end: string; pr
 })
 const prepaid = computed(() => form.kind === 'prepaid')
 const { busy, error, run } = useAction()
+/** What ending the old agreement does to its hours. */
+const settling = computed(() => {
+  const b = props.replaces?.balance
+  if (!b) return ''
+  const left = b.allowedMinutes - b.usedMinutes
+  const now = left > 0 ? `${words(left)} ${left === 60 ? 'is' : 'are'} left now.` : left < 0 ? `It is ${words(-left)} over now.` : ''
+  return `It settles on that day, and hours still unused then expire. ${now}`
+})
 
 const submit = () =>
   run(async () => {
@@ -81,7 +89,7 @@ const submit = () =>
       </template>
       <TermsFields v-else v-model="form" />
     </div>
-    <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">{{ replaces.name }} ends on {{ longDate(addDays(form.start, -1)) }}, and its projects move to this one.</p>
+    <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">{{ replaces.name }} ends on {{ longDate(addDays(form.start, -1)) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}</p>
     <p class="text-xs text-muted-foreground">
       <template v-if="prepaid">This drafts the invoice for the first hours. You can top up at any time.</template>
       <template v-else>You can change the fee, hours and rate later. The type{{ form.kind === 'averaged' ? ', averaging period' : '' }} and what happens to extra or unused hours stay fixed.</template>

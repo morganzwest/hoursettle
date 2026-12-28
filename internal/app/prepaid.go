@@ -84,7 +84,7 @@ func (l *ledger) prepaid(today billing.Date) billing.Prepaid {
 // are no longer there to use.
 func (l *ledger) prepaidBalance(b *Balance, today billing.Date) {
 	p := l.prepaid(today)
-	b.Allowed, b.Used = p.Pool-p.Expired, p.Used
+	b.Allowed, b.Used, b.Expired = p.Pool-p.Expired, p.Used, p.Expired
 	for _, use := range p.Blocks {
 		if use.Left == 0 || use.Until == nil || b.Expires != nil && use.Until.After(*b.Expires) {
 			continue
@@ -111,7 +111,8 @@ type BlockView struct {
 	Minutes billing.Minutes `json:"minutes"`
 	Price   billing.Pence   `json:"pricePence"`
 	From    billing.Date    `json:"from"`
-	Until   *billing.Date   `json:"until"` // the last day to use them
+	Until   *billing.Date   `json:"until"`  // the last day to use them, which is no later than the agreement's
+	Months  *int            `json:"months"` // the time limit chosen
 	Left    billing.Minutes `json:"leftMinutes"`
 	Expired billing.Minutes `json:"expiredMinutes"`
 	Later   bool            `json:"later"` // it has not begun
@@ -131,7 +132,7 @@ func (l *ledger) prepaidDetail(today billing.Date) *PrepaidDetail {
 	out := &PrepaidDetail{Blocks: []BlockView{}, Months: []PrepaidMonth{}, Latest: l.latestBlock()}
 	p := l.prepaid(today)
 	for _, b := range l.blocks {
-		v := BlockView{ID: b.ID, Minutes: b.Minutes, Price: b.price, From: b.From, Until: b.Until, Later: b.From.After(today), Invoice: b.invoice}
+		v := BlockView{ID: b.ID, Minutes: b.Minutes, Price: b.price, From: b.From, Until: earlier(b.Until, datePtr(l.row.EndDate)), Months: monthsBetween(b.Block), Later: b.From.After(today), Invoice: b.invoice}
 		if v.Later && b.counts() {
 			v.Left = b.Minutes
 		}
@@ -148,6 +149,27 @@ func (l *ledger) prepaidDetail(today billing.Date) *PrepaidDetail {
 	slices.Reverse(out.Blocks)
 	slices.Reverse(out.Months)
 	return out
+}
+
+// earlier returns the first of two dates, either of which may be missing.
+func earlier(a, b *billing.Date) *billing.Date {
+	if a == nil || b != nil && b.Before(*a) {
+		return b
+	}
+	return a
+}
+
+var lifetimes = []int{3, 6, 12, 24} // months that hours can last
+
+func monthsBetween(b billing.Block) *int {
+	if b.Until != nil {
+		for _, n := range lifetimes {
+			if b.From.AddMonths(n).AddDays(-1) == *b.Until {
+				return &n
+			}
+		}
+	}
+	return nil
 }
 
 func (l *ledger) latestBlock() int64 {
@@ -170,13 +192,6 @@ type TopUpInput struct {
 	Latest int64 `json:"latest"`
 }
 
-// The most that can be entered. It is far beyond any real agreement, and keeps
-// sums of them within what can be stored.
-const (
-	mostMinutes = 100_000 * 60
-	mostPence   = 10_000_000_00
-)
-
 func (in TopUpInput) check() error {
 	switch {
 	case in.Minutes <= 0:
@@ -185,7 +200,7 @@ func (in TopUpInput) check() error {
 		return invalid("That is more than one block can hold.")
 	case in.Price < 0:
 		return invalid("The price cannot be negative.")
-	case in.Months != nil && !slices.Contains([]int{3, 6, 12, 24}, *in.Months):
+	case in.Months != nil && !slices.Contains(lifetimes, *in.Months):
 		return invalid("Hours can last 3, 6, 12 or 24 months, or until they are used.")
 	case in.From == (billing.Date{}):
 		return invalid("Choose the day the hours start.")
@@ -223,7 +238,9 @@ func (a *App) addBlock(ctx context.Context, q *store.Queries, l *ledger, in TopU
 	if in.Months != nil {
 		until := in.From.AddMonths(*in.Months).AddDays(-1)
 		p.ExpiresOn = timePtr(&until)
-		what += ", to use by " + formatDate(until)
+	}
+	if until := earlier(datePtr(p.ExpiresOn), datePtr(l.row.EndDate)); until != nil {
+		what += ", to use by " + formatDate(*until)
 	}
 	if in.Price > 0 {
 		if _, err := q.LockClient(ctx, l.row.ClientID); err != nil {

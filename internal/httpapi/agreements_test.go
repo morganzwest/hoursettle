@@ -480,7 +480,7 @@ func TestTryingOtherTerms(t *testing.T) {
 	w.expect("as agreed", []any{at(out, "agreed", "totalPence"), at(out, "agreed", "billedMinutes"), at(out, "agreed", "usedMinutes")}, []any{6700_00, 420, 3600})
 	w.expect("averaged", []any{at(out, "other", "totalPence"), at(out, "other", "billedMinutes"), at(out, "other", "cut")}, []any{6200_00, 120, false})
 	w.expect("a shortcut", at(out, "suggestions", 0, "terms", "kind"), "averaged")
-	w.expect("not closed", at(out, "billedPence"), nil)
+	w.expect("not closed", at(out, "charged"), nil)
 	w.expect("from February", at(maya.call("POST", page, obj{"from": "2026-02", "other": quarter}, 200), "other", "cut"), true)
 	maya.call("POST", page, obj{"from": "2026-07"}, 422)
 	for _, bad := range []obj{{"kind": "fixed"}, {"kind": "prepaid"}, {"kind": "averaged", "windowMonths": 13}, {"kind": "monthly", "allowanceMinutes": -1}, {"kind": "monthly", "monthlyFeePence": 1 << 60}} {
@@ -495,8 +495,12 @@ func TestTryingOtherTerms(t *testing.T) {
 		in := closing(m.month, m.used, m.balance)
 		in["waiveMinutes"], in["reason"] = m.waive, "Goodwill"
 		priya.call("POST", "/api/agreements/"+agreement+"/close", in, 200)
+		if m.month == "2026-02" {
+			w.expect("so far", at(maya.call("POST", page, obj{}, 200), "charged"), obj{"to": "2026-02", "billedPence": 2000_00, "agreedPence": 2500_00})
+		}
 	}
-	w.expect("billed at the time", at(maya.call("POST", page, obj{}, 200), "billedPence"), 6200_00)
+	w.expect("in all", at(maya.call("POST", page, obj{}, 200), "charged"), obj{"to": "2026-06", "billedPence": 6200_00, "agreedPence": 6700_00})
+	priya.call("POST", "/api/agreements/"+agreement+"/terms", obj{"from": "2026-07-01", "monthlyFeePence": 1 << 60, "allowanceMinutes": 600, "overageRatePence": 1}, 422)
 
 	// Taking them up ends the old agreement and moves its projects, or neither.
 	next := obj{
@@ -509,6 +513,21 @@ func TestTryingOtherTerms(t *testing.T) {
 	added := priya.add("/api/agreements", next)
 	w.expect("the old one ends", at(priya.get("/api/agreements/"+agreement), "end"), "2026-07-31")
 	w.expect("its project moves", str(at(priya.get("/api/projects"), 0, "agreementId")), added)
+
+	// Until it starts, work is still for the old one.
+	early := priya.add("/api/time", entry(project, "2026-07-09", 60))
+	w.expect("still the old one", at(priya.get("/api/agreements/"+agreement), "usedMinutes"), 4860)
+	w.expect("and its hours", []any{len(priya.get("/api/balances").([]any)), str(at(priya.get("/api/balances"), 0, "agreementId")), str(at(priya.get("/api/balances"), 0, "projectIds", 0))}, []any{1, agreement, project})
+	w.travel("2026-08-03")
+	w.expect("the new one", []any{len(priya.get("/api/balances").([]any)), str(at(priya.get("/api/balances"), 0, "agreementId"))}, []any{1, added})
+	priya.call("PUT", "/api/time/"+early, entry(project, "2026-08-03", 60), 204)
+	w.expect("it moves with its date", []any{at(priya.get("/api/agreements/"+agreement), "usedMinutes"), at(priya.get("/api/agreements/"+added), "usedMinutes")}, []any{4800, 60})
+	priya.call("PUT", "/api/time/"+early, entry(project, "2026-07-31", 60), 204)
+	w.expect("and back", []any{at(priya.get("/api/agreements/"+agreement), "usedMinutes"), at(priya.get("/api/agreements/"+added), "usedMinutes")}, []any{4860, 0})
+	priya.call("POST", "/api/time", entry(project, "2025-12-31", 60), 422)
+	if log := str(priya.get("/api/activity")); !strings.Contains(log, "Moved 1 project from Harbour, Support to Support 2") {
+		t.Errorf("the log does not say so: %s", log)
+	}
 	other := priya.add("/api/clients", obj{"name": "Alder"})
 	next["clientId"], next["replaces"], next["start"] = json.RawMessage(other), json.RawMessage(added), "2026-09-01"
 	priya.call("POST", "/api/agreements", next, 422)
@@ -556,4 +575,130 @@ func TestTopUpsStayApart(t *testing.T) {
 	w.expect("it is topped up again, not drafted again", at(priya.get(first), "canRedraft"), nil)
 	priya.call("POST", first+"/redraft", nil, 409)
 	w.expect("nor is it waiting at month end", at(priya.get("/api/month-end"), "uninvoiced"), []any{})
+}
+
+// Hours that expired were not used, and are gone.
+func TestAlertsAfterHoursExpire(t *testing.T) {
+	w := newWorld(t, "2026-01-05")
+	priya := w.admin()
+	agreement, project := prepaid(priya, obj{"minutes": 600, "months": 3})
+	page, client := "/api/agreements/"+agreement, clientOf(priya, agreement)
+	priya.change(client, nil)
+	smtp := priya.mail(obj{"staffAlerts": true, "clientAlerts": true})
+	send := func() []smtptest.Message {
+		t.Helper()
+		return append(w.wait(6*time.Minute, smtp), w.wait(16*time.Minute, smtp)...)
+	}
+	w.travel("2026-03-02")
+	priya.call("POST", page+"/top-ups", obj{"minutes": 600, "pricePence": 0, "from": "2026-03-02", "latest": at(priya.get(page), "prepaid", "latest")}, 204)
+	send() // that the first will expire
+	w.travel("2026-04-01")
+	w.expect("expiring says nothing", len(send()), 0)
+	priya.call("POST", "/api/time", entry(project, "2026-04-01", 570), 200)
+	got := send()
+	w.expect("95% of what is left", subjects(got), []string{"Harbour, Support: 95% of hours used"})
+	if !strings.Contains(got[0].Text, "9 hours 30 minutes of 10 hours") || !strings.Contains(got[0].Text, "Expired unused: 10 hours") {
+		t.Errorf("the letter: %s", got[0].Text)
+	}
+	w.expect("staff tell the client", at(priya.get("/api/clients/"+client), "alerts"), []any{})
+	priya.call("POST", "/api/time", entry(project, "2026-04-01", 150), 200)
+	w.expect("over", subjects(send()), []string{"Harbour, Support: 2 hours over"})
+
+	// Another from the same day is a new period too.
+	for _, minutes := range []int{60, 1200} {
+		priya.call("POST", page+"/top-ups", obj{"minutes": minutes, "pricePence": 0, "from": "2026-04-01", "latest": at(priya.get(page), "prepaid", "latest")}, 204)
+	}
+	w.expect("neither is time", len(send()), 0)
+	priya.call("POST", "/api/time", entry(project, "2026-04-01", 900), 200)
+	w.expect("27 hours of 31", subjects(send()), []string{"Harbour, Support: 87% of hours used"})
+
+	// It is over on the day it ends.
+	priya.call("PUT", page+"/end", obj{"end": "2026-04-10"}, 204)
+	w.expect("no later than the end", at(priya.get(page), "prepaid", "blocks", 0, "until"), "2026-04-10")
+	w.travel("2026-04-11")
+	w.expect("not among current hours", priya.get("/api/balances"), []any{})
+	w.expect("but on its own page", at(priya.get(page), "balance", "usedMinutes") != nil, true)
+}
+
+// An alert whose email is held up has not gone, so it can still be stopped.
+func TestStoppingAnAlertHeldUp(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := harbour(priya, nil)
+	client := clientOf(priya, agreement)
+	priya.change(client, nil)
+	smtp := priya.mail(obj{"staffAlerts": true, "clientAlerts": true})
+	priya.call("POST", "/api/time", entry(project, "2026-02-02", 1380), 200)
+	w.wait(6*time.Minute, smtp)
+	w.wait(16*time.Minute, smtp)
+	smtp.Answer("AUTH", "451 4.3.0 Later")
+	smtp.Answer("MAIL", "451 4.3.0 Later")
+	w.travel("2026-02-05")
+	w.expect("held up", len(w.deliver(smtp)), 0)
+	pending := at(priya.get("/api/clients/"+client), "alerts")
+	w.expect("still listed", []any{len(pending.([]any)), at(pending, 0, "usedMinutes"), at(pending, 0, "allowedMinutes")}, []any{1, 1380, 1800})
+	priya.call("DELETE", "/api/alerts/"+str(at(pending, 0, "id")), nil, 204)
+	w.expect("no longer", at(priya.get("/api/clients/"+client), "alerts"), []any{})
+	smtp.Answer("AUTH", "")
+	smtp.Answer("MAIL", "")
+	w.expect("stopped", len(w.wait(3*time.Hour, smtp)), 0)
+}
+
+// Neither a change of terms nor reopening a month is time.
+func TestAlertsAreAboutTime(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := harbour(priya, obj{"kind": "monthly"})
+	client, page := clientOf(priya, agreement), "/api/agreements/"+agreement
+	priya.change(client, nil)
+	smtp := priya.mail(obj{"staffAlerts": true, "clientAlerts": true})
+	send := func() []string {
+		t.Helper()
+		out := subjects(w.wait(6*time.Minute, smtp))
+		return append(out, subjects(w.wait(16*time.Minute, smtp))...)
+	}
+	priya.call("POST", "/api/time", entry(project, "2026-02-02", 480), 200)
+	w.expect("staff", send(), []string{"Harbour, Support: 80% of hours used"})
+	w.expect("the client is next", len(at(priya.get("/api/clients/"+client), "alerts").([]any)), 1)
+	priya.call("PUT", page+"/allowance", obj{"month": "2026-02", "minutes": 300}, 204)
+	w.expect("not with the new figures", at(priya.get("/api/clients/"+client), "alerts"), []any{})
+	w.travel("2026-02-05")
+	w.expect("terms", send(), []string{})
+
+	// A month that was closed over its hours before this version came.
+	priya.call("POST", "/api/time", entry(project, "2026-01-20", 900), 200)
+	send()
+	priya.call("POST", page+"/close", closing("2026-01", 900, 300), 200)
+	if _, err := w.pool.Exec(t.Context(), "DELETE FROM emails; DELETE FROM hour_alerts"); err != nil {
+		t.Fatal(err)
+	}
+	send()
+	priya.call("POST", page+"/reopen", nil, 204)
+	w.expect("reopened", send(), []string{})
+
+	// What the portal hides stays hidden when the portal goes off.
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": true, "view": view(obj{"hoursLeft": false})}, 204)
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": false, "view": view(obj{"hoursLeft": false})}, 204)
+	w.expect("hidden", at(priya.get("/api/clients/"+client), "alertState"), "hidden")
+	w.expect("counted", at(priya.get("/api/email"), "hidden"), 1)
+	preview := priya.call("POST", "/api/email/alerts", obj{"note": "Call us."}, 200)
+	w.expect("what they say", at(preview, 0, "subject"), "Support: 90% of your hours used")
+	if !strings.Contains(at(preview, 1, "text").(string), "Call us.") {
+		t.Error("the preview leaves out the note")
+	}
+}
+
+func TestPrepaidExpiryInThePortal(t *testing.T) {
+	w := newWorld(t, "2026-03-11")
+	priya := w.admin()
+	agreement, project := prepaid(priya, obj{"minutes": 600, "months": 3}) // from 1 January to 31 March
+	client := clientOf(priya, agreement)
+	priya.call("POST", "/api/time", entry(project, "2026-03-03", 600), 200)
+	rhea := priya.contact(client, "rhea@harbour.example")
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": true, "view": view(obj{"openMonths": false})}, 204)
+	w.travel("2026-04-15")
+	w.expect("used in time", at(rhea.get("/api/portal/home"), "hours", 0, "usedMinutes"), 600)
+	w.travel("2026-03-20")
+	hours := at(rhea.get("/api/portal/home"), "hours", 0)
+	w.expect("as at the end of February", []any{at(hours, "allowedMinutes"), at(hours, "usedMinutes")}, []any{600, 0})
 }

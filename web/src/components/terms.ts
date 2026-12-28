@@ -28,9 +28,12 @@ export const kinds: { kind: Kind; name: string; about: string }[] = [
 /** How long prepaid hours can last. */
 export const lasting: Option<number | null>[] = [{ value: null, label: 'No limit' }, ...[3, 6, 12, 24].map((n) => ({ value: n, label: `${n} months` }))]
 
+/** Whether a kind of monthly terms has a number of hours. */
+const limited = (kind: Kind) => ['averaged', 'monthly', 'rollover'].includes(kind)
+
 /** Which fields a kind of agreement has. */
 export function fieldsOf(f: TermsForm) {
-  const hours = ['averaged', 'monthly', 'rollover'].includes(f.kind)
+  const hours = limited(f.kind)
   return {
     hours,
     fee: hours || f.kind === 'retainer',
@@ -65,11 +68,11 @@ export const poundsTyped = (pence: number) => (pence / 100).toFixed(2)
 /** Fills the form in. What does not apply to this kind is left ready for others. */
 export const typed = (t: OtherTerms): TermsForm => ({
   kind: t.kind,
-  hours: t.allowanceMinutes ? short(t.allowanceMinutes) : '10',
-  fee: t.monthlyFeePence ? poundsTyped(t.monthlyFeePence) : '',
-  rate: t.overageRatePence ? poundsTyped(t.overageRatePence) : '',
+  hours: t.allowanceMinutes || limited(t.kind) ? short(t.allowanceMinutes) : '10',
+  fee: t.monthlyFeePence || t.kind !== 'payg' ? poundsTyped(t.monthlyFeePence) : '',
+  rate: t.overageRatePence || t.kind === 'payg' || (t.billOverage && limited(t.kind)) ? poundsTyped(t.overageRatePence) : '',
   windowMonths: t.windowMonths > 1 ? t.windowMonths : 3,
-  billOverage: t.billOverage || !['averaged', 'monthly', 'rollover'].includes(t.kind),
+  billOverage: t.billOverage || !limited(t.kind),
   unused: !t.carryUnused ? 'expire' : t.carryCapMinutes === null ? 'carry' : 'cap',
   cap: short(t.carryCapMinutes ?? 300),
 })
@@ -86,7 +89,7 @@ export function agreedTerms(a: Agreement): OtherTerms {
  * rate can change during an agreement, and the rest cannot.
  */
 export function difference(from: OtherTerms, to: OtherTerms): 'none' | 'figures' | 'agreement' {
-  const hours = ['averaged', 'monthly', 'rollover'].includes(to.kind)
+  const hours = limited(to.kind)
   const fixed: (keyof OtherTerms)[] = ['kind', 'windowMonths', 'carryUnused', 'carryCapMinutes']
   if (hours) fixed.push('billOverage')
   if (fixed.some((k) => from[k] !== to[k])) return 'agreement'

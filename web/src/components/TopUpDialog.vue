@@ -31,11 +31,18 @@ watch(open, (now) => {
     hours: last ? short(last.minutes) : '',
     price: last ? poundsTyped(last.pricePence) : '',
     from: a.end && a.end < day ? a.end : day,
-    months: lasting.find((l) => l.value && last?.until && last.until === until(last.from, l.value))?.value ?? null,
+    months: last?.months ?? null,
   })
   error.value = ''
 }, { immediate: true })
 
+/** They never last beyond the agreement. */
+const hint = computed(() => {
+  const chosen = form.months && until(form.from, form.months)
+  const end = props.agreement.end
+  if (end && (!chosen || end < chosen)) return `Until ${longDate(end)}, when the agreement ends.`
+  return chosen ? `Until ${longDate(chosen)}.` : undefined
+})
 const free = computed(() => parseMoney(form.price) === 0)
 const over = computed(() => Math.max(0, (props.agreement.balance?.usedMinutes ?? 0) - (props.agreement.balance?.allowedMinutes ?? 0)))
 const save = () =>
@@ -56,7 +63,7 @@ const save = () =>
         <TextField v-model="form.hours" label="Hours" required />
         <TextField v-model="form.price" label="Price (£)" hint="Before tax. 0 drafts no invoice." inputmode="decimal" required />
         <FormField v-slot="{ id }" label="From"><DatePicker :id="id" v-model="form.from" :min="agreement.start" :max="agreement.end ?? undefined" /></FormField>
-        <FormField v-slot="{ id }" label="Use within" :hint="form.months ? `Until ${longDate(until(form.from, form.months))}.` : undefined"><AppSelect :id="id" v-model="form.months" :options="lasting" /></FormField>
+        <FormField v-slot="{ id }" label="Use within" :hint="hint"><AppSelect :id="id" v-model="form.months" :options="lasting" /></FormField>
       </div>
       <p v-if="over" class="text-muted-foreground">{{ words(over) }} over {{ over === 60 || over < 2 ? 'comes' : 'come' }} out of these first.</p>
       <ErrorNote :message="error" />

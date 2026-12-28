@@ -40,7 +40,8 @@ type Forecast struct {
 // the Balance: a forecast is a reason to talk to them.
 type Standing struct {
 	Balance
-	Forecast *Forecast `json:"forecast"` // null if there is nothing to add
+	Forecast *Forecast `json:"forecast"`             // null if there is nothing to add
+	Projects []int64   `json:"projectIds,omitempty"` // of the user's own, behind these hours
 }
 
 // withDays adds the days that forecasts need to agreements settled by the
@@ -81,7 +82,7 @@ func (l *ledger) forecast(b Balance, today billing.Date, money bool) (*Forecast,
 		return nil, err
 	}
 	f := &Forecast{Until: &p.Until, Worked: p.Worked, Days: p.Days, Already: b.Used > b.Allowed}
-	over := p.Window.Balance
+	over := billing.RoundHours(p.Window.Balance)
 	switch {
 	case p.Basis != billing.Enough && f.Already:
 		return nil, nil // the bar says all there is to say

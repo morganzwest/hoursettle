@@ -1,8 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -54,6 +58,21 @@ type AgreementInput struct {
 	Replaces *int64 `json:"replaces"`
 }
 
+// Limits on what can be entered. They are far beyond any real agreement, and
+// keep sums within what can be stored.
+const (
+	earliestYear = 2000
+	mostMinutes  = 100_000 * 60
+	mostPence    = 10_000_000_00
+)
+
+var errTooLarge = invalid("Those figures are too large.")
+
+func tooLarge(pence []*billing.Pence, minutes []*billing.Minutes) bool {
+	return slices.ContainsFunc(pence, func(p *billing.Pence) bool { return p != nil && *p > mostPence }) ||
+		slices.ContainsFunc(minutes, func(m *billing.Minutes) bool { return m != nil && *m > mostMinutes })
+}
+
 // hasMonths reports whether a kind of agreement is settled month by month.
 func hasMonths(kind string) bool { return kind != Fixed && kind != Prepaid }
 
@@ -64,6 +83,12 @@ func (in *AgreementInput) normalise() error {
 	}
 	if in.Start == (billing.Date{}) {
 		return invalid("Choose a start date.")
+	}
+	if in.Start.Year < earliestYear {
+		return invalid("Check the start date. It is before %d.", earliestYear)
+	}
+	if tooLarge([]*billing.Pence{&in.FixedFee, &in.Terms.MonthlyFee, &in.Terms.OverageRate}, []*billing.Minutes{&in.Terms.Allowance, in.CarryCap, in.Estimate}) {
+		return errTooLarge
 	}
 	if in.Kind != Averaged {
 		in.WindowMonths = 1
@@ -133,7 +158,7 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 	p := store.CreateAgreementParams{
 		ClientID: in.ClientID, Name: in.Name, Kind: in.Kind,
 		StartDate: in.Start.Time(), EndDate: timePtr(in.End), WindowMonths: in.WindowMonths,
-		BillOverage: in.BillOverage, CarryUnused: in.CarryUnused, CarryCapMinutes: (*int64)(in.CarryCap),
+		BillOverage: in.BillOverage, CarryUnused: in.CarryUnused, CarryCapMinutes: (*int64)(in.CarryCap), ReplacesID: in.Replaces,
 	}
 	if in.Kind == Fixed {
 		p.FixedFeePence, p.EstimateMinutes = (*int64)(&in.FixedFee), (*int64)(in.Estimate)
@@ -170,7 +195,15 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		return 0, err
 	}
 	if in.Replaces != nil {
-		if _, err := q.MoveProjects(ctx, store.MoveProjectsParams{NewID: id, OldID: *in.Replaces}); err != nil {
+		old, err := q.GetAgreement(ctx, *in.Replaces)
+		if err != nil {
+			return 0, err
+		}
+		n, err := q.MoveProjects(ctx, store.MoveProjectsParams{NewID: id, OldID: *in.Replaces})
+		if err != nil {
+			return 0, err
+		}
+		if err := a.record(ctx, q, AreaBilling, "Moved %s from %s, %s to %s", plural(int(n), "project"), client.Name, old.Agreement.Name, in.Name); err != nil {
 			return 0, err
 		}
 	}
@@ -359,6 +392,9 @@ func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms) error {
 	if t.MonthlyFee < 0 || t.Allowance < 0 || t.OverageRate < 0 {
 		return invalid("Fees, hours and rates cannot be negative.")
 	}
+	if tooLarge([]*billing.Pence{&t.MonthlyFee, &t.OverageRate}, []*billing.Minutes{&t.Allowance}) {
+		return errTooLarge
+	}
 	return a.changeHours(ctx, id, func(q *store.Queries, l *ledger) error {
 		switch {
 		case !hasMonths(l.row.Kind):
@@ -393,6 +429,9 @@ func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms) error {
 func (a *App) OverrideAllowance(ctx context.Context, id int64, m billing.Month, minutes *billing.Minutes) error {
 	if minutes != nil && *minutes < 0 {
 		return invalid("The allowance cannot be negative.")
+	}
+	if tooLarge(nil, []*billing.Minutes{minutes}) {
+		return errTooLarge
 	}
 	return a.changeHours(ctx, id, func(q *store.Queries, l *ledger) error {
 		switch {
@@ -556,17 +595,28 @@ func (a *App) ledgers(ctx context.Context, clients []int64) ([]*ledger, error) {
 	return loadLedgers(ctx, a.q, rows)
 }
 
+// moneyLedger loads an agreement for someone who may see its client's money.
+// Nobody else learns that it exists, not even from how long this takes.
+func (a *App) moneyLedger(ctx context.Context, u User, id int64) (*ledger, error) {
+	r, err := a.reach(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	row, err := a.q.GetAgreement(ctx, id)
+	if err != nil {
+		return nil, missing(err, "agreement")
+	} else if !r.seesMoney(row.Agreement.ClientID) {
+		return nil, missing(pgx.ErrNoRows, "agreement")
+	}
+	return loadLedger(ctx, a.q, id)
+}
+
 // Agreement returns one agreement and its history up to this month, to anyone
 // who may see its client's money.
 func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail, error) {
-	l, err := loadLedger(ctx, a.q, id)
+	l, err := a.moneyLedger(ctx, u, id)
 	if err != nil {
 		return AgreementDetail{}, err
-	}
-	if r, err := a.reach(ctx, u); err != nil {
-		return AgreementDetail{}, err
-	} else if !r.seesMoney(l.row.ClientID) {
-		return AgreementDetail{}, &Error{NotFound, "That agreement does not exist."}
 	}
 	d := AgreementDetail{
 		AgreementSummary: l.summary(), FirstOpen: l.firstOpen(), CanReopen: l.lastClosed != nil,
@@ -587,6 +637,11 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 		return d, err
 	case Prepaid:
 		d.Prepaid = l.prepaidDetail(a.today())
+		if d.Balance == nil {
+			// Its own page shows how it ended, or is about to begin.
+			d.Balance = &Standing{Balance: l.emptyBalance()}
+			l.prepaidBalance(&d.Balance.Balance, a.today())
+		}
 		return d, nil
 	}
 	windows, err := l.settle(a.today().In())
@@ -604,8 +659,9 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 				v.Waived, v.WaivedReason, v.Amount = billing.Minutes(s.WaivedMinutes), s.WaivedReason, billing.Pence(s.AmountPence)
 			}
 		}
-		d.Windows = append([]WindowView{v}, d.Windows...)
+		d.Windows = append(d.Windows, v)
 	}
+	slices.Reverse(d.Windows)
 	return d, nil
 }
 
@@ -623,6 +679,8 @@ type Balance struct {
 	// The next prepaid hours to expire, and the last day to use them.
 	Expires  *billing.Date   `json:"expires,omitempty"`
 	Expiring billing.Minutes `json:"expiringMinutes,omitempty"`
+	// Prepaid hours that have expired since the latest top-up.
+	Expired billing.Minutes `json:"expiredMinutes,omitempty"`
 }
 
 // Balances returns the time left on the agreements behind a user's projects.
@@ -631,16 +689,34 @@ func (a *App) Balances(ctx context.Context, u User) ([]Standing, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := []int64{}
+	behind := map[int64][]int64{} // the projects of each agreement
 	for _, p := range projects {
 		if p.AgreementID != nil && p.Active {
-			ids = append(ids, *p.AgreementID)
+			behind[*p.AgreementID] = append(behind[*p.AgreementID], p.ID)
 		}
 	}
+	ids := slices.AppendSeq([]int64{}, maps.Keys(behind)) // never nil, which would mean all of them
 	rows, err := a.q.ListAgreements(ctx, store.ListAgreementsParams{Ids: ids})
 	if err != nil {
 		return nil, err
 	}
+	// Until one that takes over begins, its projects are still with the last.
+	for i, r := range rows {
+		next := r.Agreement
+		for billing.DateOf(next.StartDate).After(a.today()) && next.ReplacesID != nil {
+			row, err := a.q.GetAgreement(ctx, *next.ReplacesID)
+			if err != nil {
+				return nil, err
+			}
+			behind[row.Agreement.ID] = append(behind[row.Agreement.ID], behind[next.ID]...)
+			rows[i], next = store.ListAgreementsRow(row), row.Agreement
+		}
+	}
+	slices.SortStableFunc(rows, func(x, y store.ListAgreementsRow) int { return cmp.Compare(x.Agreement.ID, y.Agreement.ID) })
+	rows = slices.CompactFunc(rows, func(x, y store.ListAgreementsRow) bool { return x.Agreement.ID == y.Agreement.ID })
+	slices.SortStableFunc(rows, func(x, y store.ListAgreementsRow) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(x.ClientName), strings.ToLower(y.ClientName)), x.Agreement.StartDate.Compare(y.Agreement.StartDate))
+	})
 	ledgers, err := loadLedgers(ctx, a.q, rows)
 	if err != nil {
 		return nil, err
@@ -653,16 +729,24 @@ func (a *App) Balances(ctx context.Context, u User) ([]Standing, error) {
 		if s, err := l.standing(a.today(), false); err != nil {
 			return nil, err
 		} else if s != nil {
+			s.Projects = behind[l.row.ID]
 			out = append(out, *s)
 		}
 	}
 	return out, nil
 }
 
+func (l *ledger) emptyBalance() Balance {
+	return Balance{AgreementID: l.row.ID, ClientName: l.clientName, AgreementName: l.row.Name, Kind: l.row.Kind}
+}
+
 // balance reports false for agreements with nothing to run out of.
 func (l *ledger) balance(today billing.Date) (Balance, bool, error) {
-	b := Balance{AgreementID: l.row.ID, ClientName: l.clientName, AgreementName: l.row.Name, Kind: l.row.Kind}
+	b := l.emptyBalance()
 	if l.row.Kind == Prepaid {
+		if !l.inForce(today) {
+			return b, false, nil
+		}
 		l.prepaidBalance(&b, today)
 		return b, true, nil
 	}

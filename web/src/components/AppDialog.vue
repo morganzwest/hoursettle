@@ -11,7 +11,7 @@ const open = defineModel<boolean>('open', { required: true })
   <Dialog v-model:open="open">
     <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" :class="[wide ? 'sm:max-w-2xl' : 'sm:max-w-md', $props.class]" :aria-describedby="description ? undefined : ''">
       <DialogHeader>
-        <DialogTitle>{{ title }}</DialogTitle>
+        <DialogTitle class="pr-8 leading-snug wrap-anywhere">{{ title }}</DialogTitle>
         <DialogDescription v-if="description">{{ description }}</DialogDescription>
       </DialogHeader>
       <slot />

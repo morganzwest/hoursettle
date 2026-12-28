@@ -122,8 +122,8 @@ function repeat(e: TimeEntry) {
 /** Someone who runs billing can log to every project, so show only the ones they have been using. */
 const shownBalances = computed(() => {
   if (!can('billing')) return balances.value ?? []
-  const used = new Set((entries.value ?? []).map((e) => projects.value?.find((p) => p.id === e.projectId)?.agreementId))
-  return (balances.value ?? []).filter((b) => used.has(b.agreementId))
+  const used = new Set((entries.value ?? []).map((e) => e.projectId))
+  return (balances.value ?? []).filter((b) => b.projectIds?.some((id) => used.has(id)))
 })
 
 const { busy, error, run } = useAction()

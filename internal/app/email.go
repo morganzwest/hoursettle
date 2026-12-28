@@ -215,6 +215,9 @@ type EmailPanel struct {
 	// reminder goes.
 	Late int           `json:"late"`
 	Next *billing.Date `json:"next"`
+	// Hidden counts clients who are not sent alerts because their portal
+	// keeps these hours from them.
+	Hidden int `json:"hidden"`
 }
 
 // EmailPanel returns everything on the email page except what was sent.
@@ -243,6 +246,10 @@ func (a *App) EmailPanel(ctx context.Context) (EmailPanel, error) {
 			out.Next = p.On
 		}
 	}
+	if err != nil {
+		return out, err
+	}
+	out.Hidden, err = a.hiddenHours(ctx)
 	return out, err
 }
 
@@ -291,7 +298,9 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 		}
 	}
 
-	a.catchUp(ctx)
+	if err := a.catchUp(ctx); err != nil {
+		return err
+	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		old, err := q.LockEmailSettings(ctx)
 		if err != nil {

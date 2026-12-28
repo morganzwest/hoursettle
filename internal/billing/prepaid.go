@@ -33,6 +33,8 @@ type Prepaid struct {
 	Pool    Minutes
 	Used    Minutes
 	Expired Minutes
+	// Missed is the part of Expired that had gone by the last day with work.
+	Missed Minutes
 
 	Months []PrepaidMonth // those in which something happened
 }
@@ -138,7 +140,7 @@ func draw(blocks []Block, end *Date, used map[Date]Minutes, through Date, each f
 			}
 		}
 		if added > 0 {
-			p.Since, p.Pool, p.Used, p.Expired = &d, p.Left+added, p.Over, 0
+			p.Since, p.Pool, p.Used, p.Expired, p.Missed = &d, p.Left+added, p.Over, 0, 0
 			p.Left += added
 			m := month(d.In())
 			m.Added += added
@@ -157,6 +159,7 @@ func draw(blocks []Block, end *Date, used map[Date]Minutes, through Date, each f
 			}
 			p.Over = need
 			if worked[d] > 0 {
+				p.Missed = p.Expired
 				month(d.In()).Used += worked[d]
 			}
 		}
@@ -238,7 +241,7 @@ func Last(blocks []Block, start Date, end *Date, used map[Date]Minutes, today Da
 		}
 		if expired >= worthwhile {
 			lost := d.AddDays(-1)
-			l.Unused, l.UnusedOn = roundHours(expired), &lost
+			l.Unused, l.UnusedOn = RoundHours(expired), &lost
 			if l.Unused == 0 {
 				l.Unused = expired
 			}

@@ -96,7 +96,10 @@ const ending = computed(() => {
   const b = a.value?.prepaid && a.value.balance
   if (!b) return ''
   const left = b.allowedMinutes - b.usedMinutes
-  if (left > 0) return `${words(left)} ${left === 60 ? 'is' : 'are'} left now. Any that are left on the last day expire.`
+  if (left > 0) {
+    const longer = form.end && a.value!.prepaid!.blocks.some((x) => x.leftMinutes && x.invoice?.number && (!x.until || x.until > form.end))
+    return `${words(left)} ${left === 60 ? 'is' : 'are'} left now. Any that are left on the last day expire.${longer ? ' They were invoiced as lasting longer, so tell the client.' : ''}`
+  }
   return left < 0 ? `They are ${words(-left)} over now. To be paid for that, top up from a date before the end.` : 'No hours are left now.'
 })
 /** Whether it can be deleted, as far as this page can tell. */

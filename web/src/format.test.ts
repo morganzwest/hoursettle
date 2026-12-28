@@ -19,6 +19,9 @@ suite('parseTime', () => {
     ['1 hour 5 minutes', 65],
   ])('%s', (text, minutes) => expect(parseTime(text)).toBe(minutes))
 
+  test('reads what it shows', () => {
+    for (const minutes of [0, 30, 90, 6030, 60000]) expect(parseTime(short(minutes))).toBe(minutes)
+  })
   test.each(['', 'abc', '1:75', '-1', '1:3', '1h 75m'])('rejects "%s"', (text) => expect(parseTime(text)).toBeNull())
 })
 

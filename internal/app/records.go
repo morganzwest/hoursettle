@@ -91,7 +91,15 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 	if err := c.check(); err != nil {
 		return err
 	}
-	a.catchUp(ctx)
+	before, err := a.q.GetClient(ctx, c.ID)
+	if err != nil {
+		return missing(err, "client")
+	}
+	if before.ContactEmail != c.ContactEmail || before.AlertsPaused != c.AlertsPaused || before.Active != c.Active {
+		if err := a.catchUp(ctx, c.ID); err != nil {
+			return err
+		}
+	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		old, err := q.LockClient(ctx, c.ID)
 		if err != nil {
@@ -377,6 +385,17 @@ func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, i
 	if agreementID == nil {
 		return nil, month, invalid("This project has no agreement, so its time cannot be billable.")
 	}
+	// Work from before it began is for the one it took over from.
+	for {
+		row, err := q.GetAgreement(ctx, *agreementID)
+		if err != nil {
+			return nil, month, err
+		}
+		if row.Agreement.ReplacesID == nil || !in.WorkedOn.Before(billing.DateOf(row.Agreement.StartDate)) {
+			break
+		}
+		agreementID = row.Agreement.ReplacesID
+	}
 	if _, err := q.LockAgreement(ctx, *agreementID); err != nil {
 		return nil, month, err
 	}
@@ -480,8 +499,21 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 		var agreement *int64
 		if e.ProjectID == in.ProjectID && e.AgreementID != nil {
 			// Stay with the agreement it was logged under, even if the
-			// project has since moved to another.
+			// project has since moved to another, unless that is over by then.
 			agreement = e.AgreementID
+			old, err := q.GetAgreement(ctx, *agreement)
+			if err != nil {
+				return err
+			}
+			if end := datePtr(old.Agreement.EndDate); end != nil && in.WorkedOn.After(*end) {
+				p, err := q.GetProject(ctx, in.ProjectID)
+				if err != nil {
+					return err
+				}
+				if p.AgreementID != nil {
+					agreement = p.AgreementID
+				}
+			}
 		} else {
 			p, err := a.loggable(ctx, q, u, in.ProjectID)
 			if err != nil {

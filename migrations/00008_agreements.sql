@@ -53,9 +53,13 @@ ALTER TABLE clients ADD COLUMN alerts_paused boolean NOT NULL DEFAULT false;
 ALTER TABLE agreements ADD COLUMN alerts_ready boolean NOT NULL DEFAULT true;
 UPDATE agreements SET alerts_ready = false;
 
+-- The agreement that this one took over from. Its projects belong to this one
+-- now, but time worked before this one starts is still for that.
+ALTER TABLE agreements ADD COLUMN replaces_id bigint REFERENCES agreements ON DELETE SET NULL;
+
 -- +goose Down
 DELETE FROM emails WHERE kind IN ('hours', 'hours-client');
-ALTER TABLE agreements DROP COLUMN alerts_ready;
+ALTER TABLE agreements DROP COLUMN alerts_ready, DROP COLUMN replaces_id;
 ALTER TABLE clients DROP COLUMN alerts_paused;
 ALTER TABLE email_settings DROP COLUMN staff_alerts, DROP COLUMN client_alerts, DROP COLUMN alert_note;
 ALTER TABLE emails DROP COLUMN alert_id;

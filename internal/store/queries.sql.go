@@ -337,6 +337,19 @@ func (q *Queries) BlockOfInvoice(ctx context.Context, invoiceID *int64) (HourBlo
 	return i, err
 }
 
+const cancelAlertEmail = `-- name: CancelAlertEmail :execrows
+WITH stopped AS (UPDATE emails SET status = 'cancelled' WHERE alert_id = $1::bigint AND status = 'waiting' RETURNING id)
+UPDATE hour_alerts SET state = 'skipped' WHERE hour_alerts.id = $1::bigint AND EXISTS (SELECT 1 FROM stopped)
+`
+
+func (q *Queries) CancelAlertEmail(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelAlertEmail, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelClientAlerts = `-- name: CancelClientAlerts :exec
 UPDATE emails SET status = 'cancelled' FROM hour_alerts h JOIN agreements a ON a.id = h.agreement_id
 WHERE emails.status = 'waiting' AND emails.kind = 'hours-client' AND h.id = emails.alert_id AND a.client_id = $1
@@ -592,8 +605,8 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 
 const createAgreement = `-- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id
 `
 
 type CreateAgreementParams struct {
@@ -608,6 +621,7 @@ type CreateAgreementParams struct {
 	CarryCapMinutes *int64
 	FixedFeePence   *int64
 	EstimateMinutes *int64
+	ReplacesID      *int64
 }
 
 func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams) (int64, error) {
@@ -623,6 +637,7 @@ func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams
 		arg.CarryCapMinutes,
 		arg.FixedFeePence,
 		arg.EstimateMinutes,
+		arg.ReplacesID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1510,7 +1525,7 @@ func (q *Queries) ForgetAlert(ctx context.Context, id int64) error {
 }
 
 const getAgreement = `-- name: GetAgreement :one
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE a.id = $1
 `
@@ -1537,6 +1552,7 @@ func (q *Queries) GetAgreement(ctx context.Context, id int64) (GetAgreementRow, 
 		&i.Agreement.FixedFeePence,
 		&i.Agreement.EstimateMinutes,
 		&i.Agreement.AlertsReady,
+		&i.Agreement.ReplacesID,
 		&i.ClientName,
 	)
 	return i, err
@@ -2361,7 +2377,7 @@ func (q *Queries) LinksAskedFor(ctx context.Context, arg LinksAskedForParams) (L
 
 const listAgreements = `-- name: ListAgreements :many
 
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE ($1::bigint[] IS NULL OR a.client_id = ANY($1::bigint[]))
   AND ($2::bigint[] IS NULL OR a.id = ANY($2::bigint[]))
@@ -2402,6 +2418,7 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 			&i.Agreement.FixedFeePence,
 			&i.Agreement.EstimateMinutes,
 			&i.Agreement.AlertsReady,
+			&i.Agreement.ReplacesID,
 			&i.ClientName,
 		); err != nil {
 			return nil, err
@@ -2415,27 +2432,35 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 }
 
 const listAlerts = `-- name: ListAlerts :many
-SELECT id, agreement_id, period, audience, threshold, state, due_at, created_at FROM hour_alerts WHERE agreement_id = ANY($1::bigint[]) ORDER BY id
+SELECT h.id, h.agreement_id, h.period, h.audience, h.threshold, h.state, h.due_at, h.created_at, EXISTS (SELECT 1 FROM emails e WHERE e.alert_id = h.id AND e.status = 'waiting') AS queued
+FROM hour_alerts h WHERE h.agreement_id = ANY($1::bigint[]) ORDER BY h.id
 `
 
-func (q *Queries) ListAlerts(ctx context.Context, ids []int64) ([]HourAlert, error) {
+type ListAlertsRow struct {
+	HourAlert HourAlert
+	Queued    bool
+}
+
+// One that is queued counts as sent, but its email has not gone yet.
+func (q *Queries) ListAlerts(ctx context.Context, ids []int64) ([]ListAlertsRow, error) {
 	rows, err := q.db.Query(ctx, listAlerts, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []HourAlert{}
+	items := []ListAlertsRow{}
 	for rows.Next() {
-		var i HourAlert
+		var i ListAlertsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.AgreementID,
-			&i.Period,
-			&i.Audience,
-			&i.Threshold,
-			&i.State,
-			&i.DueAt,
-			&i.CreatedAt,
+			&i.HourAlert.ID,
+			&i.HourAlert.AgreementID,
+			&i.HourAlert.Period,
+			&i.HourAlert.Audience,
+			&i.HourAlert.Threshold,
+			&i.HourAlert.State,
+			&i.HourAlert.DueAt,
+			&i.HourAlert.CreatedAt,
+			&i.Queued,
 		); err != nil {
 			return nil, err
 		}
@@ -2488,6 +2513,30 @@ func (q *Queries) ListBlocks(ctx context.Context, ids []int64) ([]ListBlocksRow,
 			&i.InvoiceStatus,
 			&i.InvoiceNumber,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClientPortals = `-- name: ListClientPortals :many
+SELECT client_id, enabled, view FROM client_portals
+`
+
+func (q *Queries) ListClientPortals(ctx context.Context) ([]ClientPortal, error) {
+	rows, err := q.db.Query(ctx, listClientPortals)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClientPortal{}
+	for rows.Next() {
+		var i ClientPortal
+		if err := rows.Scan(&i.ClientID, &i.Enabled, &i.View); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

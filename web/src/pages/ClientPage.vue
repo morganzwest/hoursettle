@@ -25,7 +25,7 @@ import MonthChart from '../components/MonthChart.vue'
 import OwnerSelect from '../components/OwnerSelect.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ProjectDialog from '../components/ProjectDialog.vue'
-import { clock, describeKind, longDate, mediumDate, money, monthName, roughMoney, short, shortDate, today } from '../format'
+import { clock, describeKind, longDate, mediumDate, money, monthName, roughMoney, short, shortDate, today, words } from '../format'
 import { can, teamKinds } from '../session'
 import type { AlertState, ClientAgreement, ClientDetail, Project, Team } from '../types'
 
@@ -134,6 +134,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
                   <template v-if="a.balance">
                     <HoursBar :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
                     <ForecastLine v-if="a.balance.forecast" :of="a.balance.forecast" />
+                    <p v-if="a.balance.expiredMinutes" class="mt-1 text-xs text-muted-foreground">{{ words(a.balance.expiredMinutes) }} expired unused.</p>
                   </template>
                   <ClientAlerts v-if="alertsOf(a).length" :alerts="alertsOf(a)" class="mt-2" @changed="reload" />
                 </li>

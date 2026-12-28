@@ -224,6 +224,7 @@ func New(c Config) http.Handler {
 				r.Get("/email", s.emailPanel)
 				r.Get("/email/sent", s.sentEmails)
 				r.Post("/email/reminders", s.previewReminders)
+				r.Post("/email/alerts", s.previewAlerts)
 				r.Group(func(r chi.Router) {
 					r.Use(s.requireRecent)
 					r.Put("/email", s.updateEmail)

@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/mailer"
 	"github.com/morganzwest/hoursettle/internal/store"
 )
 
@@ -35,7 +36,7 @@ func (a *App) composeAlert(ctx context.Context, e store.Email, s EmailSettings, 
 	}
 	l := n.staffLetter(a.today())
 	// An earlier period has nothing to come, and neither has an estimate.
-	if !n.staffOnly && standing != nil && standing.Forecast != nil {
+	if (!n.staffOnly || n.expired > 0) && standing != nil && standing.Forecast != nil {
 		if text := standing.Forecast.sentence(); text != "" {
 			l.Paragraphs = append(l.Paragraphs, text)
 		}
@@ -49,10 +50,39 @@ func (a *App) composeAlert(ctx context.Context, e store.Email, s EmailSettings, 
 	return l, err
 }
 
+// AlertPreview is what an alert says to a client.
+type AlertPreview struct {
+	Subject string `json:"subject"`
+	Text    string `json:"text"`
+}
+
+// PreviewAlerts shows what a client is sent, about hours that are made up.
+func (a *App) PreviewAlerts(ctx context.Context, note string) ([]AlertPreview, error) {
+	s := EmailSettings{Security: mailer.TLS, Port: 465, AlertNote: note}
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	company, err := a.q.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	month := a.today().In()
+	last := month.Last()
+	n := alertNow{ledger: &ledger{row: store.Agreement{Name: "Support", Kind: Monthly, BillOverage: true}}}
+	out := []AlertPreview{}
+	for _, used := range []billing.Minutes{billing.Hours(27), billing.Hours(32)} {
+		n.measure = measure{period: month.String(), last: &last, allowed: billing.Hours(30), used: used}
+		l := n.clientLetter("Hello,", s.AlertNote, company.CompanyName)
+		out = append(out, AlertPreview{l.Subject, l.text()})
+	}
+	return out, nil
+}
+
 // clientTold says who at the client is about to hear the same, and when.
 func (a *App) clientTold(ctx context.Context, n *alertNow) (string, error) {
 	alerts, err := a.q.ListAlerts(ctx, []int64{n.row.AgreementID})
-	for _, k := range alerts {
+	for _, r := range alerts {
+		k := r.HourAlert
 		if k.Audience == forClient && k.State == alertWaiting && k.Period == n.row.Period {
 			who := n.client.ContactEmail
 			if n.client.ContactName != "" {
@@ -106,6 +136,9 @@ func (n *alertNow) facts() []fact {
 		out = append(out, fact{"Left", formatMinutes(left)})
 	} else if left < 0 {
 		out = append(out, fact{"Over", formatMinutes(-left)})
+	}
+	if n.expired > 0 {
+		out = append(out, fact{"Expired unused", formatMinutes(n.expired)})
 	}
 	return out
 }
@@ -167,7 +200,7 @@ func (n *alertNow) clientLetter(greeting, note, company string) letter {
 	text := "You have used " + formatMinutes(n.used) + " of the " + hours + "."
 	switch {
 	case n.used == n.allowed:
-		subject = name + ": all your hours are used"
+		subject = name + ": all " + formatMinutes(n.allowed) + " used"
 		text = "You have used all of the " + hours + "."
 	case n.used > n.allowed:
 		subject = name + ": " + formatMinutes(n.used-n.allowed) + " over your hours"
@@ -195,6 +228,9 @@ func (f *Forecast) sentence() string {
 	const pace = "At this pace, "
 	switch f.State {
 	case ForecastOver:
+		if f.Already {
+			return pace + "it will be about " + formatMinutes(f.Minutes) + " over in all by " + formatDate(*f.Until) + "."
+		}
 		return pace + "it will be about " + formatMinutes(f.Minutes) + " over by " + formatDate(*f.Until) + "."
 	case ForecastSpare:
 		return pace + "about " + formatMinutes(f.Minutes) + " will be left on " + formatDate(*f.Until) + "."

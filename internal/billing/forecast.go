@@ -139,13 +139,14 @@ func Project(a Agreement, used map[Month]Minutes, days []Day, today Date) (Forec
 	extra := max(0, Minutes(divRound(int64(f.Worked)*int64(total-f.Days), int64(f.Days)))-ahead)
 	// To a whole hour, so that every figure from it agrees with the others.
 	balance := f.Window.Balance + extra
-	extra = max(0, extra+roundHours(balance)-balance)
+	extra = max(0, extra+RoundHours(balance)-balance)
 	return f, settle(extra)
 }
 
-func roundHours(m Minutes) Minutes {
+// RoundHours rounds to a whole hour.
+func RoundHours(m Minutes) Minutes {
 	if m < 0 {
-		return -roundHours(-m)
+		return -RoundHours(-m)
 	}
 	return Minutes(divRound(int64(m), 60)) * 60
 }

@@ -32,7 +32,7 @@ const body = (): EmailSettings => {
 const saved = ref('')
 const { data: panel, error: loadError, reload } = useLoad(async () => {
   const p = await api.get<EmailPanel>('/email')
-  const { hasPassword: _, blocked: _b, problem: _p, late: _l, next: _n, ...settings } = p
+  const { hasPassword: _, blocked: _b, problem: _p, late: _l, next: _n, hidden: _h, ...settings } = p
   Object.assign(form, settings, { password: '', days: [0, 1, 2].map((i) => settings.reminderDays[i] ?? '') })
   saved.value = JSON.stringify(body())
   return p
@@ -78,11 +78,19 @@ watch(() => JSON.stringify(body()), () => {
 })
 
 const previewing = ref(false)
-const previews = ref<{ day: number; subject: string; text: string }[]>([])
+const previewOf = ref('')
+const previews = ref<{ day?: number; subject: string; text: string }[]>([])
 const preview = () =>
   attempt(async () => {
     const { reminderDays: days, reminderNote: note } = body()
     previews.value = await api.post('/email/reminders', { days, note })
+    previewOf.value = 'reminders'
+    previewing.value = true
+  })
+const previewAlerts = () =>
+  attempt(async () => {
+    previews.value = await api.post('/email/alerts', { note: form.alertNote })
+    previewOf.value = 'alerts'
     previewing.value = true
   })
 
@@ -153,7 +161,14 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
           <CardContent class="space-y-4">
             <SwitchField v-model="form.staffAlerts" label="Tell your team" hint="Whoever looks after the client, or managers if nobody does." />
             <SwitchField v-model="form.clientAlerts" label="Tell clients" hint="Their contact, after one whole working day. You can stop each one first, or pause them for a client." />
-            <TextField v-if="form.clientAlerts" v-model="form.alertNote" label="Add to every client's email" hint="Such as how to agree more hours. Optional." multiline maxlength="1000" />
+            <template v-if="form.clientAlerts">
+              <p v-if="panel.hidden" class="text-muted-foreground">
+                {{ panel.hidden === 1 ? 'One client is' : `${panel.hidden} clients are` }} not told, because their portal does not show hours left in open months.
+                <RouterLink to="/client-portal" class="underline underline-offset-4">Portal settings</RouterLink>
+              </p>
+              <TextField v-model="form.alertNote" label="Add to every client's email" hint="Such as how to agree more hours. Optional." multiline maxlength="1000" />
+              <Button type="button" variant="outline" size="sm" :disabled="busy" @click="previewAlerts">See what they say</Button>
+            </template>
           </CardContent>
         </Card>
         <Card>
