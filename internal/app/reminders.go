@@ -126,34 +126,38 @@ func invoiceAddresses(last []string, invoices, contact string) []string {
 // one did reach still counts. The emails are of one invoice, newest first.
 func lastReached(emails []store.ListSendingsRow) []string {
 	out := []string{}
-	missed := false // whether a reminder since then did not reach everybody
+	reminded, missed := false, false // since then, and whether the latest did not reach everybody
 	failed := map[string]bool{}
 	for i := 0; i < len(emails); {
 		// All of one sending have the same time.
 		at, kind := emails[i].CreatedAt, emails[i].Kind
-		incomplete, reached := missed, []string{}
-		failures := []string{}
+		incomplete, arrived := missed, false
+		var reached, failures []string
 		for ; i < len(emails) && emails[i].CreatedAt.Equal(at) && emails[i].Kind == kind; i++ {
 			address := strings.ToLower(emails[i].Recipient)
 			if emails[i].Status == "failed" {
 				failures = append(failures, address)
-			} else if emails[i].Status == "sent" && !emails[i].Ours && (len(out) == 0 || !failed[address]) {
-				reached = append(reached, emails[i].Recipient)
+			} else if emails[i].Status == "sent" && !emails[i].Ours {
+				if arrived = true; len(out) == 0 || !failed[address] {
+					reached = append(reached, emails[i].Recipient)
+				}
 			}
 		}
 		for _, address := range failures {
 			failed[address] = true
 		}
 		if kind == mailReminder {
-			missed = missed || len(failures) > 0
+			if !reminded {
+				reminded, missed = true, len(failures) > 0
+			}
 			continue
 		}
-		missed = false
+		reminded, missed = false, false
 		// Somebody it was still waiting to go to was sent it again.
 		moved := slices.ContainsFunc(emails, func(e store.ListSendingsRow) bool {
 			return e.Kind == mailInvoice && e.CreatedAt.After(at) && !e.FirstAt.After(at)
 		})
-		if len(out) > 0 && len(reached) > 0 && !incomplete && !moved && len(failures) == 0 {
+		if len(out) > 0 && arrived && !incomplete && !moved && len(failures) == 0 {
 			break
 		}
 		for _, r := range slices.Backward(reached) {
@@ -394,9 +398,9 @@ func (a *App) InvoiceEmails(ctx context.Context, id int64) (InvoiceEmails, error
 	return out, nil
 }
 
-// lastFailed returns the addresses that the latest sending did not reach. A
-// reminder that arrived does not make up for an invoice that did not. The
-// emails are newest first, and all of one sending have the same time.
+// lastFailed returns the addresses that were missed the last time the invoice
+// was sent, and by a reminder since, if that was the latest. The emails are
+// newest first, and all of one sending have the same time.
 func lastFailed(emails []store.Email) []string {
 	var out []string
 	var latest, last *store.Email
@@ -406,11 +410,11 @@ func lastFailed(emails []store.Email) []string {
 		}
 		if latest == nil {
 			latest = &e
-		} else if !e.CreatedAt.Equal(last.CreatedAt) && (len(out) > 0 || last.Kind == mailInvoice) {
+		} else if last.Kind == mailInvoice && !e.CreatedAt.Equal(last.CreatedAt) {
 			break
 		}
 		last = &e
-		if e.Status == "failed" && (e.Kind == mailInvoice || e.CreatedAt.Equal(latest.CreatedAt)) {
+		if e.Status == "failed" && (e.Kind == mailInvoice || e.CreatedAt.Equal(latest.CreatedAt)) && !slices.Contains(out, e.Recipient) {
 			out = append(out, e.Recipient)
 		}
 	}

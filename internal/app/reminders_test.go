@@ -29,6 +29,9 @@ func TestAfterSendings(t *testing.T) {
 		{"a reminder arrived, but the invoice had not", "invoice 1 boss -accounts, reminder 2 boss", "boss", "accounts"},
 		{"two reminders arrived", "invoice 1 boss -accounts, reminder 2 boss, reminder 3 boss", "boss", "accounts"},
 		{"a later reminder arrived", "invoice 1 boss, reminder 2 -boss, reminder 3 boss", "boss", ""},
+		{"both failed", "invoice 1 boss -accounts, reminder 2 -boss", "boss", "accounts boss"},
+		{"replaced, then trouble", "invoice 1 old -typo, invoice 2 boss, invoice 3 -boss, invoice 4 books", "books", ""},
+		{"an old failure that was settled", "invoice 1 boss accounts, reminder 2 boss -accounts, reminder 3 boss accounts, invoice 4 books", "books", ""},
 		{"still waiting", "invoice 1 boss, invoice 2 ~accounts", "boss", ""},
 	} {
 		var sendings []store.ListSendingsRow

@@ -317,6 +317,13 @@ func (a *App) leadsSomewhere(ctx context.Context, e store.Email) error {
 		}
 		return err
 	case mailReset:
+		u, err := a.q.GetUserByEmail(ctx, e.Recipient)
+		if err != nil {
+			return missing(err, "person")
+		}
+		if !u.Active {
+			return conflict("The account was off when it was due to go.")
+		}
 		signIn, err := a.q.GetAuth(ctx)
 		if err == nil && !signIn.PasswordOn {
 			err = conflict("Passwords were off when it was due to go.")
@@ -399,6 +406,11 @@ func (a *App) linkFor(ctx context.Context, q *store.Queries, e store.Email) (*st
 			return nil, err
 		}
 	} else {
+		// So that the account cannot be turned off before its link is there to
+		// be deleted.
+		if err := q.LockUsers(ctx); err != nil {
+			return nil, err
+		}
 		row, err := q.GetUserByEmail(ctx, e.Recipient)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !row.Active {
 			return nil, nil

@@ -3074,7 +3074,7 @@ SELECT e.id, e.invoice_id, e.kind, e.recipient, e.status, e.created_at, e.first_
     (lower(e.recipient) IN (lower(s.from_address), lower(s.reply_to), lower(s.copy_to))
         OR EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(e.recipient)))::boolean AS ours
 FROM emails e JOIN invoices i ON i.id = e.invoice_id CROSS JOIN email_settings s
-WHERE i.status = 'issued' AND NOT e.is_copy AND ($1::bigint IS NULL OR i.id = $1)
+WHERE i.status = 'issued' AND NOT e.is_copy AND e.status <> 'cancelled' AND ($1::bigint IS NULL OR i.id = $1)
 ORDER BY e.invoice_id, e.created_at DESC, e.id
 `
 

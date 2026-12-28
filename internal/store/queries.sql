@@ -839,7 +839,7 @@ SELECT e.id, e.invoice_id, e.kind, e.recipient, e.status, e.created_at, e.first_
     (lower(e.recipient) IN (lower(s.from_address), lower(s.reply_to), lower(s.copy_to))
         OR EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(e.recipient)))::boolean AS ours
 FROM emails e JOIN invoices i ON i.id = e.invoice_id CROSS JOIN email_settings s
-WHERE i.status = 'issued' AND NOT e.is_copy AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
+WHERE i.status = 'issued' AND NOT e.is_copy AND e.status <> 'cancelled' AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
 ORDER BY e.invoice_id, e.created_at DESC, e.id;
 
 -- Unpaid invoices that could have a reminder, with what decides when.
