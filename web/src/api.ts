@@ -5,10 +5,14 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code = '',
   ) {
     super(message)
   }
 }
+
+/** Set when a change needs a fresh sign-in. The app then offers one. */
+export const needsSignIn = ref(false)
 
 let signedOut = () => {}
 /** Sets what happens when the server says nobody is signed in. */
@@ -29,7 +33,7 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
   const data = await res.json().catch(() => null)
   if (res.ok) return data as T
   if (res.status === 401) signedOut()
-  throw new ApiError(res.status, data?.error ?? 'Something went wrong. Try again.')
+  throw new ApiError(res.status, data?.error ?? 'Something went wrong. Try again.', data?.code)
 }
 
 export const api = {
@@ -40,7 +44,10 @@ export const api = {
 }
 
 const message = (e: unknown) => {
-  if (e instanceof ApiError) return e.message
+  if (e instanceof ApiError) {
+    if (e.code === 'recent') needsSignIn.value = true
+    return e.message
+  }
   console.error(e)
   return 'Something went wrong. Reload the page, then try again.'
 }

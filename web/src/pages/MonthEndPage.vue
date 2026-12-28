@@ -1,8 +1,17 @@
 <script setup lang="ts">
+import { ChevronDownIcon } from '@lucide/vue'
 import { computed, reactive, ref } from 'vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
 import { api, useAction, useLoad } from '../api'
+import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import PageHeader from '../components/PageHeader.vue'
 import SettlementChart from '../components/SettlementChart.vue'
+import TextField from '../components/TextField.vue'
 import { clock, dayMonth, describe, hasAllowance, invoiceNumber, longMonth, money, monthName, parseTime, short, words } from '../format'
 import type { InvoiceRef, MonthEnd, MonthEndItem } from '../types'
 
@@ -83,118 +92,110 @@ const close = (i: MonthEndItem) =>
 </script>
 
 <template>
-  <div class="mt-7 mb-4">
-    <h1>{{ data ? longMonth(data.month) : 'Month end' }}</h1>
-    <p v-if="data?.items.length" class="mt-1 text-soft">
-      {{ waiting ? `${waiting} left to close.` : 'Everything is closed.' }}
-    </p>
-  </div>
+  <PageHeader :title="data ? longMonth(data.month) : 'Month end'" :description="data?.items.length ? (waiting ? `${waiting} left to close` : 'Everything is closed') : undefined" />
   <ErrorNote :message="loadError" />
-  <p v-if="done" role="status" class="mb-3">
+  <p v-if="done" role="status" class="mb-3 flex flex-wrap items-center gap-x-3 rounded-lg border bg-muted/50 px-3 py-2 text-sm">
     {{ done.text }}
-    <RouterLink v-if="done.invoice" :to="`/invoices/${done.invoice.id}`" class="link font-medium">See the draft invoice</RouterLink>
+    <RouterLink v-if="done.invoice" :to="`/invoices/${done.invoice.id}`" class="font-medium underline underline-offset-4">See the draft invoice</RouterLink>
     <template v-else>There was nothing to charge.</template>
   </p>
 
-  <p v-if="data && !data.items.length">
-    Months appear here once they have finished. <RouterLink to="/clients" class="link">Add a client and an agreement</RouterLink> to get started.
-  </p>
-  <ul v-else-if="data" class="sheet divide-y divide-faint">
-    <li v-for="i in data.items" :key="i.agreement.id">
-      <div
-        class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.2fr)_5.5rem]"
-        :class="{ 'text-soft': i.closed }"
-      >
+  <EmptyState v-if="data && !data.items.length" title="Nothing to close" description="Months appear here once they have finished.">
+    <Button as-child><RouterLink to="/clients">Go to clients</RouterLink></Button>
+  </EmptyState>
+  <Card v-else-if="data" class="gap-0 divide-y py-0">
+    <section v-for="i in data.items" :key="i.agreement.id">
+      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem]" :class="{ 'text-muted-foreground': i.closed }">
         <div>
-          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-semibold hover:underline">{{ i.agreement.clientName }}</RouterLink>
-          <p class="note">{{ describe(i.agreement, i.month + '-01') }}</p>
+          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline">{{ i.agreement.clientName }}</RouterLink>
+          <p class="text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
         <div class="max-md:hidden">
           {{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours
-          <p class="note">{{ span(i) }}</p>
+          <p class="text-xs text-muted-foreground">{{ span(i) }}</p>
         </div>
         <div class="text-right max-md:hidden">
-          {{ money(total(i)) }}
-          <p class="note">{{ outcome(i) }}</p>
+          <span class="font-medium">{{ money(total(i)) }}</span>
+          <p class="text-xs text-muted-foreground">{{ outcome(i) }}</p>
         </div>
         <div class="justify-self-end">
           <template v-if="i.closed">
-            <RouterLink v-if="i.invoice" :to="`/invoices/${i.invoice.id}`" class="link">{{
-              i.invoice.number ? invoiceNumber(i.invoice.number) : 'Draft'
-            }}</RouterLink>
-            <span v-else>Closed</span>
+            <Button v-if="i.invoice" variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${i.invoice.id}`">{{ i.invoice.number ? invoiceNumber(i.invoice.number) : 'Draft' }}</RouterLink></Button>
+            <Badge v-else variant="secondary">Closed</Badge>
           </template>
-          <button v-else class="btn btn-quiet" :aria-expanded="open === i.agreement.id" @click="toggle(i)">
-            {{ open === i.agreement.id ? 'Hide' : 'Review' }}
-          </button>
+          <Button v-else variant="outline" size="sm" :aria-expanded="open === i.agreement.id" @click="toggle(i)">
+            {{ open === i.agreement.id ? 'Hide' : 'Review' }}<ChevronDownIcon class="transition-transform" :class="{ 'rotate-180': open === i.agreement.id }" />
+          </Button>
         </div>
       </div>
 
-      <div v-if="open === i.agreement.id && !i.closed" class="border-t border-faint bg-wash px-4 py-5">
+      <div v-if="open === i.agreement.id && !i.closed" class="border-t bg-muted/40 px-4 py-5">
         <div class="grid gap-x-10 gap-y-7 md:grid-cols-2">
           <div v-if="hasChart(i)">
-            <h2 class="mb-2">{{ i.window.settled ? 'How it settled' : 'Where it stands' }}</h2>
+            <h2 class="mb-2 font-medium">{{ i.window.settled ? 'How it settled' : 'Where it stands' }}</h2>
             <SettlementChart :window="i.window" />
           </div>
           <div>
-            <h2 class="mb-1">{{ monthName(i.month) }} invoice</h2>
-            <table class="table mb-4">
-              <tbody>
-                <tr v-if="i.line.feePence">
-                  <td>Monthly fee</td>
-                  <td class="num">{{ money(i.line.feePence) }}</td>
-                </tr>
-                <tr v-if="i.window.billedMinutes">
-                  <td>
+            <h2 class="mb-1 font-medium">{{ monthName(i.month) }} invoice</h2>
+            <Table class="mb-4">
+              <TableBody>
+                <TableRow v-if="i.line.feePence" class="hover:bg-transparent">
+                  <TableCell class="pl-0">Monthly fee</TableCell>
+                  <TableCell class="pr-0 text-right">{{ money(i.line.feePence) }}</TableCell>
+                </TableRow>
+                <TableRow v-if="i.window.billedMinutes" class="hover:bg-transparent">
+                  <TableCell class="pl-0 whitespace-normal">
                     <template v-if="charged(i)">{{ words(charged(i)) }}{{ hasChart(i) ? ' over' : '' }}, at {{ money(i.window.ratePence) }}</template>
                     <template v-else>Nothing charged for extra hours</template>
-                    <p v-if="hasChart(i)" class="note">{{ short(used(i)) }} used, {{ short(allowed(i)) }} allowed</p>
-                    <p v-if="waived" class="note">{{ words(waived) }} waived</p>
-                  </td>
-                  <td class="num">{{ money(overage(i)) }}</td>
-                </tr>
-                <tr v-if="total(i)" class="total text-[1.1rem]">
-                  <td>Total before tax</td>
-                  <td class="num">{{ money(total(i)) }}</td>
-                </tr>
-                <tr v-else>
-                  <td>Nothing to charge this month.</td>
-                </tr>
-              </tbody>
-            </table>
+                    <p v-if="hasChart(i)" class="text-xs text-muted-foreground">{{ short(used(i)) }} used, {{ short(allowed(i)) }} allowed</p>
+                    <p v-if="waived" class="text-xs text-muted-foreground">{{ words(waived) }} waived</p>
+                  </TableCell>
+                  <TableCell class="pr-0 text-right">{{ money(overage(i)) }}</TableCell>
+                </TableRow>
+                <TableRow v-if="total(i)" class="border-t-foreground text-base font-semibold hover:bg-transparent">
+                  <TableCell class="pl-0">Total before tax</TableCell>
+                  <TableCell class="pr-0 text-right">{{ money(total(i)) }}</TableCell>
+                </TableRow>
+                <TableRow v-else class="hover:bg-transparent"><TableCell class="pl-0">Nothing to charge this month.</TableCell></TableRow>
+              </TableBody>
+            </Table>
             <form class="space-y-3" @submit.prevent="close(i)">
-              <div v-if="waive.on" class="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
-                <label class="label">Time to waive<input v-model="waive.time" class="input" required /></label>
-                <label class="label">Reason, kept private<input v-model="waive.reason" class="input" maxlength="500" required /></label>
+              <div v-if="waive.on" class="grid grid-cols-[7rem_minmax(0,1fr)] gap-3">
+                <TextField v-model="waive.time" label="Time to waive" required />
+                <TextField v-model="waive.reason" label="Reason, kept private" maxlength="500" required />
               </div>
               <ErrorNote :message="error" />
               <div class="flex flex-wrap gap-2">
-                <button class="btn" :disabled="busy">Close {{ monthName(i.month) }}</button>
-                <button v-if="waive.on" type="button" class="btn btn-quiet" @click="waive.on = false">Charge it after all</button>
-                <button v-else-if="i.window.billedMinutes && hasChart(i)" type="button" class="btn btn-quiet" @click="startWaiving(i)">Waive overage</button>
+                <Button :disabled="busy">Close {{ monthName(i.month) }}</Button>
+                <Button v-if="waive.on" type="button" variant="outline" @click="waive.on = false">Charge it after all</Button>
+                <Button v-else-if="i.window.billedMinutes && hasChart(i)" type="button" variant="outline" @click="startWaiving(i)">Waive overage</Button>
               </div>
-              <p class="note">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.</p>
+              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.</p>
             </form>
           </div>
         </div>
 
-        <details class="mt-5">
-          <summary class="font-medium">Time counted in {{ monthName(i.month) }}: {{ clock(i.line.usedMinutes) }}</summary>
-          <p v-if="!i.time.length" class="note mt-2">No billable time was logged.</p>
-          <table v-else class="table mt-1">
-            <tbody>
-              <tr v-for="t in i.time" :key="t.id">
-                <td class="whitespace-nowrap">{{ dayMonth(t.workedOn) }}</td>
-                <td>
-                  {{ t.description }}
-                  <p class="note">{{ t.userName }}, {{ t.projectName }}{{ t.late ? '. Added after its own month closed' : '' }}</p>
-                </td>
-                <td class="num">{{ clock(t.minutes) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </details>
+        <Collapsible class="mt-5">
+          <CollapsibleTrigger as-child>
+            <Button variant="ghost" size="sm" class="-ml-2.5">Time counted in {{ monthName(i.month) }}: {{ clock(i.line.usedMinutes) }}<ChevronDownIcon /></Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <p v-if="!i.time.length" class="mt-2 text-sm text-muted-foreground">No billable time was logged.</p>
+            <Table v-else class="mt-1">
+              <TableBody>
+                <TableRow v-for="t in i.time" :key="t.id">
+                  <TableCell class="align-top">{{ dayMonth(t.workedOn) }}</TableCell>
+                  <TableCell class="whitespace-normal">
+                    {{ t.description }}
+                    <p class="text-xs text-muted-foreground">{{ t.userName }}, {{ t.projectName }}{{ t.late ? '. Added after its own month closed' : '' }}</p>
+                  </TableCell>
+                  <TableCell class="text-right align-top">{{ clock(t.minutes) }}</TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          </CollapsibleContent>
+        </Collapsible>
       </div>
-    </li>
-  </ul>
+    </section>
+  </Card>
 </template>

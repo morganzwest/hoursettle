@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { reactive } from 'vue'
 import { useRouter } from 'vue-router'
+import { Button } from '@/components/ui/button'
 import { api, useAction } from '../api'
-import AuthCard from '../components/AuthCard.vue'
+import AuthLayout from '../components/AuthLayout.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import TextField from '../components/TextField.vue'
 import { session } from '../session'
 import type { Session } from '../types'
 
@@ -18,18 +20,14 @@ const submit = () =>
 </script>
 
 <template>
-  <AuthCard title="Set up Hoursettle">
+  <AuthLayout title="Set up Hoursettle" description="This creates the first account, which is an admin. You can invite everyone else afterwards.">
     <form class="space-y-4" @submit.prevent="submit">
-      <p class="note">This creates the first account, which is a manager. You can invite everyone else afterwards.</p>
-      <label class="label">Company name<input v-model="form.company" class="input" autocomplete="organization" required autofocus /></label>
-      <label class="label">Your name<input v-model="form.name" class="input" autocomplete="name" required /></label>
-      <label class="label">Email<input v-model="form.email" class="input" type="email" autocomplete="username" required /></label>
-      <label class="label">
-        Password, at least 10 characters
-        <input v-model="form.password" class="input" type="password" autocomplete="new-password" minlength="10" required />
-      </label>
+      <TextField v-model="form.company" label="Company name" autocomplete="organization" required autofocus />
+      <TextField v-model="form.name" label="Your name" autocomplete="name" required />
+      <TextField v-model="form.email" label="Email" type="email" autocomplete="username" required />
+      <TextField v-model="form.password" label="Password" hint="At least 10 characters." type="password" autocomplete="new-password" minlength="10" required />
       <ErrorNote :message="error" />
-      <button class="btn w-full" :disabled="busy">Create account</button>
+      <Button class="w-full" size="lg" :disabled="busy">Create account</Button>
     </form>
-  </AuthCard>
+  </AuthLayout>
 </template>

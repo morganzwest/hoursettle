@@ -1,7 +1,13 @@
 <script setup lang="ts">
+import { CircleAlertIcon } from '@lucide/vue'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+
 defineProps<{ message: string }>()
 </script>
 
 <template>
-  <p v-if="message" role="alert" class="font-medium text-over-text">{{ message }}</p>
+  <Alert v-if="message" variant="destructive">
+    <CircleAlertIcon />
+    <AlertDescription>{{ message }}</AlertDescription>
+  </Alert>
 </template>

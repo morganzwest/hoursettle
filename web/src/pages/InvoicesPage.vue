@@ -1,35 +1,38 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { computed, ref } from 'vue'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useLoad } from '../api'
+import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
-import { invoiceNumber, longDate, longMonth, money } from '../format'
+import InvoiceTable from '../components/InvoiceTable.vue'
+import PageHeader from '../components/PageHeader.vue'
 import type { InvoiceSummary } from '../types'
 
-const router = useRouter()
 const { data: invoices, error } = useLoad(() => api.get<InvoiceSummary[]>('/invoices'))
-const status = (i: InvoiceSummary) =>
-  ({ draft: 'Draft', issued: i.overdue ? 'Overdue' : 'Issued', paid: 'Paid', void: 'Void' })[i.status]
+type Show = 'all' | 'draft' | 'unpaid' | 'overdue' | 'paid'
+const tests: [Show, string, (i: InvoiceSummary) => boolean][] = [
+  ['all', 'All', () => true],
+  ['draft', 'Drafts', (i) => i.status === 'draft'],
+  ['unpaid', 'Unpaid', (i) => i.status === 'issued'],
+  ['overdue', 'Overdue', (i) => i.overdue],
+  ['paid', 'Paid', (i) => i.status === 'paid'],
+]
+const show = ref<Show>('all')
+const listed = computed(() => invoices.value?.filter(tests.find(([s]) => s === show.value)![2]) ?? [])
 </script>
 
 <template>
-  <h1 class="mt-7 mb-4">Invoices</h1>
+  <PageHeader title="Invoices" />
   <ErrorNote :message="error" />
-  <p v-if="invoices && !invoices.length">Closing a month drafts its invoice here. <RouterLink to="/month-end" class="link">Go to month end</RouterLink></p>
-  <div v-else-if="invoices" class="sheet overflow-x-auto px-4 py-1">
-    <table class="table">
-      <thead>
-        <tr><th>Invoice</th><th>Client</th><th class="max-sm:hidden">For</th><th class="max-sm:hidden">Due</th><th>Status</th><th class="num">Total</th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="i in invoices" :key="i.id" class="cursor-pointer hover:bg-wash" :class="{ 'text-soft': i.status === 'void' }" @click="router.push(`/invoices/${i.id}`)">
-          <td><RouterLink :to="`/invoices/${i.id}`" class="link font-medium" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink></td>
-          <td>{{ i.clientName }}</td>
-          <td class="max-sm:hidden">{{ i.agreementName }}{{ i.month ? `, ${longMonth(i.month)}` : '' }}</td>
-          <td class="whitespace-nowrap max-sm:hidden">{{ i.dueOn ? longDate(i.dueOn) : '' }}</td>
-          <td :class="{ 'font-semibold text-over-text': i.overdue }">{{ status(i) }}</td>
-          <td class="num" :class="{ 'line-through': i.status === 'void' }">{{ money(i.totalPence) }}</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
+  <EmptyState v-if="invoices && !invoices.length" title="No invoices yet" description="Closing a month drafts its invoice here.">
+    <Button as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
+  </EmptyState>
+  <template v-else-if="invoices">
+    <Tabs v-model="show" class="mb-3 max-w-full overflow-x-auto">
+      <TabsList><TabsTrigger v-for="[value, label, test] in tests" :key="value" :value="value">{{ label }} <span class="text-muted-foreground">{{ invoices.filter(test).length }}</span></TabsTrigger></TabsList>
+    </Tabs>
+    <InvoiceTable v-if="listed.length" :invoices="listed" show-client />
+    <EmptyState v-else title="None right now" />
+  </template>
 </template>

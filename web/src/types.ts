@@ -1,9 +1,20 @@
 // These match the JSON sent by the API. Lengths of time are whole minutes,
 // money is whole pence, dates are 2026-03-31 and months are 2026-03.
 
-export type Role = 'member' | 'manager'
+export type Role = 'member' | 'manager' | 'admin'
+export type Scope = 'work' | 'clients' | 'billing' | 'admin'
+export type TeamKind = 'sales' | 'success'
 export type Kind = 'payg' | 'retainer' | 'monthly' | 'rollover' | 'averaged' | 'fixed'
 export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'void'
+export type Flag = 'over' | 'near' | 'ending' | 'quiet' | 'nothing'
+
+export interface Membership {
+  id: number
+  name: string
+  kind: TeamKind
+  lead: boolean
+  seesMoney: boolean
+}
 
 export interface User {
   id: number
@@ -11,16 +22,74 @@ export interface User {
   name: string
   role: Role
   active: boolean
+  teams: Membership[]
+  scopes: Scope[]
+}
+
+export interface SignInOptions {
+  password: boolean
+  passkeys: boolean
+  oidc: string | null
+  saml: string | null
 }
 
 export interface Session {
   needsSetup: boolean
   user: User | null
+  /** What is left to do before they are signed in. */
+  step?: 'code' | 'enrol'
+  options?: SignInOptions
+  notice?: string
+}
+
+export interface Person extends User {
+  /** For admins only. */
+  protection?: { password: boolean; passkeys: number; codes: boolean; sso: boolean; scim: boolean }
+}
+
+export interface People {
+  users: Person[]
+  invites: { id: number; email: string; role: Role; expiresAt: string; team: string }[]
 }
 
 export interface Team {
-  users: User[]
-  invites: { id: number; email: string; role: Role; expiresAt: string }[]
+  id: number
+  name: string
+  kind: TeamKind
+  seesMoney: boolean
+  members: { userId: number; name: string; lead: boolean; active: boolean }[]
+  clients: number
+  synced: boolean
+}
+
+export interface Account {
+  hasPassword: boolean
+  passkeys: { id: number; name: string; createdAt: string; lastUsedAt: string | null }[]
+  codes: boolean
+  recoveryCodes: number
+  allowPasswords: boolean
+  allowPasskeys: boolean
+  allowCodes: 'off' | 'optional' | 'required'
+}
+
+export interface AuthSettings {
+  password: boolean
+  passkeys: boolean
+  codes: 'off' | 'optional' | 'required'
+  domains: string[]
+  create: boolean
+  oidc: { on: boolean; name: string; issuer: string; clientId: string; secret?: string }
+  saml: { on: boolean; name: string; metadata: string }
+  scim: boolean
+}
+
+export interface AuthPanel extends AuthSettings {
+  hasKey: boolean
+  hasOidcSecret: boolean
+  scimTokenAt: string | null
+  urls: { oidcRedirect: string; samlEntity: string; samlAnswer: string; scim: string }
+  groups: { id: number; name: string; teamId: number | null; members: number[] }[]
+  method: string
 }
 
 export interface Settings {
@@ -40,6 +109,63 @@ export interface Client {
   contactEmail: string
   address: string
   active: boolean
+}
+
+export interface ClientTeam {
+  teamId: number
+  name: string
+  kind: TeamKind
+  ownerId: number | null
+  ownerName: string
+}
+
+/** A client at a glance. Money is missing for anyone who may not see it. */
+export interface ClientCard extends Client {
+  teams: ClientTeam[]
+  projects: number
+  agreements: number
+  allowedMinutes: number
+  usedMinutes: number
+  flags: Flag[]
+  lastWorkedOn: string | null
+  endsOn: string | null
+  monthlyValuePence?: number
+}
+
+export interface MonthTotal {
+  month: string
+  usedMinutes: number
+  billedPence?: number
+}
+
+export interface Dashboard {
+  team: Team | null
+  clients: ClientCard[]
+  months: MonthTotal[]
+  monthlyValuePence?: number
+}
+
+export interface ClientAgreement {
+  id: number
+  name: string
+  kind: Kind
+  start: string
+  end: string | null
+  inForce: boolean
+  windowMonths: number
+  allowanceMinutes: number
+  balance: Balance | null
+  monthlyFeePence?: number
+  overageRatePence?: number
+  fixedFeePence?: number | null
+}
+
+export interface ClientDetail extends ClientCard {
+  agreementList: ClientAgreement[]
+  projectList: Project[]
+  months: MonthTotal[]
+  work: { id: number; workedOn: string; userName: string; projectName: string; minutes: number; description: string }[]
+  invoices?: InvoiceSummary[]
 }
 
 export interface Project {

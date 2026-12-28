@@ -1,0 +1,15 @@
+<script setup lang="ts">
+import { useId } from 'vue'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+
+defineProps<{ label: string; hint?: string }>()
+const id = useId()
+</script>
+
+<template>
+  <Field class="min-w-0">
+    <FieldLabel :for="id">{{ label }}</FieldLabel>
+    <slot :id="id" />
+    <FieldDescription v-if="hint">{{ hint }}</FieldDescription>
+  </Field>
+</template>

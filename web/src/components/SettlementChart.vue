@@ -51,12 +51,12 @@ const spoken = computed(() =>
 <template>
   <figure>
     <div role="img" :aria-label="spoken" class="relative mb-7 h-48">
-      <div class="absolute inset-x-0 h-px bg-soft" :style="{ top: bars.zero + '%' }" />
+      <div class="absolute inset-x-0 h-px bg-muted-foreground/60" :style="{ top: bars.zero + '%' }" />
       <div class="absolute inset-0 flex">
         <div v-for="(b, i) in bars.items" :key="i" class="relative min-w-0 flex-1" :title="`${b.full}: ${b.label}`">
           <div
             v-if="i < bars.items.length - 1"
-            class="absolute left-1/2 h-px w-full bg-rule"
+            class="absolute left-1/2 h-px w-full bg-border"
             :style="{ top: b.end + '%' }"
           />
           <div
@@ -65,19 +65,19 @@ const spoken = computed(() =>
             :style="{ top: b.y + '%', height: b.height + '%' }"
           />
           <span
-            class="absolute left-1/2 -translate-x-1/2 text-[0.87rem] font-semibold whitespace-nowrap"
+            class="absolute left-1/2 -translate-x-1/2 text-xs font-semibold whitespace-nowrap"
             :style="{ top: b.change < 0 ? `calc(${b.end}% + 2px)` : `calc(${b.end}% - 1.45em)` }"
             >{{ b.label }}</span
           >
           <span
-            class="absolute -bottom-6 left-1/2 -translate-x-1/2 text-[0.87rem] whitespace-nowrap"
-            :class="i === bars.items.length - 1 ? 'font-semibold' : 'text-soft'"
+            class="absolute -bottom-6 left-1/2 -translate-x-1/2 text-xs whitespace-nowrap"
+            :class="i === bars.items.length - 1 ? 'font-semibold' : 'text-muted-foreground'"
             >{{ b.name }}</span
           >
         </div>
       </div>
     </div>
-    <figcaption class="note flex gap-4">
+    <figcaption class="flex gap-4 text-xs text-muted-foreground">
       <span><i class="mr-1.5 inline-block size-2.5 rounded-xs bg-over" />Hours over</span>
       <span><i class="mr-1.5 inline-block size-2.5 rounded-xs bg-under" />Hours under</span>
     </figcaption>

@@ -1,4 +1,10 @@
+<script setup lang="ts">
+import { Button } from '@/components/ui/button'
+import EmptyState from '../components/EmptyState.vue'
+</script>
+
 <template>
-  <h1 class="mt-10 mb-2">Page not found</h1>
-  <p>There is nothing at this address. <RouterLink to="/" class="link">Go to your home page</RouterLink></p>
+  <EmptyState title="Page not found" description="There is nothing at this address.">
+    <Button as-child><RouterLink to="/">Go to your home page</RouterLink></Button>
+  </EmptyState>
 </template>

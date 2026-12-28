@@ -1,4 +1,3 @@
-import '@fontsource-variable/archivo/wdth.css'
 import './style.css'
 import { createApp } from 'vue'
 import { onSignedOut } from './api'

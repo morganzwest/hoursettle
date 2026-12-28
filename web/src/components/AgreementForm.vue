@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
+import { Button } from '@/components/ui/button'
+import { DialogFooter } from '@/components/ui/dialog'
+import { FieldLegend, FieldSet } from '@/components/ui/field'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, useAction } from '../api'
 import { parseMoney, parseTime, today } from '../format'
 import type { Client, Kind } from '../types'
+import AppSelect from './AppSelect.vue'
+import DatePicker from './DatePicker.vue'
 import ErrorNote from './ErrorNote.vue'
+import FormField from './FormField.vue'
+import TextField from './TextField.vue'
 
 const props = defineProps<{ client: Client }>()
 const emit = defineEmits<{ saved: [id: number]; cancel: [] }>()
@@ -14,7 +22,6 @@ const kinds: { kind: Kind; name: string; about: string }[] = [
   { kind: 'rollover', name: 'Rollover hours', about: 'Unused hours move into the next month.' },
   { kind: 'payg', name: 'Pay as you go', about: 'Every hour is billed.' },
   { kind: 'retainer', name: 'Fixed retainer', about: 'The same fee every month, however long it takes.' },
-  { kind: 'fixed', name: 'Fixed price', about: 'One price for the whole project.' },
 ]
 
 const form = reactive({
@@ -29,12 +36,20 @@ const form = reactive({
   billOverage: true,
   unused: 'expire' as 'expire' | 'carry' | 'cap',
   cap: '5',
-  price: '',
-  estimate: '',
 })
+const months = Array.from({ length: 11 }, (_, i) => ({ value: i + 2, label: `${i + 2} months` }))
+const overage = [
+  { value: true, label: 'Bill them' },
+  { value: false, label: 'Record them, but do not bill' },
+]
+const unused = computed(() => [
+  ...(form.kind === 'averaged' ? [{ value: 'expire' as const, label: 'Expire' }] : []),
+  { value: 'carry' as const, label: 'Carry forward' },
+  { value: 'cap' as const, label: 'Carry forward, up to a cap' },
+])
 const has = computed(() => ({
   hours: ['averaged', 'monthly', 'rollover'].includes(form.kind),
-  fee: !['payg', 'fixed'].includes(form.kind),
+  fee: form.kind !== 'payg',
   carry: form.kind === 'averaged' || form.kind === 'rollover',
 }))
 const needsRate = computed(() => form.kind === 'payg' || (has.value.hours && form.billOverage))
@@ -75,8 +90,6 @@ function submit() {
         allowanceMinutes: has.value.hours ? need(parseTime(form.hours), 'Enter the hours a month, like 10.') : 0,
         overageRatePence: needsRate.value ? need(parseMoney(form.rate), 'Enter the hourly rate in pounds, like 100.') : 0,
       },
-      fixedFeePence: form.kind === 'fixed' ? need(parseMoney(form.price), 'Enter the price in pounds, like 3500.') : 0,
-      estimateMinutes: form.kind === 'fixed' && form.estimate ? need(parseTime(form.estimate), 'Enter the estimate in hours, like 40.') : null,
     }
   } catch (e) {
     error.value = (e as Error).message
@@ -88,61 +101,41 @@ function submit() {
 
 <template>
   <form class="space-y-4" @submit.prevent="submit">
-    <fieldset>
-      <legend class="label mb-1.5">Type</legend>
-      <div class="grid gap-2 sm:grid-cols-2">
+    <FieldSet>
+      <FieldLegend variant="label">Type</FieldLegend>
+      <RadioGroup v-model="form.kind" class="grid gap-2 sm:grid-cols-2">
         <label
           v-for="k in kinds"
           :key="k.kind"
-          class="cursor-pointer rounded-[5px] border border-rule px-3 py-2 has-checked:border-ink has-checked:bg-wash has-checked:shadow-[inset_0_0_0_1px_var(--ink)] has-focus-visible:outline-2 has-focus-visible:outline-under"
+          class="flex cursor-pointer gap-2.5 rounded-lg border p-2.5 transition-colors hover:bg-muted/50 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-muted/50"
         >
-          <input v-model="form.kind" type="radio" name="kind" :value="k.kind" class="sr-only" />
-          <span class="font-semibold">{{ k.name }}</span>
-          <span class="note block">{{ k.about }}</span>
+          <RadioGroupItem :value="k.kind" class="mt-0.5" />
+          <span>
+            <span class="font-medium">{{ k.name }}</span>
+            <span class="block text-xs text-muted-foreground">{{ k.about }}</span>
+          </span>
         </label>
-      </div>
-    </fieldset>
-    <label class="label">Name, such as Support or Website build<input v-model="form.name" class="input" maxlength="100" required /></label>
+      </RadioGroup>
+    </FieldSet>
+    <TextField v-model="form.name" label="Name" placeholder="Support" maxlength="100" required />
     <div class="grid gap-4 sm:grid-cols-2">
-      <label class="label">Starts<input v-model="form.start" type="date" class="input" required /></label>
-      <label class="label">Last day, if you know it<input v-model="form.end" type="date" class="input" :min="form.start" /></label>
-      <label v-if="has.fee" class="label">Monthly fee (£)<input v-model="form.fee" class="input" inputmode="decimal" required /></label>
-      <label v-if="has.hours" class="label">Hours a month<input v-model="form.hours" class="input" required /></label>
-      <template v-if="form.kind === 'fixed'">
-        <label class="label">Price (£)<input v-model="form.price" class="input" inputmode="decimal" required /></label>
-        <label class="label">Estimated hours, if any<input v-model="form.estimate" class="input" /></label>
-      </template>
+      <FormField v-slot="{ id }" label="Starts"><DatePicker :id="id" v-model="form.start" /></FormField>
+      <FormField v-slot="{ id }" label="Last day"><DatePicker :id="id" v-model="form.end" :min="form.start" optional placeholder="No end" /></FormField>
+      <TextField v-if="has.fee" v-model="form.fee" label="Monthly fee (£)" inputmode="decimal" required />
+      <TextField v-if="has.hours" v-model="form.hours" label="Hours a month" required />
+      <FormField v-if="form.kind === 'averaged'" v-slot="{ id }" label="Average over"><AppSelect :id="id" v-model="form.windowMonths" :options="months" /></FormField>
+      <FormField v-if="has.hours" v-slot="{ id }" label="Hours over"><AppSelect :id="id" v-model="form.billOverage" :options="overage" /></FormField>
+      <TextField v-if="needsRate" v-model="form.rate" :label="has.hours ? 'Rate for hours over (£ an hour)' : 'Rate (£ an hour)'" inputmode="decimal" required />
+      <FormField v-if="has.carry" v-slot="{ id }" label="Unused hours"><AppSelect :id="id" v-model="form.unused" :options="unused" /></FormField>
+      <TextField v-if="has.carry && form.unused === 'cap'" v-model="form.cap" label="Most hours to carry" required />
     </div>
-    <label v-if="form.kind === 'averaged'" class="label">
-      Average over
-      <select v-model="form.windowMonths" class="input">
-        <option v-for="n in 11" :key="n" :value="n + 1">{{ n + 1 }} months</option>
-      </select>
-    </label>
-    <div class="grid gap-4 sm:grid-cols-2">
-      <label v-if="has.hours" class="label">
-        Hours over
-        <select v-model="form.billOverage" class="input">
-          <option :value="true">Bill them</option>
-          <option :value="false">Record them, but do not bill</option>
-        </select>
-      </label>
-      <label v-if="needsRate" class="label">{{ has.hours ? 'Rate for hours over (£ an hour)' : 'Rate (£ an hour)' }}<input v-model="form.rate" class="input" inputmode="decimal" required /></label>
-      <label v-if="has.carry" class="label">
-        Unused hours
-        <select v-model="form.unused" class="input">
-          <option v-if="form.kind === 'averaged'" value="expire">Expire</option>
-          <option value="carry">Carry forward</option>
-          <option value="cap">Carry forward, up to a cap</option>
-        </select>
-      </label>
-      <label v-if="has.carry && form.unused === 'cap'" class="label">Most hours to carry<input v-model="form.cap" class="input" required /></label>
-    </div>
-    <p class="note">You can change the fee, hours and rate later. The type{{ form.kind === 'averaged' ? ', averaging period' : '' }} and what happens to extra or unused hours stay fixed.</p>
+    <p class="text-xs text-muted-foreground">
+      You can change the fee, hours and rate later. The type{{ form.kind === 'averaged' ? ', averaging period' : '' }} and what happens to extra or unused hours stay fixed.
+    </p>
     <ErrorNote :message="error" />
-    <div class="flex gap-2">
-      <button class="btn" :disabled="busy">Add agreement</button>
-      <button type="button" class="btn btn-quiet" @click="emit('cancel')">Cancel</button>
-    </div>
+    <DialogFooter>
+      <Button type="button" variant="outline" @click="emit('cancel')">Cancel</Button>
+      <Button :disabled="busy">Add retainer</Button>
+    </DialogFooter>
   </form>
 </template>

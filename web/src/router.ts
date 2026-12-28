@@ -1,34 +1,46 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { isManager, loadSession, user } from './session'
+import { can, loadSession, user } from './session'
+import type { Component } from 'vue'
+import type { Scope } from './types'
 
 declare module 'vue-router' {
   interface RouteMeta {
     title: string
-    /** Open without signing in. */
-    open?: boolean
-    manager?: boolean
+    /** What someone needs to see it. Without one, it is open without signing in. */
+    scope?: Scope
+    /** The list it belongs to, to go back to. */
+    from?: [string, string]
   }
 }
 
+const page = (path: string, title: string, scope: Scope | undefined, component: () => Promise<unknown>, from?: [string, string]) => ({
+  path, component: component as () => Promise<Component>, props: true, meta: { title, scope, from },
+})
+
 export const router = createRouter({
   history: createWebHistory(),
-  scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
+  scrollBehavior: (to, from, saved) => saved ?? (to.path === from.path ? false : { top: 0 }),
   routes: [
     // The guard below sends each person to their own home page.
-    { path: '/', component: () => import('./pages/MissingPage.vue'), meta: { title: 'Home' } },
-    { path: '/login', component: () => import('./pages/LoginPage.vue'), meta: { title: 'Sign in', open: true } },
-    { path: '/setup', component: () => import('./pages/SetupPage.vue'), meta: { title: 'Set up', open: true } },
-    { path: '/join/:secret', component: () => import('./pages/JoinPage.vue'), props: true, meta: { title: 'Welcome', open: true } },
-    { path: '/week', component: () => import('./pages/WeekPage.vue'), meta: { title: 'Time' } },
-    { path: '/projects', component: () => import('./pages/ProjectsPage.vue'), meta: { title: 'Projects' } },
-    { path: '/month-end', component: () => import('./pages/MonthEndPage.vue'), meta: { title: 'Month end', manager: true } },
-    { path: '/clients', component: () => import('./pages/ClientsPage.vue'), meta: { title: 'Clients', manager: true } },
-    { path: '/agreements/:id', component: () => import('./pages/AgreementPage.vue'), props: true, meta: { title: 'Agreement', manager: true } },
-    { path: '/invoices', component: () => import('./pages/InvoicesPage.vue'), meta: { title: 'Invoices', manager: true } },
-    { path: '/invoices/:id', component: () => import('./pages/InvoicePage.vue'), props: true, meta: { title: 'Invoice', manager: true } },
-    { path: '/team', component: () => import('./pages/TeamPage.vue'), meta: { title: 'Team', manager: true } },
-    { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: 'Settings', manager: true } },
-    { path: '/:rest(.*)*', component: () => import('./pages/MissingPage.vue'), meta: { title: 'Page not found' } },
+    page('/', 'Home', 'work', () => import('./pages/MissingPage.vue')),
+    page('/login', 'Sign in', undefined, () => import('./pages/LoginPage.vue')),
+    page('/setup', 'Set up', undefined, () => import('./pages/SetupPage.vue')),
+    page('/join/:secret', 'Welcome', undefined, () => import('./pages/JoinPage.vue')),
+    page('/week', 'Time', 'work', () => import('./pages/WeekPage.vue')),
+    page('/projects', 'Projects', 'work', () => import('./pages/ProjectsPage.vue')),
+    page('/account', 'Your account', 'work', () => import('./pages/AccountPage.vue')),
+    page('/dashboard', 'Dashboard', 'clients', () => import('./pages/DashboardPage.vue')),
+    page('/clients', 'Clients', 'clients', () => import('./pages/ClientsPage.vue')),
+    page('/clients/:id', 'Client', 'clients', () => import('./pages/ClientPage.vue'), ['/clients', 'Clients']),
+    page('/teams', 'Teams', 'clients', () => import('./pages/TeamsPage.vue')),
+    page('/agreements/:id', 'Agreement', 'clients', () => import('./pages/AgreementPage.vue'), ['/clients', 'Clients']),
+    page('/invoices/:id', 'Invoice', 'clients', () => import('./pages/InvoicePage.vue'), ['/invoices', 'Invoices']),
+    page('/month-end', 'Month end', 'billing', () => import('./pages/MonthEndPage.vue')),
+    page('/invoices', 'Invoices', 'billing', () => import('./pages/InvoicesPage.vue')),
+    page('/people', 'People', 'billing', () => import('./pages/PeoplePage.vue')),
+    page('/settings', 'Company', 'admin', () => import('./pages/SettingsPage.vue')),
+    page('/authentication', 'Authentication', 'admin', () => import('./pages/AuthenticationPage.vue')),
+    page('/:rest(.*)*', 'Page not found', 'work', () => import('./pages/MissingPage.vue')),
   ],
 })
 
@@ -38,11 +50,11 @@ router.beforeEach(async (to) => {
   if (needsSetup) return to.path === '/setup' || '/setup'
   if (!user.value) {
     if (to.path === '/setup') return '/login'
-    return to.meta.open || { path: '/login', query: to.path === '/' ? {} : { next: to.fullPath } }
+    return !to.meta.scope || { path: '/login', query: to.path === '/' ? {} : { next: to.fullPath } }
   }
-  if (['/', '/login', '/setup'].includes(to.path)) return isManager.value ? '/month-end' : '/week'
-  if (to.meta.manager && !isManager.value) return '/week'
-  return true
+  const home = can('clients') ? '/dashboard' : '/week'
+  if (['/', '/login', '/setup'].includes(to.path)) return home
+  return !to.meta.scope || can(to.meta.scope) || home
 })
 
 router.afterEach((to) => {

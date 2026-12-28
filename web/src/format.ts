@@ -1,8 +1,13 @@
-import type { Agreement } from './types'
+import type { Agreement, Kind } from './types'
 
 const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' })
 
+const wholePounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', maximumFractionDigits: 0 })
+
 export const money = (pence: number) => pounds.format(pence / 100)
+
+/** Without pennies, for totals at a glance. */
+export const roughMoney = (pence: number) => wholePounds.format(pence / 100)
 
 /** Whole minutes as a clock: 90 is 1:30. */
 export function clock(minutes: number): string {
@@ -62,6 +67,7 @@ export const longDate = (d: string) => show(d, { day: 'numeric', month: 'long', 
 export const dayMonth = (d: string) => show(d, { day: 'numeric', month: 'long' })
 export const dayNumber = (d: string) => Number(d.slice(8))
 export const weekday = (d: string) => show(d, { weekday: 'long' })
+export const shortDate = (d: string) => show(d, { day: 'numeric', month: 'short' })
 export const shortWeekday = (d: string) => show(d, { weekday: 'short' })
 export const longMonth = (m: string) => show(m, { month: 'long', year: 'numeric' })
 export const monthName = (m: string) => show(m, { month: 'long' })
@@ -95,8 +101,10 @@ export const invoiceNumber = (n: number) => String(n).padStart(4, '0')
 export const termsOn = (a: Agreement, date: string) => a.terms.findLast((t) => t.from <= date) ?? a.terms[0]!
 
 /** An agreement in one line, such as "10 hours a month, averaged over 3 months". */
-export function describe(a: Agreement, on = today()): string {
-  const allowance = `${words(termsOn(a, on).allowanceMinutes)} a month`
+export const describe = (a: Agreement, on = today()) => describeKind({ ...a, allowanceMinutes: termsOn(a, on).allowanceMinutes })
+
+export function describeKind(a: { kind: Kind; allowanceMinutes: number; windowMonths: number }): string {
+  const allowance = `${words(a.allowanceMinutes)} a month`
   switch (a.kind) {
     case 'payg':
       return 'Pay as you go'
@@ -116,3 +124,13 @@ export function describe(a: Agreement, on = today()): string {
 /** Whether the agreement has an allowance to be over or under. */
 export const hasAllowance = (a: Agreement) =>
   a.kind === 'monthly' || a.kind === 'rollover' || a.kind === 'averaged'
+
+/** Up to two letters to stand for a person or a company. */
+export const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0]!)
+    .filter((_, i, all) => i === 0 || i === all.length - 1)
+    .join('')
+    .toUpperCase()
