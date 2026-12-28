@@ -41,6 +41,12 @@ type MonthEndItem struct {
 	// Voided is the invoice it was on, if that is void and it is on no other.
 	Voided *InvoiceRef `json:"voided,omitempty"`
 	Time   []MonthTime `json:"time"`
+
+	// Unapproved is the weeks with time in this month that nobody has approved,
+	// and Unsubmitted the people whose time may be missing from it.
+	Unapproved  []PersonWeek `json:"unapproved"`
+	Unsubmitted []PersonWeek `json:"unsubmitted"`
+	Blocked     bool         `json:"blocked"` // until they are approved
 }
 
 // MonthTime is an entry that counts in a month being reviewed.
@@ -117,7 +123,7 @@ func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 }
 
 func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (MonthEndItem, error) {
-	item := MonthEndItem{Agreement: l.summary(), Month: m, Closed: l.closed(m), Time: []MonthTime{}}
+	item := MonthEndItem{Agreement: l.summary(), Month: m, Closed: l.closed(m), Time: []MonthTime{}, Unapproved: []PersonWeek{}, Unsubmitted: []PersonWeek{}}
 	w, _, err := l.month(m)
 	if err != nil {
 		return item, err
@@ -154,7 +160,10 @@ func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (Mon
 			r.ID, r.UserName, r.ProjectName, worked, billing.Minutes(r.Minutes), r.Description, worked.In() != m,
 		})
 	}
-	return item, err
+	if err != nil || item.Closed {
+		return item, err
+	}
+	return item, a.checkMonth(ctx, &item)
 }
 
 // CloseInput closes one month of an agreement.
@@ -201,6 +210,13 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 		if in.Waive > 0 && in.Reason == "" {
 			return invalid("Say why you are waiving this time.")
 		}
+		weeks, blocked, err := a.unapproved(ctx, q, agreementID, in.Month)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return conflict("%s cannot be closed yet: %s not approved.", formatMonth(in.Month), weeksAre(len(weeks)))
+		}
 
 		month := in.Month.First().Time()
 		err = q.CreatePeriod(ctx, store.CreatePeriodParams{
@@ -241,6 +257,9 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 		summary := fmt.Sprintf("Closed %s for %s", formatMonth(in.Month), l)
 		if in.Waive > 0 {
 			summary += fmt.Sprintf(", waiving %s: %s", formatMinutes(in.Waive), in.Reason)
+		}
+		if len(weeks) > 0 {
+			summary += ", while " + weeksAre(len(weeks)) + " not approved"
 		}
 		if err := a.record(ctx, q, AreaBilling, "%s", summary); err != nil {
 			return err

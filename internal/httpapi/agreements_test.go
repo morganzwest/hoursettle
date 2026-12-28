@@ -107,7 +107,7 @@ func TestAlerts(t *testing.T) {
 	got := w.wait(16*time.Minute, smtp)
 	w.expect("to whoever looks after them", recipients(got), []string{"maya@example.com"})
 	w.expect("what it is about", got[0].Subject, "Harbour, Support: 76% of hours used")
-	for _, want := range []string{"Left: 7 hours", "31 March 2026, 41 working days to go", "Rhea at Harbour will be emailed about these hours on Thursday 5 February", "charged as extra", "/clients/" + client} {
+	for _, want := range []string{"Left: 7 hours", "31 March 2026, 41 working days to go", "Rhea at Harbour (rhea@harbour.example) will be emailed about these hours on Thursday 5 February", "charged as extra", "/clients/" + client} {
 		if !strings.Contains(got[0].Text, want) {
 			t.Errorf("no %q in %q", want, got[0].Text)
 		}

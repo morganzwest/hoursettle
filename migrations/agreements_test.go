@@ -96,3 +96,37 @@ func TestPrepaidHoursAreAdded(t *testing.T) {
 	}
 	is(`SELECT count(*) FROM invoices`, "3")
 }
+
+// It can also arrive after later ones, on an installation that has them.
+func TestAgreementsArriveLast(t *testing.T) {
+	ctx, pool := context.Background(), testdb.New(t)
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+	p, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("."), goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ApplyVersion(ctx, 8, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO clients (name) VALUES ('Harbour');
+		INSERT INTO users (email, name, password_hash, role, created_at) VALUES ('a@example.com', 'A', '', 'manager', now());
+		INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage, carry_unused)
+		VALUES (1, 'Support', 'retainer', '2026-01-01', '2026-02-15', 1, false, false), (1, 'Closed', 'retainer', '2026-01-01', '2026-02-15', 1, false, false);
+		INSERT INTO periods (agreement_id, month, fee_pence, allowed_minutes, used_minutes, balance_minutes, closed_by) VALUES (2, '2026-02-01', 1000, 600, 0, 0, 1);
+		INSERT INTO projects (name, client_id, agreement_id) VALUES ('Site', 1, 1);
+		INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description)
+		VALUES (1, 1, 1, '2026-01-20', '2026-03-01', 60, 'Late'), (1, 1, 1, '2026-01-21', '2026-01-01', 60, 'Not'), (1, 1, 2, '2026-01-20', '2026-03-01', 60, 'Too late')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := pool.QueryRow(ctx, `SELECT string_agg(to_char(counts_in, 'YYYY-MM'), ' ' ORDER BY id) FROM time_entries`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-02 2026-01 2026-03"; got != want {
+		t.Errorf("counts in %s, want %s", got, want)
+	}
+}

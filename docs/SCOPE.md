@@ -121,7 +121,7 @@ Every route in the API needs exactly one scope. A test tries each of them as eac
 | Work | Own time, assigned projects, own account | Everyone |
 | Clients | Dashboards, clients and teams, limited to the clients of their own teams | Anyone on a team, managers, admins |
 | Billing | Every client, agreements, projects, teams, month end, invoices | Managers, admins |
-| Admin | People, roles, company details, email, the client portal, authentication, activity | Admins |
+| Admin | People, roles, company details, time settings, email, the client portal, authentication, activity | Admins |
 | Portal | One client's own time and invoices, as far as the portal's settings allow | That client's contacts, who have no other access |
 
 ### Teams
@@ -195,6 +195,16 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Each month of an agreement is on one invoice at a time. Voiding an invoice releases every month on it, and it can be drafted again.
 - A single invoice can be hidden from the client portal.
 
+## Time
+
+[What it does, rule by rule](features/time.md). Everything here is off until an admin turns it on.
+
+- People submit each week from their board. A manager, or the lead of their team, approves it or sends it back with a reason. Changing an approved week sends it back for approval.
+- Month end shows which weeks are not approved. The company chooses whether that is a warning or stops the month from closing.
+- A company can expect some hours each week. Anybody below them gets one email on Friday afternoon.
+- Each person has one timer, which makes a normal time entry when it stops.
+- Meetings from a person's own calendar show on their week, to add in one click. Nobody else sees them, and they are not stored.
+
 ## Client portal
 
 - Off by default. An admin turns it on for the company, and a manager for each client.
@@ -247,6 +257,7 @@ Anyone should be able to run this without signing up for a service, so Hoursettl
 | Login | Passwords, passkeys, codes, OpenID Connect, SAML and SCIM, with sessions stored in Postgres | No outside service needed. Maintained libraries do the hashing, sessions and protocols. |
 | Invites and resets | A link, emailed or copied | Works without an email server. |
 | Email | go-mail, through any SMTP server | Most companies already have one. |
+| Calendars | golang-ical for the format, rrule-go for repeats | An iCal address works with Google and Outlook, and needs no app registered with either. A private address on the server's own network cannot be reached. |
 | Invoices as PDFs | go-pdf | No browser needed on the server. |
 | Frontend | Vue 3, Tailwind, shadcn-vue and Vite | Built to static files that the Go program serves. The components live in the repo, and no dropdown or date picker is left to the browser. |
 | Excel | excelize | Writes large files without holding them all in memory. |
@@ -261,9 +272,10 @@ internal/httpapi/     routes, sessions, access checks, SCIM, exports
 internal/workbook/    writes Excel files
 internal/invoicepdf/  writes invoices as PDFs
 internal/mailer/      talks to the mail server
+internal/calendar/    reads people's calendars
 internal/csvfile/     reads CSV files as people save them
 internal/books/       talks to Xero and QuickBooks
-internal/outbound/    connects to public addresses only, for webhooks
+internal/outbound/    connects to public addresses only, for webhooks and calendars
 internal/demo/        sample data
 migrations/
 web/                  the Vue app
@@ -283,6 +295,8 @@ compose.demo.yaml     sample data, nothing kept
 - `agreements`, `agreement_terms` (one row per change, with a start date), `allowance_overrides`
 - `time_entries`
 - `hour_blocks` (one per top-up of prepaid hours), `hour_alerts` (each threshold passed, and whether it was sent)
+- `time_settings`, `expected_hours`, `timesheets` (weeks submitted, approved or sent back), `timers`
+- `calendars` (encrypted addresses), `meetings` (fingerprints of those added or ignored), `nudges`
 - `periods` (one per closed month of an agreement: fee, allowed, used, balance)
 - `settlements` (one per window: balance, billed, waived, reason)
 - `invoices`, `invoice_parts` (the agreements and months on an invoice), `invoice_lines` (charges, added lines and discounts)
@@ -313,6 +327,7 @@ Each installation serves one company, so there is no `accounts` table.
 | 12. Email | Mail server, PDFs, invoices, links, late payment reminders | A test server that misbehaves loses nothing and sends nothing twice |
 | 13. Invoices | Drafts that can be changed, one invoice for several agreements, hiding an invoice | The same total appears on screen, in the PDF, in the portal, by email and in Excel |
 | 14. Agreements | Forecasts, alerts about hours, trying other terms, prepaid hours | Each forecast and replay matches what month end works out |
+| 15. Time | Weekly approval, missing time emails, a live timer, calendar suggestions | Time that changes after it was approved always needs approving again |
 | 17. Connections | Import, API keys, webhooks, Xero and QuickBooks | Every way a request can end leaves one invoice in the accounts |
 
 ## Not included
@@ -323,7 +338,7 @@ Each installation serves one company, so there is no `accounts` table.
 | Part payments, and invoices that start in Xero or QuickBooks | An invoice is paid or it is not. The accounts can say more |
 | Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |
-| Live timer, online payment | Convenience, not needed to bill correctly |
+| Online payment | Convenience, not needed to bill correctly |
 | Credit notes | A wrong invoice is voided and issued again |
 | Codes, passkeys or SSO for clients' contacts | They sign in with a password |
 | Cost and profit reports | Needs salary data and tighter access rules |

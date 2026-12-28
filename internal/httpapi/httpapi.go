@@ -123,6 +123,21 @@ func New(c Config) http.Handler {
 				r.Put("/time/{id}", s.changeTime)
 				r.Delete("/time/{id}", s.deleteTime)
 
+				r.Get("/week", s.week)
+				r.Post("/week/submit", s.submitWeek)
+				r.Get("/week/todo", s.todo)
+				r.Get("/timer", s.timer)
+				r.Post("/timer", s.startTimer)
+				r.Put("/timer", s.changeTimer)
+				r.Delete("/timer", s.discardTimer)
+				r.Post("/timer/stop", s.stopTimer)
+				r.Get("/calendar", s.calendar)
+				r.With(slowDownPerson(5)).Put("/calendar", s.saveCalendar) // each one has the server fetch it
+				r.Delete("/calendar", s.removeCalendar)
+				r.With(s.slowDownEach(60)).Get("/calendar/meetings", s.meetings)
+				r.With(s.slowDownEach(60)).Post("/calendar/ignore", s.ignoreMeeting)
+				r.With(s.slowDownEach(60)).Post("/calendar/restore", s.restoreMeeting)
+
 				r.Get("/account", s.account)
 				r.Post("/account/password", s.changePassword)
 				r.Group(func(r chi.Router) {
@@ -146,6 +161,10 @@ func New(c Config) http.Handler {
 				r.Get("/clients/{id}", s.client)
 				r.Put("/clients/{id}/teams/{team}", s.assignClient)
 				r.Get("/teams", s.teams)
+				r.Get("/approvals", s.approvals)
+				r.Get("/approvals/week", s.approvalDetail)
+				r.With(slowDownPerson(60)).Post("/approvals/approve", s.approveWeek)
+				r.With(slowDownPerson(60)).Post("/approvals/return", s.returnWeek)
 				r.Get("/agreements/{id}", s.agreement)
 				r.Post("/agreements/{id}/replay", s.replay)
 				r.Delete("/alerts/{id}", s.stopAlert)
@@ -223,6 +242,8 @@ func New(c Config) http.Handler {
 				r.Get("/portal-settings", s.portalPanel)
 				r.Put("/portal-settings", s.updatePortal)
 				r.Get("/activity", s.activity)
+				r.Get("/time-settings", s.timePanel)
+				r.Put("/time-settings", s.updateTimeSettings)
 				r.Get("/auth", s.authPanel)
 				r.Get("/email", s.emailPanel)
 				r.Get("/email/sent", s.sentEmails)
@@ -258,6 +279,11 @@ func slowDown(limit int) func(http.Handler) http.Handler {
 // address do not hold each other up.
 func (s *server) slowDownEach(limit int) func(http.Handler) http.Handler {
 	return limitBy(limit, func(r *http.Request) (string, error) { return s.sessions.Token(r.Context()), nil })
+}
+
+// slowDownPerson limits a person, however many times they are signed in.
+func slowDownPerson(limit int) func(http.Handler) http.Handler {
+	return limitBy(limit, func(r *http.Request) (string, error) { return strconv.FormatInt(currentUser(r).ID, 10), nil })
 }
 
 func limitBy(limit int, key httprate.KeyFunc) func(http.Handler) http.Handler {

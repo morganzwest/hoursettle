@@ -112,7 +112,7 @@ const showMore = () =>
     more.value = page.more
   })
 const kinds: Record<SentEmail['kind'], string> = {
-  invite: 'Invite', reset: 'Password link', sso: 'Note about signing in', 'portal-invite': 'Portal invite', 'portal-reset': 'Portal password link', invoice: 'Invoice', reminder: 'Reminder', hours: 'Hours used', 'hours-client': 'Hours used, to the client',
+  invite: 'Invite', reset: 'Password link', sso: 'Note about signing in', 'portal-invite': 'Portal invite', 'portal-reset': 'Portal password link', invoice: 'Invoice', reminder: 'Reminder', hours: 'Hours used', 'hours-client': 'Hours used, to the client', nudge: 'Missing time', 'week-returned': 'Week sent back',
 }
 const what = (e: SentEmail) => kinds[e.kind] + (e.number ? (e.kind === 'reminder' ? ', invoice ' : ' ') + invoiceNumber(e.number) : '') + (e.copy ? ' (copy)' : '')
 const states: Record<EmailState, string> = { waiting: 'Waiting', sent: 'Sent', failed: 'Failed', cancelled: 'Cancelled' }

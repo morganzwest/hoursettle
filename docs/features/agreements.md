@@ -62,7 +62,7 @@ It works if:
 
 ### Prepaid hours
 
-31. A new type of agreement, "Prepaid hours", has no monthly fee and no month end. A client buys a block of hours, and time uses it up.
+31. A new type of agreement, "Prepaid hours", has no monthly fee and no month end. A client buys a block of hours, and time uses it up. Time counts as soon as it is logged. Weekly approval applies to its weeks as to any other, but has no closing to hold up.
 32. Adding the agreement adds the first block and drafts its invoice. "Top up" does the same for the next. The line on the invoice says how many hours, for what, and when to use them by, which is the end of the agreement if that comes first. If the end date changes, drafts follow. If somebody else has just topped it up, it says so rather than doing it twice.
 33. A price of nothing drafts no invoice. That is for hours already paid for before Hoursettle, and for hours given away.
 34. Hours count from the date of the top-up, not from when it is paid. Work should not stop while an invoice is paid. The list of top-ups shows which are unpaid.

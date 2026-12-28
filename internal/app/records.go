@@ -328,10 +328,10 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 		if err != nil {
 			return err
 		}
-		if err := q.ClearProjectMembers(ctx, id); err != nil {
+		if err := q.RemoveProjectMembers(ctx, store.RemoveProjectMembersParams{ProjectID: id, Keep: append([]int64{}, p.MemberIDs...)}); err != nil {
 			return err
 		}
-		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: people}); err != nil {
+		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: people, AddedOn: a.today().Time()}); err != nil {
 			return err
 		}
 		summary, event := "Changed the project %s", ProjectChanged
@@ -358,6 +358,9 @@ type TimeInput struct {
 	Minutes     billing.Minutes `json:"minutes"`
 	Description string          `json:"description"`
 	Billable    bool            `json:"billable"`
+
+	// Meeting is the meeting from their calendar that new time is for, if any.
+	Meeting *MeetingKey `json:"meeting"`
 }
 
 func (in *TimeInput) check() error {
@@ -422,6 +425,10 @@ func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, erro
 		FromDate: f.From.Time(), ToDate: f.To.Time(), UserID: f.UserID, ProjectID: f.ProjectID, ClientID: f.ClientID,
 		AgreementID: f.AgreementID, TeamID: f.TeamID, Billable: f.Billable,
 	})
+	return toEntries(rows), err
+}
+
+func toEntries(rows []store.ListTimeRow) []TimeEntry {
 	out := []TimeEntry{}
 	for _, r := range rows {
 		out = append(out, TimeEntry{
@@ -429,7 +436,7 @@ func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, erro
 			monthOf(r.CountsIn), billing.Minutes(r.Minutes), r.Description, r.AgreementID != nil, r.Locked,
 		})
 	}
-	return out, err
+	return out
 }
 
 // inForceOn follows an agreement back to the one that work on a date is for:
@@ -507,29 +514,11 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 	}
 	var id int64
 	err := a.tx(ctx, func(q *store.Queries) error {
-		p, err := a.loggable(ctx, q, u, in.ProjectID)
-		if err != nil {
+		if _, err := q.LockPerson(ctx, u.ID); err != nil {
 			return err
 		}
-		if !p.Active {
-			return conflict("%s is archived.", p.Name)
-		}
-		agreement, month, err := a.place(ctx, q, p.AgreementID, in)
-		if err != nil {
-			return err
-		}
-		on := []int64{}
-		if agreement != nil {
-			on = append(on, *agreement)
-		}
-		err = a.putTime(ctx, q, on, func() error {
-			id, err = q.CreateTime(ctx, store.CreateTimeParams{
-				UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
-				CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
-			})
-			return err
-		})
-		if err != nil || !byKey(ctx) {
+		var err error
+		if id, err = a.logTime(ctx, q, u, in); err != nil || !byKey(ctx) {
 			return err
 		}
 		return a.record(ctx, q, AreaTime, "Logged %s for %s on %s: %s", formatMinutes(in.Minutes), u.Name, formatDate(in.WorkedOn), in.Description)
@@ -545,8 +534,54 @@ func (a *App) putTime(ctx context.Context, q *store.Queries, agreements []int64,
 	return fn()
 }
 
-// changeable returns an entry that the user may change.
-func changeable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+// logTime is LogTime with the user locked and the input checked.
+func (a *App) logTime(ctx context.Context, q *store.Queries, u User, in TimeInput) (int64, error) {
+	p, err := a.loggable(ctx, q, u, in.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	if !p.Active {
+		return 0, conflict("%s is archived.", p.Name)
+	}
+	agreement, month, err := a.place(ctx, q, p.AgreementID, in)
+	if err != nil {
+		return 0, err
+	}
+	on := []int64{}
+	if agreement != nil {
+		on = append(on, *agreement)
+	}
+	var id int64
+	err = a.putTime(ctx, q, on, func() error {
+		id, err = q.CreateTime(ctx, store.CreateTimeParams{
+			UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
+			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+		})
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if in.Meeting != nil {
+		n, err := q.PutMeeting(ctx, store.PutMeetingParams{UserID: u.ID, Meeting: in.Meeting.one[:], Series: in.Meeting.series[:], EntryID: &id})
+		if err != nil {
+			return 0, err
+		} else if n == 0 {
+			return 0, conflict("That meeting is in your week already.")
+		}
+	}
+	return id, a.weekChanged(ctx, q, u, u.ID, in.WorkedOn)
+}
+
+// ownEntry locks the owner of an entry that the user may change.
+func (a *App) ownEntry(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+	owner, err := q.OwnerOfTime(ctx, id)
+	if err == nil {
+		_, err = q.LockPerson(ctx, owner)
+	}
+	if err != nil {
+		return store.TimeEntry{}, missing(err, "time entry")
+	}
 	e, err := q.GetTime(ctx, id)
 	if err != nil {
 		return e, missing(err, "time entry")
@@ -557,25 +592,31 @@ func changeable(ctx context.Context, q *store.Queries, u User, id int64) (store.
 	return e, nil
 }
 
-// editable locks an entry the user may change, and checks its month is open.
-func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
-	e, err := changeable(ctx, q, u, id)
+// editable locks some agreements, which are those an entry is on and may move
+// to, and reads it again, as its month may have changed. That has to be open.
+func (a *App) editable(ctx context.Context, q *store.Queries, id int64, agreements []int64) (store.TimeEntry, error) {
+	if _, err := q.LockAgreements(ctx, agreements); err != nil {
+		return store.TimeEntry{}, err
+	}
+	e, err := q.GetTime(ctx, id)
+	if err != nil || e.AgreementID == nil {
+		return e, missing(err, "time entry")
+	}
+	l, err := loadLedger(ctx, q, *e.AgreementID)
 	if err != nil {
 		return e, err
 	}
-	if e.AgreementID != nil {
-		if _, err := q.LockAgreement(ctx, *e.AgreementID); err != nil {
-			return e, err
-		}
-		l, err := loadLedger(ctx, q, *e.AgreementID)
-		if err != nil {
-			return e, err
-		}
-		if m := monthOf(e.CountsIn); l.closed(m) {
-			return e, conflict("%s is closed, so this time is locked.", formatMonth(m))
-		}
+	if m := monthOf(e.CountsIn); l.closed(m) {
+		return e, conflict("%s is closed, so this time is locked.", formatMonth(m))
 	}
 	return e, nil
+}
+
+func onAgreement(e store.TimeEntry) []int64 {
+	if e.AgreementID == nil {
+		return []int64{}
+	}
+	return []int64{*e.AgreementID}
 }
 
 // ChangeTime edits an entry: a user's own, or anyone's for a manager.
@@ -586,7 +627,7 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 // changeTime works out the new entry from the one there is.
 func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old store.TimeEntry) TimeInput) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		e, err := changeable(ctx, q, u, id)
+		e, err := a.ownEntry(ctx, q, u, id)
 		if err != nil {
 			return err
 		}
@@ -619,11 +660,7 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 			}
 			agreement = p.AgreementID
 		}
-		// Both agreements in order, before either is looked at.
-		both := []int64{}
-		if e.AgreementID != nil {
-			both = append(both, *e.AgreementID)
-		}
+		both := onAgreement(e)
 		if in.Billable && agreement != nil {
 			to, err := inForceOn(ctx, q, agreement, in.WorkedOn)
 			if err != nil {
@@ -633,12 +670,7 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 		}
 		slices.Sort(both)
 		both = slices.Compact(both)
-		for _, id := range both {
-			if _, err := q.LockAgreement(ctx, id); err != nil {
-				return missing(err, "agreement")
-			}
-		}
-		if e, err = a.editable(ctx, q, u, id); err != nil {
+		if e, err = a.editable(ctx, q, id, both); err != nil {
 			return err
 		}
 		agreement, month, err := a.place(ctx, q, agreement, in)
@@ -654,6 +686,9 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 		if err != nil {
 			return err
 		}
+		if err := a.weekChanged(ctx, q, u, e.UserID, billing.DateOf(e.WorkedOn), in.WorkedOn); err != nil {
+			return err
+		}
 		return a.recordTime(ctx, q, u, e, "Changed")
 	})
 }
@@ -661,11 +696,17 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 // DeleteTime removes an entry: a user's own, or anyone's for a manager.
 func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		e, err := a.editable(ctx, q, u, id)
+		e, err := a.ownEntry(ctx, q, u, id)
 		if err != nil {
 			return err
 		}
+		if e, err = a.editable(ctx, q, id, onAgreement(e)); err != nil {
+			return err
+		}
 		if err := q.DeleteTime(ctx, id); err != nil {
+			return err
+		}
+		if err := a.weekChanged(ctx, q, u, e.UserID, billing.DateOf(e.WorkedOn)); err != nil {
 			return err
 		}
 		return a.recordTime(ctx, q, u, e, "Deleted")

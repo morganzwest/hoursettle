@@ -147,6 +147,10 @@ func (a *App) compose(ctx context.Context, e store.Email, s EmailSettings) (lett
 		return a.composeInvoice(ctx, e, s)
 	case mailHours, mailHoursClient:
 		return a.composeAlert(ctx, e, s, name)
+	case mailNudge:
+		return a.composeNudge(ctx, e)
+	case mailReturned:
+		return a.composeReturned(ctx, e)
 	}
 	return letter{}, errors.New("unknown kind of email " + e.Kind)
 }

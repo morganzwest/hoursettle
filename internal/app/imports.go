@@ -79,7 +79,8 @@ type ImportPreview struct {
 	Unbillable  int             `json:"unbillable"` // lines that can no longer be billed
 	WillBill    []ImportBill    `json:"willBill"`
 	NewPeople   []string        `json:"newPeople"`
-	CanAdd      int             `json:"canAdd"` // people missing who could be added
+	CanAdd      int             `json:"canAdd"`    // people missing who could be added
+	ToApprove   int             `json:"toApprove"` // the importer's own weeks that need approving after this
 	NewClients  []string        `json:"newClients"`
 	NewProjects [][2]string     `json:"newProjects"` // client and name
 }
@@ -664,7 +665,7 @@ rows:
 			if err != nil {
 				return err
 			}
-			if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.people}); err != nil {
+			if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.people, AddedOn: a.today().Time()}); err != nil {
 				return err
 			}
 			if err := a.announce(ctx, q, ProjectAdded, about{Project: &id}); err != nil {
@@ -802,6 +803,20 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 		return nil, err
 	}
 	if o.Save != "" {
+		if len(joining) > 0 {
+			// As when an account is changed, which has this before any person.
+			if err := q.LockUsers(ctx); err != nil {
+				return nil, err
+			}
+		}
+		// Before their agreements, as when time is typed in.
+		people := []int64{}
+		for _, l := range lines {
+			people = append(people, l.user)
+		}
+		if _, err := q.LockPeople(ctx, people); err != nil {
+			return nil, err
+		}
 		if _, err := q.LockAgreements(ctx, list); err != nil {
 			return nil, err
 		}
@@ -823,6 +838,23 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 		return nil, err
 	}
 
+	s, err := q.GetTimeSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.Approval != approvalOff {
+		mine := []billing.Date{}
+		for _, l := range add {
+			if l.user == u.ID {
+				mine = append(mine, l.day)
+			}
+		}
+		weeks, err := a.weeksToAsk(ctx, q, u, u.ID, mine)
+		if err != nil {
+			return nil, err
+		}
+		r.out.ToApprove = len(weeks)
+	}
 	r.out.CanAdd = len(missingPeople)
 	if o.AddPeople {
 		r.out.CanAdd = 0
@@ -841,7 +873,7 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 	if r.out.NewClients == nil {
 		r.out.NewClients = []string{}
 	}
-	return func(id int64) error { return a.saveTime(ctx, q, id, joining, add, keep) }, nil
+	return func(id int64) error { return a.saveTime(ctx, q, u, id, joining, add, keep) }, nil
 }
 
 // withReplaced adds the agreements that others took over from, as old time may
@@ -1151,10 +1183,10 @@ func joinNotes(a, b string) string {
 
 func shortTime(m billing.Minutes) string { return fmt.Sprintf("%d:%02d", m/60, m%60) }
 
-func (a *App) saveTime(ctx context.Context, q *store.Queries, id int64, joining []newPerson, add []*lineOfTime, keep map[int64][]byte) error {
+func (a *App) saveTime(ctx context.Context, q *store.Queries, u User, id int64, joining []newPerson, add []*lineOfTime, keep map[int64][]byte) error {
 	ids := []int64{}
 	for _, p := range joining {
-		row, err := q.CreateUser(ctx, store.CreateUserParams{Email: p.email, Name: p.name, Role: Member})
+		row, err := q.CreateUser(ctx, store.CreateUserParams{Email: p.email, Name: p.name, Role: Member, CreatedAt: a.now()})
 		if err != nil {
 			return taken(err, "Somebody with the address "+p.email+" has just been added. Look again.")
 		}
@@ -1167,10 +1199,12 @@ func (a *App) saveTime(ctx context.Context, q *store.Queries, id int64, joining 
 		ids = append(ids, row.ID)
 	}
 	p, moved := store.ImportTimeParams{ImportID: id}, map[int64]bool{}
+	days := map[int64][]billing.Date{}
 	for _, l := range add {
 		if l.user < 0 {
 			l.user = ids[-l.user-1]
 		}
+		days[l.user] = append(days[l.user], l.day)
 		agreement := int64(0)
 		if l.billable {
 			agreement = l.agreement
@@ -1182,6 +1216,11 @@ func (a *App) saveTime(ctx context.Context, q *store.Queries, id int64, joining 
 	}
 	if err := a.inBulk(ctx, q, slices.Sorted(maps.Keys(moved)), func() error { return q.ImportTime(ctx, p) }); err != nil {
 		return err
+	}
+	for person, days := range days {
+		if err := a.weekChanged(ctx, q, u, person, days...); err != nil {
+			return err
+		}
 	}
 	if len(keep) == 0 {
 		return nil
@@ -1209,7 +1248,7 @@ func (a *App) Imports(ctx context.Context) ([]ImportRecord, error) {
 
 // UndoImport takes away the time from one file, unless some of it is in a
 // closed month.
-func (a *App) UndoImport(ctx context.Context, id int64) error {
+func (a *App) UndoImport(ctx context.Context, u User, id int64) error {
 	return busy(a.tx(ctx, func(q *store.Queries) error {
 		// Nothing is imported meanwhile that would count on this being there.
 		if err := q.LockImports(ctx); err != nil {
@@ -1224,6 +1263,25 @@ func (a *App) UndoImport(ctx context.Context, id int64) error {
 		}
 		if i.UndoneAt != nil {
 			return conflict("This has already been undone.")
+		}
+		rows, err := q.ListImportedDays(ctx, &id)
+		if err != nil {
+			return err
+		}
+		people := []int64{}
+		for _, r := range rows {
+			people = append(people, r.UserID)
+		}
+		if _, err := q.LockPeople(ctx, people); err != nil {
+			return err
+		}
+		// Time does not change hands, but until now it could change its day.
+		if rows, err = q.ListImportedDays(ctx, &id); err != nil {
+			return err
+		}
+		days := map[int64][]billing.Date{}
+		for _, r := range rows {
+			days[r.UserID] = append(days[r.UserID], billing.DateOf(r.WorkedOn))
 		}
 		agreements, err := q.ListImportedAgreements(ctx, &id)
 		if err != nil {
@@ -1240,6 +1298,11 @@ func (a *App) UndoImport(ctx context.Context, id int64) error {
 		n, err := q.DeleteImportedTime(ctx, &id)
 		if err != nil {
 			return err
+		}
+		for person, days := range days {
+			if err := a.weekChanged(ctx, q, u, person, days...); err != nil {
+				return err
+			}
 		}
 		if err := q.SetImportUndone(ctx, store.SetImportUndoneParams{ID: id, UndoneAt: new(a.now())}); err != nil {
 			return err

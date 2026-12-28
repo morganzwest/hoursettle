@@ -111,8 +111,14 @@ func (a *App) sendMail(ctx context.Context) error {
 			return err
 		}
 		s.RemindersFrom = a.tomorrow()
+		if err := a.q.HoldNudges(ctx, *a.tomorrow()); err != nil {
+			return err
+		}
 	}
 	if err := a.queueReminders(ctx, s); err != nil {
+		return err
+	}
+	if err := a.queueNudges(ctx); err != nil {
 		return err
 	}
 	for ctx.Err() == nil {
@@ -332,6 +338,9 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	}
 	if e.Kind == mailHours || e.Kind == mailHoursClient {
 		return a.alertFits(ctx, s, e)
+	}
+	if e.Week != nil {
+		return a.weekEmailFits(ctx, e)
 	}
 	if e.InvoiceID == nil {
 		return true, nil

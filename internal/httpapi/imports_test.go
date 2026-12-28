@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // upload sends a file. Options are written as they are in the address.
@@ -207,6 +208,11 @@ func TestImportTime(t *testing.T) {
 			w.expect("Tom", []any{at(u, "name"), at(u, "active"), at(u, "role")}, []any{"Tom Ash", false, "member"})
 		}
 	}
+	var joined time.Time
+	if err := w.pool.QueryRow(t.Context(), "SELECT created_at FROM users WHERE email = 'tom@example.com'").Scan(&joined); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("Tom joined today", joined.Equal(w.now), true)
 
 	w.expect("other problems", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Description,Billable\n03/04/2026,Priya,Harbour,Website,1,x,\n"+
 		"04/13/2026,Priya,Harbour,Website,1,x,\n01/04/2026,Priya,Harbour,Website,lots,x,\n01/04/2026,Priya,Harbour,Website,25,x,\n01/04/2026,Priya,Harbour,Website,1,,\n01/04/2026,Priya,Harbour,Website,1,x,maybe\n", "", 200)), []string{
