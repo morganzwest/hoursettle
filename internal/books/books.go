@@ -252,6 +252,10 @@ func (c caller) do(ctx context.Context, r call, out any) error {
 	lost := Unclear
 	if r.method == http.MethodGet {
 		lost = Unavailable
+	} else {
+		// Go would quietly send one with an Idempotency-Key again. Whether to
+		// is decided by whoever asked, who looks first.
+		req.GetBody = nil
 	}
 	res, err := c.client.Do(req)
 	if err != nil {

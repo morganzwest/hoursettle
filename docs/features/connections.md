@@ -94,7 +94,7 @@ It works if:
 
 **Accounting.** Two choices at first, Xero and QuickBooks, each with a line on what it does. Choosing one shows three steps: make an app there (with the address to paste into it), enter its details, connect. If signing in is cancelled or goes wrong, the page says so in a sentence, and the details are kept. Once connected, it says to which books, and "Choose where sales go to start sending" until that is done.
 
-**An invoice.** One line above it, beside the one about email: "In Xero. Not paid there, checked today at 10:42." If something is wrong, the reason, and the buttons that help. For an invoice that is there, "Mark as paid" moves into the menu, because payments come from there.
+**An invoice.** One line above it, beside the one about email: "In Xero. Not paid there, checked today at 10:42." If something is wrong, the reason, and the buttons that help. For an invoice that is there, "Mark as paid" is no longer the main button, because payments come from there.
 
 **Invoices.** A line at the top when something needs a person: "2 invoices are not in Xero." It opens a list with the reasons and what to do. "Check for payments" is in the same place.
 

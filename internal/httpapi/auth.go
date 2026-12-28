@@ -111,7 +111,7 @@ func (s *server) requireRecent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.app.Now().Sub(time.Unix(s.sessions.GetInt64(r.Context(), sinceKey), 0)) > recentLasts {
 			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error": "Sign in again to change this. It has been a while, and this affects who can get in.", "code": "recent",
+				"error": "Sign in again to change this. It has been a while since you did.", "code": "recent",
 			})
 			return
 		}

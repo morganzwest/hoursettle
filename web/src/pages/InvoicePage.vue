@@ -6,24 +6,30 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import InvoiceBookNote from '../components/InvoiceBookNote.vue'
 import InvoiceMailDialog from '../components/InvoiceMailDialog.vue'
 import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { invoiceNumber } from '../format'
 import { can, session } from '../session'
-import type { Invoice, InvoiceEmails, InvoiceStatus as Status } from '../types'
+import type { Invoice, InvoiceBook, InvoiceEmails, InvoiceStatus as Status } from '../types'
 
 const props = defineProps<{ id: string }>()
 const path = '/invoices/' + props.id
 const loading = useLoad(async () => {
-  const [inv, emails] = await Promise.all([api.get<Invoice>(path), can('billing') ? api.get<InvoiceEmails>(path + '/email') : null])
-  return { inv, emails }
+  const [inv, emails, book] = await Promise.all([
+    api.get<Invoice>(path), can('billing') ? api.get<InvoiceEmails>(path + '/email') : null, can('billing') ? api.get<InvoiceBook>(path + '/books') : null,
+  ])
+  return { inv, emails, book }
 })
 const { data, error: loadError, reload } = loading
-const watchAgain = useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
+const watchAgain = useWatching(loading, (d) =>
+  !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem) || (!!d.book && ['waiting', 'sending'].includes(d.book.state) && !d.book.problem))
 const inv = computed(() => data.value?.inv)
 const emails = computed(() => data.value?.emails)
+/** Payments come from the accounts, if it is in them. */
+const booked = computed(() => data.value?.book?.state === 'sent' && data.value.book.seen !== 'void')
 const title = computed(() => (inv.value?.number ? `Invoice ${invoiceNumber(inv.value.number)}` : inv.value ? 'Draft invoice' : 'Invoice'))
 /** Not everyone who can open an invoice can see the list of them. */
 const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] : [['/clients', 'Clients']]
@@ -32,6 +38,7 @@ const { busy, error, run } = useAction()
 const voiding = ref(false)
 const mailing = ref(false)
 const issue = async () => {
+  watchAgain()
   await run(async () => { await api.post(path + '/issue'); await reload() })
   keepFocus()
 }
@@ -65,7 +72,10 @@ const actions = computed<[string, () => unknown][]>(() => {
   // Send it first, then wait to be paid.
   if (emails.value?.history.length) all.unshift(all.pop()!)
   const list = can('billing') ? all.filter(([, , fits]) => fits).map(([label, act]): [string, () => unknown] => [label, act]) : []
-  return [['Download PDF', download], ...list]
+  const actions: [string, () => unknown][] = [['Download PDF', download], ...list]
+  // Nobody has to mark it as paid if the accounts will.
+  const last = actions.findIndex(([label]) => label === (email ? 'Email' : 'Download PDF'))
+  return booked.value && status === 'issued' ? [...actions.toSpliced(last, 1), actions[last]!] : actions
 })
 </script>
 
@@ -86,6 +96,7 @@ const actions = computed<[string, () => unknown][]>(() => {
       Issuing gives it a number and today's date. To change the hours, <RouterLink :to="`/agreements/${inv.agreementId}`" class="underline underline-offset-4">reopen the month</RouterLink>.
     </p>
     <InvoiceMailNote v-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload" />
+    <InvoiceBookNote v-if="data?.book" :invoice="inv" :book="data.book" @changed="watchAgain(); reload()" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
     <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" />
     <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" description="This cannot be undone. The number stays used." confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />

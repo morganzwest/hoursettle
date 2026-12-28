@@ -498,6 +498,7 @@ func TestVoiding(t *testing.T) {
 
 		// Not connected any more, it is only voided here.
 		old := issue(true)
+		o.priya.login("priya@example.com", 200)
 		o.priya.call("DELETE", "/api/accounting/connection", nil, 204)
 		o.expect("in old books", at(o.book(old), "old", 0, "name"), "Marlow Consulting Ltd")
 		o.mark(old, "void", 204)
