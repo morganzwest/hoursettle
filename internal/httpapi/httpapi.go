@@ -179,6 +179,7 @@ func New(c Config) http.Handler {
 				r.Delete("/agreements/{id}", s.deleteAgreement)
 				r.Post("/agreements/{id}/terms", s.changeTerms)
 				r.Put("/agreements/{id}/allowance", s.overrideAllowance)
+				r.Get("/agreements/{id}/ending", s.ending)
 				r.Put("/agreements/{id}/end", s.endAgreement)
 				r.Post("/agreements/{id}/close", s.closeMonth)
 				r.Post("/agreements/{id}/reopen", s.reopenMonth)

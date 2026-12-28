@@ -256,8 +256,8 @@ const remove = () =>
     <Card v-if="shownBalances.length" class="max-md:order-last">
       <CardHeader><CardTitle>Hours left</CardTitle></CardHeader>
       <CardContent>
-        <ul class="grid gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-          <li v-for="b in shownBalances" :key="b.agreementId">
+        <ul class="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          <li v-for="b in shownBalances" :key="b.agreementId" class="min-w-0">
             <p class="flex justify-between gap-3">
               <span class="truncate font-medium" :title="`${b.clientName}: ${b.agreementName}`">{{ b.clientName }}: {{ b.agreementName }}</span>
               <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : b.kind === 'prepaid' ? (b.expires ? `by ${shortDate(b.expires)}` : 'prepaid') : 'estimate' }}</span>

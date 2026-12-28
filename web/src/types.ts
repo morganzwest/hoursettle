@@ -349,6 +349,22 @@ export interface AgreementDetail extends Agreement {
   prepaid?: PrepaidDetail
   /** The name of the one it took over from. */
   replaces?: string
+  replacedBy?: Replacement
+}
+
+/** The agreement that took over from another. */
+export interface Replacement {
+  id: number
+  name: string
+  start: string
+}
+
+/** What an agreement settles last if it ends on a date. */
+export interface Ending {
+  billedMinutes: number
+  amountPence: number
+  absorbedMinutes: number
+  expiredMinutes: number
 }
 
 export interface PrepaidDetail {
@@ -403,6 +419,7 @@ export interface Replay {
   /** Taken off the invoices for these months, and in none of the figures. */
   discountsPence: number
   suggestions: { name: string; terms: OtherTerms }[]
+  replacedBy?: Replacement
 }
 
 export interface ReplaySide {

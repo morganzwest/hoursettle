@@ -17,14 +17,14 @@ watchEffect(() => (document.title = props.tab ?? `${props.title}, Hoursettle`))
 <template>
   <Teleport defer to="#bar">
     <div class="flex max-w-full min-w-0 items-center gap-1.5 text-sm">
-      <nav v-if="trail?.length" aria-label="Pages above" class="flex shrink-0 items-center gap-1.5">
+      <nav v-if="trail?.length" aria-label="Pages above" class="flex shrink-0 items-center gap-1.5 sm:min-w-0 sm:shrink">
         <template v-for="([to, name], i) in trail" :key="to">
           <!-- A phone has room for the page just above. -->
-          <RouterLink :to="to" class="max-w-28 truncate text-muted-foreground hover:text-foreground sm:max-w-64" :class="{ 'max-sm:hidden': i < trail.length - 1 }" :title="name">{{ name }}</RouterLink>
+          <RouterLink :to="to" class="max-w-28 truncate text-muted-foreground hover:text-foreground sm:max-w-64" :class="{ 'max-sm:hidden': i < trail.length - 1, 'shrink-0': name.length < 12 }" :title="name">{{ name }}</RouterLink>
           <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" :class="{ 'max-sm:hidden': i < trail.length - 1 }" />
         </template>
       </nav>
-      <h1 tabindex="-1" class="truncate font-semibold outline-none" :title="title">{{ title }}</h1>
+      <h1 tabindex="-1" class="truncate font-semibold outline-none sm:min-w-28" :title="title">{{ title }}</h1>
       <slot name="badges" />
     </div>
     <div v-if="$slots.default" class="flex flex-wrap items-center gap-2"><slot /></div>

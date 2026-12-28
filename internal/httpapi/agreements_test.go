@@ -762,6 +762,14 @@ func TestATopUpThatBeginsLater(t *testing.T) {
 	w.wait(6*time.Minute, smtp)
 	w.expect("but more time counts", subjects(w.wait(16*time.Minute, smtp)), []string{"Harbour, Support: 92% of hours used"})
 
+	// One dated before it is a new start all the same.
+	next["from"], next["latest"] = "2026-02-05", at(priya.get(page), "prepaid", "latest")
+	priya.call("POST", page+"/top-ups", next, 204)
+	priya.call("POST", "/api/time", entry(project, "2026-02-09", 1380), 200)
+	priya.call("POST", "/api/time", entry(project, "2026-02-09", 1020), 200)
+	w.wait(6*time.Minute, smtp)
+	w.expect("again", subjects(w.wait(16*time.Minute, smtp)), []string{"Harbour, Support: 76% of hours used"})
+
 	next["from"], next["latest"] = "9999-12-01", at(priya.get(page), "prepaid", "latest")
 	priya.call("POST", page+"/top-ups", next, 422)
 	next["from"], next["months"] = "2026-08-31", 3
@@ -782,6 +790,12 @@ func TestAnAlertOvertakenInTheQueue(t *testing.T) {
 	w.wait(6*time.Minute, smtp)
 	w.wait(16*time.Minute, smtp)
 	priya.call("POST", "/api/time", entry(project, "2026-02-03", 300), 200)
+	w.wait(6*time.Minute, smtp)
+	w.wait(16*time.Minute, smtp)
+	// If that was a slip, the first is still due.
+	extra := priya.add("/api/time", entry(project, "2026-02-03", 300))
+	w.wait(6*time.Minute, smtp)
+	priya.call("DELETE", "/api/time/"+extra, nil, 204)
 	w.wait(6*time.Minute, smtp)
 	w.wait(16*time.Minute, smtp)
 	smtp.Answer("MAIL", "")
@@ -812,6 +826,34 @@ func TestReplacingAnAgreement(t *testing.T) {
 	w.expect("moved", owner(), added)
 	priya.call("DELETE", "/api/agreements/"+added, nil, 204)
 	w.expect("as before", []any{at(priya.get(page), "end"), owner()}, []any{"2026-06-30", agreement})
+
+	if log := str(priya.get("/api/activity")); !strings.Contains(log, "Moved 1 project back from Harbour, Support 2 to Support") {
+		t.Errorf("the log does not say so: %s", log)
+	}
+
+	// One that is between two others cannot go, or both of those would run.
+	priya.call("POST", "/api/time", entry(project, "2026-02-02", 660), 200)
+	w.expect("what ending it settles", priya.get(page+"/ending?on=2026-02-28"), obj{"billedMinutes": 60, "amountPence": 100_00, "absorbedMinutes": 0, "expiredMinutes": 0})
+	w.expect("sooner", at(priya.get(page+"/ending?on=2026-02-14"), "billedMinutes"), 360)
+	priya.call("GET", page+"/ending?on=2025-02-14", nil, 422)
+	middle := priya.add("/api/agreements", next)
+	last := priya.add("/api/agreements", obj{
+		"clientId": json.RawMessage(client), "name": "Support 3", "kind": "retainer", "start": "2026-04-01",
+		"terms": obj{"monthlyFeePence": 1000_00}, "replaces": json.RawMessage(middle),
+	})
+	priya.call("DELETE", "/api/agreements/"+middle, nil, 409)
+	w.expect("which it says", at(priya.get("/api/agreements/"+middle), "replacedBy", "name"), "Support 3")
+	priya.call("DELETE", "/api/agreements/"+last, nil, 204)
+	priya.call("DELETE", "/api/agreements/"+middle, nil, 204)
+	w.expect("back to the first", []any{at(priya.get(page), "end"), owner()}, []any{"2026-06-30", agreement})
+
+	// An end date of its own is left alone.
+	priya.call("PUT", page+"/end", obj{"end": "2026-02-10"}, 204)
+	added = priya.add("/api/agreements", next)
+	priya.call("PUT", page+"/end", obj{"end": "2026-02-20"}, 204)
+	priya.call("DELETE", "/api/agreements/"+added, nil, 204)
+	w.expect("its own end", at(priya.get(page), "end"), "2026-02-20")
+	priya.call("PUT", page+"/end", obj{"end": nil}, 204)
 
 	// Once it has been used, it stays.
 	added = priya.add("/api/agreements", next)

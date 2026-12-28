@@ -6,7 +6,7 @@ import { short } from '../format'
 // Compact puts it on one line, for tables.
 const props = defineProps<{ used: number; allowed: number; compact?: boolean }>()
 const left = computed(() => props.allowed - props.used)
-const share = (part: number, whole: number) => (whole ? Math.min(100, (part / whole) * 100) : 100) + '%'
+const share = (part: number, whole: number) => (whole ? Math.min(100, (part / whole) * 100) : part ? 100 : 0) + '%'
 </script>
 
 <template>

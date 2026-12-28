@@ -524,7 +524,7 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 				return err
 			}
 			if end := datePtr(old.Agreement.EndDate); end != nil && in.WorkedOn.After(*end) {
-				p, err := q.GetProject(ctx, in.ProjectID)
+				p, err := a.loggable(ctx, q, u, in.ProjectID)
 				if err != nil {
 					return err
 				}

@@ -167,7 +167,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
                 <RouterLink to="/client-portal" class="underline underline-offset-4">Portal settings</RouterLink>
               </p>
               <TextField v-model="form.alertNote" label="Add to every client's email" hint="Such as how to agree more hours. Optional." multiline maxlength="1000" />
-              <Button type="button" variant="outline" size="sm" :disabled="busy" @click="previewAlerts">See what they say</Button>
+              <Button type="button" variant="outline" size="sm" :aria-disabled="busy" @click="previewAlerts">See what they say</Button>
             </template>
           </CardContent>
         </Card>
@@ -184,7 +184,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
                 <p class="mt-1.5 text-xs text-muted-foreground">Leave one empty to send fewer. A reminder due at a weekend goes on Monday.</p>
               </fieldset>
               <TextField v-model="form.reminderNote" label="Add to every reminder" hint="Such as how to pay. Optional." multiline maxlength="1000" />
-              <Button type="button" variant="outline" size="sm" :disabled="busy" @click="preview">See what they say</Button>
+              <Button type="button" variant="outline" size="sm" :aria-disabled="busy" @click="preview">See what they say</Button>
             </template>
             <p v-if="panel.enabled && !panel.blocked && panel.reminders && !changed" class="text-muted-foreground">
               {{ panel.late === 0 ? 'No invoice is late.' : panel.late === 1 ? 'One invoice is late.' : `${panel.late} invoices are late.` }}

@@ -83,13 +83,13 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
       <CardHeader><CardTitle>Prepaid hours</CardTitle><CardDescription>The price is of the hours added, before any discount. What is left is as it stood on the last day.</CardDescription></CardHeader>
       <CardContent>
         <Table>
-          <TableHeader><TableRow><TableHead>Agreement</TableHead><TableHead class="text-right max-sm:hidden">Added</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="text-right max-sm:hidden">Expired</TableHead><TableHead class="text-right">Left</TableHead><TableHead class="text-right">Price</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>Agreement</TableHead><TableHead class="text-right max-sm:hidden">Added</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="text-right max-sm:hidden">Expired</TableHead><TableHead class="text-right">Left</TableHead><TableHead class="text-right max-sm:hidden">Price</TableHead></TableRow></TableHeader>
           <TableBody>
             <TableRow v-for="r in report.prepaid" :key="r.id">
-              <TableCell class="whitespace-normal"><RouterLink :to="`/agreements/${r.id}`" class="font-medium hover:underline">{{ r.clientName }}</RouterLink> <span class="text-muted-foreground">{{ r.name }}</span></TableCell>
+              <TableCell class="whitespace-normal"><RouterLink :to="`/agreements/${r.id}`" class="font-medium hover:underline">{{ r.clientName }}</RouterLink> <span class="text-muted-foreground">{{ r.name }}</span><p v-if="r.pricePence" class="text-xs text-muted-foreground sm:hidden">{{ money(r.pricePence) }}</p></TableCell>
               <TableCell class="text-right max-sm:hidden">{{ r.addedMinutes ? clock(r.addedMinutes) : '' }}</TableCell><TableCell class="text-right">{{ clock(r.usedMinutes) }}</TableCell><TableCell class="text-right max-sm:hidden">{{ r.expiredMinutes ? clock(r.expiredMinutes) : '' }}</TableCell>
               <TableCell class="text-right" :class="{ 'text-over-text': r.leftMinutes < 0 }">{{ r.leftMinutes < 0 ? `${clock(-r.leftMinutes)} over` : clock(r.leftMinutes) }}</TableCell>
-              <TableCell class="text-right">{{ r.pricePence ? money(r.pricePence) : '' }}</TableCell>
+              <TableCell class="text-right max-sm:hidden">{{ r.pricePence ? money(r.pricePence) : '' }}</TableCell>
             </TableRow>
           </TableBody>
         </Table>

@@ -45,7 +45,7 @@ var scopes = map[string][]string{
 		"POST /api/clients/{id}/contacts", "POST /api/contacts/{id}/link", "DELETE /api/contacts/{id}",
 		"POST /api/projects", "PUT /api/projects/{id}",
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
-		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "POST /api/agreements/{id}/close",
+		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "GET /api/agreements/{id}/ending", "POST /api/agreements/{id}/close",
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
 		"POST /api/agreements/{id}/top-ups", "DELETE /api/agreements/{id}/top-ups/{block}",
 		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",

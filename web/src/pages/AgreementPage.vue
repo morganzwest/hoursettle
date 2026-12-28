@@ -103,7 +103,7 @@ const ending = computed(() => {
   return left < 0 ? `They are ${words(-left)} over now. To be paid for that, top up from a date before the end.` : 'No hours are left now.'
 })
 /** Whether it can be deleted, as far as this page can tell. */
-const unused = computed(() => !a.value!.canReopen && !a.value!.usedMinutes && !a.value!.invoice && !a.value!.prepaid?.blocks.some((b) => b.invoice))
+const unused = computed(() => !(a.value!.replaces && a.value!.replacedBy) && !a.value!.canReopen && !a.value!.usedMinutes && !a.value!.invoice && !a.value!.prepaid?.blocks.some((b) => b.invoice))
 const remove = async () => {
   await api.delete(path)
   await router.push(`/clients/${a.value!.clientId}?tab=retainers`)

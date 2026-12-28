@@ -134,8 +134,9 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 }
 
 // pool counts from the latest top-up on a date, with the time worked up to
-// today. The top-up's date and hours name the period, so that voiding it and
-// topping up again the same way repeats nothing.
+// today. The top-up's date and every hour bought by then name the period, so
+// that any top-up begins another, and voiding one and topping up again the same
+// way repeats nothing.
 func (l *ledger) pool(today, on billing.Date) []measure {
 	then := *l
 	then.days = slices.DeleteFunc(slices.Clone(l.days), func(d billing.Day) bool { return d.Worked.After(today) })
@@ -143,13 +144,11 @@ func (l *ledger) pool(today, on billing.Date) []measure {
 	if p.Since == nil || !l.inForce(on) {
 		return nil
 	}
-	var added billing.Minutes
+	var bought billing.Minutes
 	for _, b := range p.Blocks {
-		if b.From == *p.Since {
-			added += b.Minutes
-		}
+		bought += b.Minutes
 	}
-	m := measure{period: "from " + p.Since.String() + ", " + formatMinutes(added), last: datePtr(l.row.EndDate), used: p.Used, expired: p.Expired}
+	m := measure{period: "from " + p.Since.String() + ", " + formatMinutes(bought), last: datePtr(l.row.EndDate), used: p.Used, expired: p.Expired}
 	// Only time sends an alert, so what expired since anybody last worked does
 	// not bring one closer.
 	m.allowed = p.Pool - p.Missed
@@ -276,12 +275,13 @@ func (w alertWay) open(audience string) bool {
 type alertPlan struct {
 	add    []store.AddAlertParams
 	forget []int64 // no longer true, or overtaken by a higher one
+	drop   []int64 // queued, and overtaken; it is due again if that was a slip
 	skip   []int64 // waiting, or queued and not gone yet
 	send   []store.HourAlert
 }
 
 func (p alertPlan) empty() bool {
-	return len(p.add)+len(p.forget)+len(p.skip)+len(p.send) == 0
+	return len(p.add)+len(p.forget)+len(p.drop)+len(p.skip)+len(p.send) == 0
 }
 
 // planAlerts compares what has been reached with what is already known. If
@@ -358,7 +358,7 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, qui
 				add.State = alertSkipped
 			}
 			if add.State == alertWaiting { // instead of any that it overtakes
-				p.skip = append(p.skip, queued...)
+				p.drop = append(p.drop, queued...)
 				if waiting != nil {
 					p.forget = append(p.forget, waiting.ID)
 				}
@@ -410,7 +410,13 @@ func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, quiet
 			return err
 		}
 	}
-	for _, id := range p.skip {
+	for _, id := range p.drop {
+		// Its email does not go without it, unless some of them have already.
+		if err := q.ForgetAlert(ctx, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range append(p.skip, p.drop...) {
 		if _, err := stopAlert(ctx, q, id); err != nil {
 			return err
 		}

@@ -267,8 +267,8 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		if err != nil {
 			return missing(err, "agreement")
 		}
-		before := row.Agreement.ReplacesID
-		if before != nil { // which was there first, so its ID is lower
+		before := row.Agreement.ReplacesID // which cannot change
+		if before != nil {                 // which was there first, so its ID is lower
 			if _, err := q.LockAgreement(ctx, *before); err != nil {
 				return missing(err, "agreement")
 			}
@@ -280,8 +280,15 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
+		var moved int64
 		if before != nil {
-			if _, err := q.MoveProjects(ctx, store.MoveProjectsParams{NewID: *before, OldID: id}); err != nil {
+			// The one before it cannot carry on beside the one after.
+			if next, err := q.ReplacementOf(ctx, &id); err == nil {
+				return conflict("%s took over from this on %s. Delete that first, if it has not been used.", next.Name, formatDate(billing.DateOf(next.StartDate)))
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if moved, err = q.MoveProjects(ctx, store.MoveProjectsParams{NewID: *before, OldID: id}); err != nil {
 				return err
 			}
 		}
@@ -299,9 +306,14 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
+		if moved > 0 {
+			if err := a.record(ctx, q, AreaBilling, "Moved %s back from %s to %s", plural(int(moved), "project"), l, old.row.Name); err != nil {
+				return err
+			}
+		}
 		end, was := datePtr(old.row.EndDate), datePtr(l.row.ReplacedEnd)
-		if end == nil || was != nil && *was == *end {
-			return nil // it never ended for this one
+		if end == nil || was != nil && was.Before(billing.DateOf(l.row.StartDate)) {
+			return nil // it did not end for this one
 		}
 		if old.closed(end.In()) {
 			return conflict("%s has closed its final month. Reopen that first, so that it can carry on.", old.row.Name)
@@ -511,6 +523,50 @@ func (a *App) EndAgreement(ctx context.Context, id int64, end *billing.Date) err
 	return a.changeHours(ctx, id, func(q *store.Queries, l *ledger) error { return a.endAgreement(ctx, q, l, end) })
 }
 
+// Ending is what an agreement settled by the month comes to if it ends on a
+// date, with the time there is so far.
+type Ending struct {
+	Billed   billing.Minutes `json:"billedMinutes"`
+	Amount   billing.Pence   `json:"amountPence"`
+	Absorbed billing.Minutes `json:"absorbedMinutes"` // over, and not billed
+	Expired  billing.Minutes `json:"expiredMinutes"`  // unused
+}
+
+// Ending works out what would be settled last if an agreement ended on a date.
+func (a *App) Ending(ctx context.Context, id int64, on billing.Date) (Ending, error) {
+	l, err := loadLedger(ctx, a.q, id)
+	if err != nil {
+		return Ending{}, err
+	}
+	if !hasMonths(l.row.Kind) || on.Before(billing.DateOf(l.row.StartDate)) || on.Year > latestYear {
+		return Ending{}, invalid("It cannot end then.")
+	}
+	l.row.EndDate = timePtr(&on)
+	windows, err := l.settle(on.In())
+	if err != nil {
+		return Ending{}, err
+	}
+	w := windows[len(windows)-1]
+	return Ending{w.Billed, w.Amount, w.Absorbed, w.Expired + w.CarriedOut}, nil
+}
+
+// Replacement is the agreement that took over from another.
+type Replacement struct {
+	ID    int64        `json:"id"`
+	Name  string       `json:"name"`
+	Start billing.Date `json:"start"`
+}
+
+func (a *App) replacement(ctx context.Context, id int64) (*Replacement, error) {
+	next, err := a.q.ReplacementOf(ctx, &id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return &Replacement{next.ID, next.Name, billing.DateOf(next.StartDate)}, nil
+}
+
 func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end *billing.Date) error {
 	if l.row.EndDate != nil && l.closed(monthOf(*l.row.EndDate)) {
 		return conflict("The final month is closed. Reopen it before changing the end date.")
@@ -642,6 +698,7 @@ type AgreementDetail struct {
 	Balance   *Standing                         `json:"balance"` // null if there is nothing to run out of
 	Prepaid   *PrepaidDetail                    `json:"prepaid,omitempty"`
 	Replaces  string                            `json:"replaces,omitempty"` // the name of the one it took over from
+	Replaced  *Replacement                      `json:"replacedBy,omitempty"`
 }
 
 // Agreements lists every agreement's settings.
@@ -700,6 +757,9 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 			return d, err
 		}
 		d.Replaces = old.Agreement.Name
+	}
+	if d.Replaced, err = a.replacement(ctx, id); err != nil {
+		return d, err
 	}
 	if err := a.withDays(ctx, a.q, []*ledger{l}); err != nil {
 		return d, err

@@ -49,6 +49,7 @@ type Replay struct {
 	// of the figures: they may be for something else on the same invoice.
 	Discounts   billing.Pence `json:"discountsPence"`
 	Suggestions []Suggestion  `json:"suggestions"`
+	Replaced    *Replacement  `json:"replacedBy,omitempty"` // so nothing else can take over
 }
 
 // ReplayCharged is what was charged at the time, up to the last period that is
@@ -110,6 +111,9 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 		return out, invalid("Only an agreement with monthly terms can be tried under others.")
 	}
 	out.Agreement = l.summary()
+	if out.Replaced, err = a.replacement(ctx, id); err != nil {
+		return out, err
+	}
 	today, agreement := a.today(), l.agreement()
 	last := today.In().Add(-1)
 	if agreement.End != nil && agreement.End.Before(today) {
@@ -146,12 +150,12 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 		if out.Charged, err = a.charged(ctx, l, from, *out.Closed); err != nil {
 			return out, err
 		}
-		less, err := a.q.DiscountsOn(ctx, store.DiscountsOnParams{AgreementID: id, First: from.First().Time(), Last: last.First().Time()})
-		if err != nil {
-			return out, err
-		}
-		out.Discounts = billing.Pence(less)
 	}
+	less, err := a.q.DiscountsOn(ctx, store.DiscountsOnParams{AgreementID: id, First: from.First().Time(), Last: last.First().Time()})
+	if err != nil {
+		return out, err
+	}
+	out.Discounts = billing.Pence(less)
 	if in.Other == nil {
 		return out, nil
 	}

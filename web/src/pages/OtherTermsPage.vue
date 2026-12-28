@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useAction, useLoad } from '../api'
+import { api, useLoad } from '../api'
 import AgreementForm from '../components/AgreementForm.vue'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
@@ -19,7 +19,7 @@ import TermsDialog from '../components/TermsDialog.vue'
 import TermsFields from '../components/TermsFields.vue'
 import { addDays, clock, describeKind, longDate, longMonth, money, monthRange, short, today } from '../format'
 import { can } from '../session'
-import type { AgreementDetail, OtherTerms, Replay, ReplaySide } from '../types'
+import type { OtherTerms, Replay, ReplaySide } from '../types'
 
 // Works out an agreement's finished months again, under terms it did not have.
 const props = defineProps<{ id: string }>()
@@ -140,14 +140,6 @@ const next = computed(() => {
 })
 const changing = ref(false)
 const starting = ref(false)
-const old = ref<AgreementDetail>()
-const starter = useAction()
-/** With how its hours stand now, because starting another settles them. */
-const start = () =>
-  starter.run(async () => {
-    if (!over.value) old.value = await api.get<AgreementDetail>(`/agreements/${props.id}`)
-    starting.value = true
-  })
 </script>
 
 <template>
@@ -191,15 +183,17 @@ const start = () =>
             </TableBody>
           </Table>
           <p v-for="n in notes" :key="n" class="text-muted-foreground">{{ n }}</p>
-          <div v-if="can('billing') && move === 'figures' && !over" class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p v-if="can('billing') && data.replacedBy && (move === 'agreement' || over)">
+            <RouterLink :to="`/agreements/${data.replacedBy.id}`" class="underline underline-offset-4">{{ data.replacedBy.name }}</RouterLink> takes over from this on {{ longDate(data.replacedBy.start) }}, so nothing else can.
+          </p>
+          <div v-else-if="can('billing') && move === 'figures' && !over" class="flex flex-wrap items-center gap-x-3 gap-y-2">
             <Button :disabled="stale" @click="changing = true">Use these terms</Button>
             <p class="text-xs text-muted-foreground">From a date you choose. Closed months stay as they are.</p>
           </div>
           <div v-else-if="can('billing') && move !== 'none'" class="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Button :disabled="stale" @click="start">Start an agreement like this</Button>
+            <Button :disabled="stale" @click="starting = true">Start an agreement like this</Button>
             <p class="text-xs text-muted-foreground">{{ over ? 'The one they had has ended.' : 'This ends the one they have, and moves its projects.' }}</p>
           </div>
-          <ErrorNote :message="starter.error.value" />
         </CardContent>
       </Card>
       <Card class="gap-1.5">
@@ -221,7 +215,7 @@ const start = () =>
 
     <TermsDialog v-if="tried" v-model:open="changing" :agreement="agreement!" :terms="tried" @saved="router.push(`/agreements/${id}`)" />
     <AppDialog v-model:open="starting" :title="`Start an agreement for ${agreement!.clientName}`" wide>
-      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next, balance: over ? null : old?.balance }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
+      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next, end: agreement!.end }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
     </AppDialog>
   </div>
 </template>

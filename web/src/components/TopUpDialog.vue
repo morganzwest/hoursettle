@@ -26,18 +26,25 @@ const beaten = ref(false)
 watch(open, (now) => {
   if (!now) return
   const a = props.agreement
-  const last = a.prepaid!.blocks.find((b) => b.invoice?.status !== 'void') ?? a.prepaid!.blocks[0]
+  const newest = a.prepaid!.blocks.find((b) => b.id === a.prepaid!.latest)
+  const last = newest?.invoice?.status === 'void' ? newest : a.prepaid!.blocks.find((b) => b.invoice?.status !== 'void')
   const day = a.start > today() ? a.start : today()
   Object.assign(form, {
     hours: last ? short(last.minutes) : '',
     price: last ? poundsTyped(last.pricePence) : '',
-    from: a.end && a.end < day ? a.end : day,
+    // One whose invoice was voided is put right from the same date.
+    from: newest?.invoice?.status === 'void' ? newest.from : a.end && a.end < day ? a.end : day,
     months: last?.months ?? null,
   })
   error.value = ''
   beaten.value = false
 }, { immediate: true })
 
+/** Whether they end before anybody can use them from now on. */
+const gone = computed(() => {
+  const ends = [form.months && lastsUntil(form.from, form.months), props.agreement.end].filter((d) => !!d).sort()[0]
+  return !!ends && ends < today()
+})
 /** They never last beyond the agreement. */
 const hint = computed(() => {
   const chosen = form.months && lastsUntil(form.from, form.months)
@@ -76,10 +83,11 @@ const save = () =>
         <FormField v-slot="{ id }" label="From"><DatePicker :id="id" v-model="form.from" :min="agreement.start" :max="agreement.end ?? undefined" /></FormField>
         <FormField v-slot="{ id }" label="Use within" :hint="hint"><AppSelect :id="id" v-model="form.months" :options="lasting" /></FormField>
       </div>
+      <p v-if="gone" class="text-over-text">These hours end before today, so they only cover work that was done by then.</p>
       <p v-if="over" class="text-muted-foreground">{{ words(over) }} over {{ over === 60 || over < 2 ? 'comes' : 'come' }} out of these first.</p>
       <ErrorNote :message="error" />
       <p v-if="beaten && left > 0" class="text-muted-foreground">{{ words(left) }} {{ left === 60 ? 'is' : 'are' }} left now.</p>
-      <DialogFooter><Button :disabled="busy">{{ free ? 'Top up' : 'Top up and draft invoice' }}</Button></DialogFooter>
+      <DialogFooter><Button :aria-disabled="busy">{{ free ? 'Top up' : 'Top up and draft invoice' }}</Button></DialogFooter>
     </form>
   </AppDialog>
 </template>

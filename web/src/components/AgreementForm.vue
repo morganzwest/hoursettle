@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, useAction } from '../api'
-import { addDays, longDate, parseMoney, parseTime, today, words } from '../format'
-import type { Balance, OtherTerms } from '../types'
+import { addDays, longDate, money, parseMoney, parseTime, today, words } from '../format'
+import type { Ending, OtherTerms } from '../types'
 import AppSelect from './AppSelect.vue'
 import DatePicker from './DatePicker.vue'
 import ErrorNote from './ErrorNote.vue'
@@ -20,7 +20,7 @@ const props = defineProps<{
   /** Terms to begin with. */
   terms?: OtherTerms
   /** The agreement this one takes over from, and the first day it can. */
-  replaces?: { id: number; name: string; from: string; balance?: Balance | null }
+  replaces?: { id: number; name: string; from: string; end: string | null }
 }>()
 const emit = defineEmits<{ saved: [id: number]; cancel: [] }>()
 
@@ -35,13 +35,26 @@ const form = reactive<TermsForm & { name: string; start: string; end: string; pr
 })
 const prepaid = computed(() => form.kind === 'prepaid')
 const { busy, error, run } = useAction()
-/** What ending the old agreement does to its hours. */
+/** The old one's last day, and whether it had one by then anyway. */
+const lastDay = computed(() => addDays(form.start, -1))
+const over = computed(() => !!props.replaces?.end && props.replaces.end <= lastDay.value)
+/** What ending the old agreement then settles, with the time so far. */
+const ending = ref<Ending>()
+let asked = 0
+watch(lastDay, async (on) => {
+  const mine = ++asked
+  ending.value = undefined
+  if (!props.replaces || over.value) return
+  const answer = await api.get<Ending>(`/agreements/${props.replaces.id}/ending?on=${on}`).catch(() => undefined) // saving says what is wrong with it
+  if (mine === asked) ending.value = answer
+}, { immediate: true })
 const settling = computed(() => {
-  const b = props.replaces?.balance
-  if (!b) return ''
-  const left = b.allowedMinutes - b.usedMinutes
-  const now = left > 0 ? `${words(left)} ${left === 60 ? 'is' : 'are'} left now.` : left < 0 ? `It is ${words(-left)} over now.` : ''
-  return `It settles on that day, and hours still unused then expire. ${now}`
+  const e = ending.value
+  if (!e) return ''
+  const so = 'With the time logged so far, it settles '
+  if (e.billedMinutes) return `${so}with ${words(e.billedMinutes)} to bill, ${money(e.amountPence)}.`
+  if (e.absorbedMinutes) return `${so}${words(e.absorbedMinutes)} over, which are not billed.`
+  return e.expiredMinutes ? `${so}with ${words(e.expiredMinutes)} unused, which expire.` : ''
 })
 
 const submit = () =>
@@ -89,7 +102,10 @@ const submit = () =>
       </template>
       <TermsFields v-else v-model="form" />
     </div>
-    <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">{{ replaces.name }} ends on {{ longDate(addDays(form.start, -1)) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}</p>
+    <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">
+      <template v-if="over">{{ replaces.name }} {{ replaces.end! < today() ? 'ended' : 'ends' }} on {{ longDate(replaces.end!) }}. Its projects move to this one.{{ replaces.end! < lastDay ? ' Work between the two is covered by neither, so it cannot be billable.' : '' }}</template>
+      <template v-else>{{ replaces.name }} ends on {{ longDate(lastDay) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}</template>
+    </p>
     <p class="text-xs text-muted-foreground">
       <template v-if="prepaid">{{ parseMoney(form.price) === 0 ? '' : 'This drafts the invoice for the first hours. ' }}You can top up at any time.</template>
       <template v-else>You can change the fee, hours and rate later. The type{{ form.kind === 'averaged' ? ', averaging period' : '' }} and what happens to extra or unused hours stay fixed.</template>

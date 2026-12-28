@@ -310,6 +310,20 @@ func (s *server) overrideAllowance(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) ending(w http.ResponseWriter, r *http.Request) {
+	id, ok := id(w, r)
+	if !ok {
+		return
+	}
+	var on billing.Date
+	if err := on.UnmarshalText([]byte(r.URL.Query().Get("on"))); err != nil {
+		writeError(w, http.StatusBadRequest, "Give a date.")
+		return
+	}
+	out, err := s.app.Ending(r.Context(), id, on)
+	s.reply(w, r, out, err)
+}
+
 func (s *server) endAgreement(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		End *billing.Date `json:"end"`
