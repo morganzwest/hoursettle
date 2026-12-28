@@ -63,7 +63,9 @@ func NewReader(transport http.RoundTripper) *Reader {
 		// It checks each address that it is about to connect to, after its name
 		// was looked up. A name that leads somewhere private, now or on a second
 		// look, is refused, and so is a redirect to one.
-		transport = outbound.New().Transport
+		public := outbound.New().Transport.(*http.Transport)
+		public.ResponseHeaderTimeout = 0 // a big calendar can take a while to begin, and patience covers it
+		transport = public
 	}
 	return &Reader{&http.Client{Transport: transport, CheckRedirect: checkRedirect}}
 }

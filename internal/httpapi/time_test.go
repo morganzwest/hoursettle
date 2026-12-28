@@ -1004,7 +1004,8 @@ func TestApprovalOfTimeFromElsewhere(t *testing.T) {
 	// Grace's own.
 	file := "Date,Person,Client,Project,Hours,Description\n" +
 		"10/03/2026,sam@example.com,Harbour,Website,2,Old\n10/03/2026,grace@example.com,Harbour,Website,2,Old\n18/02/2026,sam@example.com,Harbour,Website,1,Older\n"
-	grace.upload("time", file, "", 200)
+	w.expect("told", at(grace.upload("time", file, "", 200), "toApprove"), 1)
+	w.expect("not of Sam's", at(priya.upload("time", file, "", 200), "toApprove"), 0)
 	w.expect("a preview changes nothing", grace.statuses(week), "approved")
 	w.expect("saved", counts(grace.saveFile("time", file, "")), "3 0 0")
 	w.expect("Sam's, by a manager", sam.statuses(week), "approved")

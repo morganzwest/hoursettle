@@ -71,13 +71,29 @@ func approvers(ctx context.Context, q *store.Queries, person int64, s billing.St
 // owner of the time is locked. It does this while approval is off too, or a
 // change made then would pass as approved when it is turned on again.
 func (a *App) weekChanged(ctx context.Context, q *store.Queries, by User, owner int64, days ...billing.Date) error {
-	if owner != by.ID && by.Can(ScopeBilling) {
-		return nil // whichever week it is
-	}
-	s, err := q.GetTimeSettings(ctx)
+	sheets, err := a.weeksToAsk(ctx, q, by, owner, days)
 	if err != nil {
 		return err
 	}
+	for _, sheet := range sheets {
+		if err := q.PutTimesheet(ctx, store.PutTimesheetParams(sheet)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// weeksToAsk returns the weeks that a change would send back, as they would
+// then be.
+func (a *App) weeksToAsk(ctx context.Context, q *store.Queries, by User, owner int64, days []billing.Date) ([]store.Timesheet, error) {
+	if owner != by.ID && by.Can(ScopeBilling) {
+		return nil, nil // whichever week it is
+	}
+	s, err := q.GetTimeSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []store.Timesheet{}
 	done := map[billing.Stretch]bool{}
 	for _, d := range days {
 		part := billing.StretchOf(d)
@@ -89,7 +105,7 @@ func (a *App) weekChanged(ctx context.Context, q *store.Queries, by User, owner 
 		if errors.Is(err, pgx.ErrNoRows) {
 			sheet = store.Timesheet{UserID: owner, FirstDay: part.First.Time(), Status: weekOpen}
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		// Otherwise time could be put in an old week to get round approval. Until
 		// the first week has begun, there is nothing to get round.
@@ -98,7 +114,7 @@ func (a *App) weekChanged(ctx context.Context, q *store.Queries, by User, owner 
 			continue
 		}
 		if ok, err := a.canApprove(ctx, q, by.ID, owner, part); err != nil {
-			return err
+			return nil, err
 		} else if ok {
 			continue
 		}
@@ -106,11 +122,9 @@ func (a *App) weekChanged(ctx context.Context, q *store.Queries, by User, owner 
 			sheet.Status, sheet.Changed = weekSubmitted, true
 		}
 		sheet.Late = sheet.Late || late
-		if err := q.PutTimesheet(ctx, store.PutTimesheetParams(sheet)); err != nil {
-			return err
-		}
+		out = append(out, sheet)
 	}
-	return nil
+	return out, nil
 }
 
 // expects is the time a person should log in a week, or 0 for none.

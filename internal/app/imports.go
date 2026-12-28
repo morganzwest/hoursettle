@@ -79,7 +79,8 @@ type ImportPreview struct {
 	Unbillable  int             `json:"unbillable"` // lines that can no longer be billed
 	WillBill    []ImportBill    `json:"willBill"`
 	NewPeople   []string        `json:"newPeople"`
-	CanAdd      int             `json:"canAdd"` // people missing who could be added
+	CanAdd      int             `json:"canAdd"`    // people missing who could be added
+	ToApprove   int             `json:"toApprove"` // the importer's own weeks that need approving after this
 	NewClients  []string        `json:"newClients"`
 	NewProjects [][2]string     `json:"newProjects"` // client and name
 }
@@ -783,6 +784,12 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 	}
 	list := slices.Sorted(maps.Keys(ids))
 	if o.Save != "" {
+		if len(joining) > 0 {
+			// As when an account is changed, which has this before any person.
+			if err := q.LockUsers(ctx); err != nil {
+				return nil, err
+			}
+		}
 		// Before their agreements, as when time is typed in.
 		people := []int64{}
 		for _, l := range lines {
@@ -812,6 +819,23 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 		return nil, err
 	}
 
+	s, err := q.GetTimeSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.Approval != approvalOff {
+		mine := []billing.Date{}
+		for _, l := range add {
+			if l.user == u.ID {
+				mine = append(mine, l.day)
+			}
+		}
+		weeks, err := a.weeksToAsk(ctx, q, u, u.ID, mine)
+		if err != nil {
+			return nil, err
+		}
+		r.out.ToApprove = len(weeks)
+	}
 	r.out.CanAdd = len(missingPeople)
 	if o.AddPeople {
 		r.out.CanAdd = 0
@@ -1117,7 +1141,7 @@ func shortTime(m billing.Minutes) string { return fmt.Sprintf("%d:%02d", m/60, m
 func (a *App) saveTime(ctx context.Context, q *store.Queries, u User, id int64, joining []newPerson, add []*lineOfTime, keep map[int64][]byte) error {
 	ids := []int64{}
 	for _, p := range joining {
-		row, err := q.CreateUser(ctx, store.CreateUserParams{Email: p.email, Name: p.name, Role: Member})
+		row, err := q.CreateUser(ctx, store.CreateUserParams{Email: p.email, Name: p.name, Role: Member, CreatedAt: a.now()})
 		if err != nil {
 			return taken(err, "Somebody with the address "+p.email+" has just been added. Look again.")
 		}
@@ -1198,12 +1222,20 @@ func (a *App) UndoImport(ctx context.Context, u User, id int64) error {
 		if err != nil {
 			return err
 		}
-		days, people := map[int64][]billing.Date{}, []int64{}
+		people := []int64{}
 		for _, r := range rows {
-			days[r.UserID], people = append(days[r.UserID], billing.DateOf(r.WorkedOn)), append(people, r.UserID)
+			people = append(people, r.UserID)
 		}
 		if _, err := q.LockPeople(ctx, people); err != nil {
 			return err
+		}
+		// Time does not change hands, but until now it could change its day.
+		if rows, err = q.ListImportedDays(ctx, &id); err != nil {
+			return err
+		}
+		days := map[int64][]billing.Date{}
+		for _, r := range rows {
+			days[r.UserID] = append(days[r.UserID], billing.DateOf(r.WorkedOn))
 		}
 		agreements, err := q.ListImportedAgreements(ctx, &id)
 		if err != nil {

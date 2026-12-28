@@ -840,6 +840,8 @@ export interface ImportPreview {
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number
+  /** The importer's own weeks that need approving after this. */
+  toApprove: number
   newClients: string[]
   newProjects: [client: string, name: string][]
 }
