@@ -92,7 +92,7 @@ func TestWebhooksSayWhatHappened(t *testing.T) {
 	invoice := str(at(priya.call("POST", "/api/agreements/"+agreement+"/invoice", nil, 200), "invoice", "id"))
 	for _, step := range [][2]string{{"POST", "issue"}, {"PUT", "paid"}, {"PUT", "issued"}, {"PUT", "void"}} {
 		if step[0] == "POST" {
-			priya.call("POST", "/api/invoices/"+invoice+"/issue", nil, 204)
+			priya.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
 		} else {
 			priya.call("PUT", "/api/invoices/"+invoice+"/status", obj{"status": step[1]}, 204)
 		}

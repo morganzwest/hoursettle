@@ -86,6 +86,7 @@ func run(log *slog.Logger) error {
 	}
 	options := app.Options{
 		URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), EmailOff: !email, ConnectionsOff: !connections, Log: log,
+		BooksAt: os.Getenv("HOURSETTLE_ACCOUNTING_URL"), // see internal/bookstest/standin
 	}
 	hoursettle, err := app.New(pool, options)
 	if err != nil {
