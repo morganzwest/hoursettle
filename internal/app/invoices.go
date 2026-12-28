@@ -450,7 +450,7 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 			return err
 		}
 	}
-	return a.tx(ctx, func(q *store.Queries) error {
+	mark := func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, id)
 		if err != nil {
 			return missing(err, "invoice")
@@ -472,7 +472,18 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 			}
 		}
 		return a.markInvoice(ctx, q, inv, status, new(a.today()))
-	})
+	}
+	if status == Void {
+		parts, err := a.q.ListParts(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(parts) > 0 && parts[0].TopUp {
+			// This takes hours away from the agreement.
+			return a.changeHours(ctx, parts[0].AgreementID, func(q *store.Queries, _ *ledger) error { return mark(q) })
+		}
+	}
+	return a.tx(ctx, mark)
 }
 
 // mayMark says why an invoice cannot be given a status, if it cannot.

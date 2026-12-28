@@ -165,6 +165,12 @@ func (s sheet) problem() string {
 	return ""
 }
 
+// topUp reports whether it is for prepaid hours, which keep an invoice of
+// their own: voiding it takes the hours back.
+func (s sheet) topUp() bool {
+	return slices.ContainsFunc(s.parts, func(p store.InvoicePart) bool { return p.TopUp })
+}
+
 // unsettled says why nothing can join a draft yet, or is nil. What its
 // discounts take off has to be known, so that it does not change.
 func (s sheet) unsettled() error {
@@ -566,6 +572,9 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 			if s.row.ClientID != client.ID {
 				return invalid("Those drafts are for different clients.")
 			}
+			if s.topUp() {
+				return invalid("A top-up of prepaid hours keeps an invoice of its own.")
+			}
 			if err := s.unsettled(); err != nil {
 				return err
 			}
@@ -708,6 +717,9 @@ func (a *App) Redraft(ctx context.Context, id int64) (Redrafted, error) {
 		if err != nil {
 			return err
 		}
+		if s.topUp() {
+			return conflict("Voiding this invoice took its hours back. Top up again instead.")
+		}
 		agreements := []int64{}
 		for _, p := range s.parts {
 			agreements = append(agreements, p.AgreementID)
@@ -798,6 +810,13 @@ func (a *App) SetInvoiceOptions(ctx context.Context, id int64, in InvoiceOptions
 			p.InPortal = *in.InPortal
 		}
 		if in.Joins != nil {
+			s, err := loadSheet(ctx, q, inv)
+			if err != nil {
+				return err
+			}
+			if s.topUp() && *in.Joins {
+				return invalid("A top-up of prepaid hours keeps an invoice of its own.")
+			}
 			p.Joins = *in.Joins
 		}
 		if err := q.SetInvoiceOptions(ctx, p); err != nil {
@@ -843,6 +862,8 @@ type InvoiceDesk struct {
 	Unclosed []string     `json:"unclosed,omitempty"`
 	// CanRedraft is for a void invoice.
 	CanRedraft bool `json:"canRedraft,omitempty"`
+	// TopUp is the prepaid hours it is for. Voiding it takes them back.
+	TopUp billing.Minutes `json:"topUpMinutes,omitempty"`
 }
 
 // OtherDraft is another draft for the same client.
@@ -866,6 +887,12 @@ func (a *App) desk(ctx context.Context, row store.Invoice) (*InvoiceDesk, error)
 		return nil, err
 	}
 	d.PortalOn, d.PortalOpen = p.settings.Enabled && p.enabled, p.open && p.view.Invoices
+	block, err := a.q.BlockOfInvoice(ctx, &row.ID)
+	if err == nil {
+		d.TopUp = billing.Minutes(block.Minutes)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 	if row.Status == Void {
 		free, err := a.q.ListFreeParts(ctx, row.ID)
 		d.CanRedraft = len(free) > 0
@@ -879,6 +906,9 @@ func (a *App) desk(ctx context.Context, row store.Invoice) (*InvoiceDesk, error)
 		return nil, err
 	}
 	d.Problem = s.problem()
+	if s.topUp() {
+		return d, nil // nothing else goes on it
+	}
 	others, err := a.q.ListDrafts(ctx, store.ListDraftsParams{ClientID: row.ClientID, LeaveOut: row.ID})
 	if err != nil {
 		return nil, err
@@ -887,6 +917,9 @@ func (a *App) desk(ctx context.Context, row store.Invoice) (*InvoiceDesk, error)
 		other, err := loadSheet(ctx, a.q, o)
 		if err != nil {
 			return nil, err
+		}
+		if other.topUp() {
+			continue
 		}
 		labels := []string{}
 		for _, p := range other.parts {

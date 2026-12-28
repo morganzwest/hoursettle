@@ -43,6 +43,7 @@ export const router = createRouter({
     page('/clients/:id/portal', 'Portal', 'billing', () => import('./pages/ClientPortalPage.vue')),
     page('/teams', 'Teams', 'clients', () => import('./pages/TeamsPage.vue')),
     page('/agreements/:id', 'Agreement', 'clients', () => import('./pages/AgreementPage.vue')),
+    page('/agreements/:id/other-terms', 'Try other terms', 'clients', () => import('./pages/OtherTermsPage.vue')),
     page('/invoices/:id', 'Invoice', 'clients', () => import('./pages/InvoicePage.vue')),
     page('/month-end', 'Month end', 'billing', () => import('./pages/MonthEndPage.vue')),
     page('/invoices', 'Invoices', 'billing', () => import('./pages/InvoicesPage.vue')),

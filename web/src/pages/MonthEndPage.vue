@@ -115,14 +115,14 @@ const close = (i: MonthEndItem) =>
     <section v-for="i in data.items" :key="i.agreement.id">
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2 text-sm md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem_5.5rem] md:py-1.5" :class="{ 'text-muted-foreground': i.closed }">
         <div class="2xl:flex 2xl:items-baseline 2xl:gap-2">
-          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline md:whitespace-nowrap">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
+          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline lg:whitespace-nowrap">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
           <p class="truncate text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
         <div class="max-md:hidden 2xl:flex 2xl:items-baseline 2xl:gap-2">
-          <span class="whitespace-nowrap">{{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours</span>
+          <span class="lg:whitespace-nowrap">{{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours</span>
           <p class="truncate text-xs text-muted-foreground">{{ span(i) }}</p>
         </div>
-        <p class="truncate max-md:hidden" :title="outcome(i)">{{ outcome(i) }}</p>
+        <p class="max-md:hidden lg:truncate" :title="outcome(i)">{{ outcome(i) }}</p>
         <span class="text-right font-medium max-md:hidden">{{ money(total(i)) }}</span>
         <div class="justify-self-end">
           <template v-if="i.closed">

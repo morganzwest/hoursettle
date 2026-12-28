@@ -17,7 +17,7 @@ It works if:
 ### Asking for extra hours
 
 1. A manager can ask a client to agree to extra hours: how many, and why. It is about one agreement and one settlement period that is not closed yet, which can be one that has just finished.
-2. It needs an agreement with a set number of hours that charges for hours over. Other kinds have nothing to agree to.
+2. It needs an agreement with a set number of hours that charges for hours over. Other kinds have nothing to agree to. Someone with prepaid hours buys more instead.
 3. Extra hours come after the hours the whole period includes, with anything carried in. A second request comes after the first: 8 hours, then 5, makes 13.
 4. The request fixes the rate and shows what those hours cost. The rate is the one that applies on the last day of the period. It says that the agreement still charges for any hours beyond them.
 5. It goes to everyone at the client who can sign in to the portal, and any one of them can answer. If nobody can, it says why, also later if that happens while a request waits. The company can email them as well, if email is set up. That is chosen each time, and managers see if it did not arrive.
@@ -63,9 +63,9 @@ It works if:
 36. Only admins can see any of it, or know that costs exist. What a person costs is pay information. It is in no report, export, saved report or search that others can open, and the activity log says that a cost changed but never the figure.
 37. An admin sets what an hour of each person's time costs the company. A new figure starts on a date, so a pay rise does not rewrite last year. The first one covers all their time. Nothing is a different answer from £0.
 38. For each client, over whole months: hours, invoiced, cost, profit and margin. The total includes internal work, which costs money and earns none.
-39. Invoiced is what was issued for those months, before tax. A fixed price counts in the month its invoice was issued, and the work on it in the months it was done. Drafts and void invoices do not count. On an invoice for several months, added lines and discounts are shared among them in proportion to what each was charged.
+39. Invoiced is what was issued for those months, before tax. A fixed price, or a block of prepaid hours, counts in the month its invoice was issued, and the work on it in the months it was done. Drafts and void invoices do not count. On an invoice for several months, added lines and discounts are shared among them in proportion to what each was charged.
 40. Cost is all the time that counts in those months, whether or not it was billable, at what each person cost on the day they worked. Time added late counts in the same month as it does on the invoice.
-41. It says when a figure is not the full story: months not invoiced yet, a fixed price not invoiced yet, a fixed price whose work and invoice are in different months, hours over that are charged when a longer period ends or that come from before these months, and time by people with no cost set. The total says so too. A client with time that has no cost has no margin, and comes below those that are complete.
+41. It says when a figure is not the full story: months not invoiced yet, a fixed price not invoiced yet, a fixed price or prepaid hours whose work and invoice are in different months, a top-up that is still a draft, hours over that are charged when a longer period ends or that come from before these months, and time by people with no cost set. The total says so too. A client with time that has no cost has no margin, and comes below those that are complete.
 
 ## Left out
 

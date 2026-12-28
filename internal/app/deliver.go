@@ -30,6 +30,7 @@ func (a *App) Run(ctx context.Context) {
 	// By itself, so that a slow mail server does not hold it up: only so many
 	// requests are kept.
 	work.Go(func() { a.repeat(ctx, a.asked, a.answerAll) })
+	work.Go(func() { a.repeat(ctx, nil, a.checkAlerts) })
 	work.Go(func() { a.repeat(ctx, a.paying, a.checkPayments) })
 	work.Go(func() { a.connect(ctx) })
 	work.Wait()
@@ -73,7 +74,7 @@ func wake(woken chan<- struct{}) {
 
 // Work does whatever is waiting to be done, once.
 func (a *App) Work(ctx context.Context) error {
-	return errors.Join(a.checkPayments(ctx), a.answerAll(ctx), a.sendMail(ctx), a.connectOnce(ctx))
+	return errors.Join(a.checkPayments(ctx), a.answerAll(ctx), a.checkAlerts(ctx), a.sendMail(ctx), a.connectOnce(ctx))
 }
 
 func (a *App) sendMail(ctx context.Context) error {
@@ -95,6 +96,9 @@ func (a *App) sendMail(ctx context.Context) error {
 		return a.hold(ctx, s)
 	}
 	if s.Held {
+		if err := a.catchUp(ctx); err != nil { // hours used meanwhile are left out too
+			return err
+		}
 		if err := a.q.ReleaseEmail(ctx, a.tomorrow()); err != nil {
 			return err
 		}
@@ -219,7 +223,7 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 			})
 		}
 	}
-	if e.Kind == mailReminder && !a.reminderHours() {
+	if (e.Kind == mailReminder || e.Kind == mailHoursClient) && !a.reminderHours() {
 		open := a.nextReminderDay().Time()
 		at := time.Date(open.Year(), open.Month(), open.Day(), remindersOpen, 0, 0, 0, a.now().Location())
 		if at.Sub(e.CreatedAt) > mailWaits {
@@ -283,6 +287,24 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 		if err := q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "sent", SentAt: &now}); err != nil {
 			return err
 		}
+		if e.AlertID != nil {
+			if err := q.AlertWent(ctx, *e.AlertID); err != nil {
+				return err
+			}
+		}
+		if e.Kind == mailHoursClient {
+			alert, err := q.GetAlert(ctx, *e.AlertID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // its agreement was deleted meanwhile
+			} else if err != nil {
+				return err
+			}
+			row, err := q.GetAgreement(ctx, alert.AgreementID)
+			if err != nil {
+				return err
+			}
+			return a.record(ctx, q, AreaClients, "Told %s about the hours used of %s, at %s", row.ClientName, row.Agreement.Name, e.Recipient)
+		}
 		if e.Kind != mailReminder || e.IsCopy {
 			return nil
 		}
@@ -294,8 +316,9 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 	})
 }
 
-// stillFits reports whether a message should still go: its link works, or its
-// invoice is still owed. A problem means that it should have, but cannot.
+// stillFits reports whether a message should still go: its link works, its
+// invoice is still owed, or its alert is still true. A problem means that it
+// should have, but cannot.
 func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email) (bool, error) {
 	if e.LinkHash != nil {
 		works, err := a.q.LinkWorks(ctx, store.LinkWorksParams{TokenHash: e.LinkHash, ExpiresAt: a.now()})
@@ -304,6 +327,9 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 		}
 		err = a.leadsSomewhere(ctx, e)
 		return err == nil, err
+	}
+	if e.Kind == mailHours || e.Kind == mailHoursClient {
+		return a.alertFits(ctx, s, e)
 	}
 	if e.RequestID != nil {
 		return a.requestFits(ctx, e)

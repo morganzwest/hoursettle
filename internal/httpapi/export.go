@@ -18,7 +18,7 @@ import (
 // What an export can hold, in the order it appears. The web app offers the
 // same names.
 var exportSheets = []string{
-	"report", "clients", "projects", "people", "months", "agreements", "agreement-months", "fixed", "invoices", "unpaid", "entries", "each-client",
+	"report", "clients", "projects", "people", "months", "agreements", "agreement-months", "fixed", "prepaid", "invoices", "unpaid", "entries", "each-client",
 }
 
 // What the sheets of time entries can show.
@@ -157,6 +157,9 @@ func (e *exporter) write(sheets []string) error {
 	}
 	if want("fixed") && len(agreements.Fixed) > 0 {
 		e.fixed(agreements)
+	}
+	if want("prepaid") && len(agreements.Prepaid) > 0 {
+		e.prepaid(agreements)
 	}
 	if want("invoices") {
 		e.invoices(invoices)
@@ -407,6 +410,19 @@ func (e *exporter) fixed(r app.AgreementReport) {
 		rows = append(rows, []any{x.ClientName, x.Name, x.Fee, x.Estimate, x.Used})
 	}
 	e.add("Fixed prices", "Projects worked on in this period, over their whole life", columns, rows)
+}
+
+func (e *exporter) prepaid(r app.AgreementReport) {
+	columns := []workbook.Column{
+		{Title: "Client", Width: 28}, {Title: "Agreement", Width: 24}, {Title: "Hours added", Kind: workbook.Hours, Total: true},
+		{Title: "Hours used", Kind: workbook.Hours, Total: true}, {Title: "Hours expired", Kind: workbook.Hours, Total: true},
+		{Title: "Hours left", Kind: workbook.Hours, Total: true}, {Title: "Price of hours added", Kind: workbook.Money, Total: true},
+	}
+	rows := [][]any{}
+	for _, x := range r.Prepaid {
+		rows = append(rows, []any{x.ClientName, x.Name, x.Added, x.Used, x.Expired, x.Left, x.Price})
+	}
+	e.add("Prepaid hours", "Hours bought up front, and what is left of them", columns, rows)
 }
 
 func (e *exporter) invoices(r app.InvoiceReport) {

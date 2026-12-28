@@ -27,12 +27,14 @@ type Client struct {
 	InvoiceEmail    string `json:"invoiceEmail,omitempty"`
 	RemindersPaused bool   `json:"remindersPaused,omitempty"`
 	CombineInvoices bool   `json:"combineInvoices,omitempty"`
+	AlertsPaused    bool   `json:"alertsPaused,omitempty"` // about hours used, to the client
 }
 
 func toClient(c store.Client) Client {
 	return Client{
 		ID: c.ID, Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address, Active: c.Active,
 		Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail, RemindersPaused: c.RemindersPaused,
+		AlertsPaused:    c.AlertsPaused,
 		CombineInvoices: c.CombineInvoices,
 	}
 }
@@ -95,6 +97,20 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 
 // changeClient works out the new details from the ones there are.
 func (a *App) changeClient(ctx context.Context, id int64, change func(old *Client) (Client, error)) error {
+	// What was passed until now stays out, if this would let it out.
+	before, err := a.q.GetClient(ctx, id)
+	if err != nil {
+		return missing(err, "client")
+	}
+	if c, err := change(new(toClient(before))); err != nil {
+		return err
+	} else if err := c.check(); err != nil {
+		return err
+	} else if before.ContactEmail != c.ContactEmail || before.AlertsPaused != c.AlertsPaused || before.Active != c.Active {
+		if err := a.catchUp(ctx, id); err != nil {
+			return err
+		}
+	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		old, err := q.LockClient(ctx, id)
 		if err != nil {
@@ -122,6 +138,18 @@ func (a *App) changeClient(ctx context.Context, id int64, change func(old *Clien
 				return err
 			}
 			if err := a.record(ctx, q, AreaClients, "%s late payment reminders for %s", verb, c.Name); err != nil {
+				return err
+			}
+		}
+		if old.AlertsPaused != c.AlertsPaused {
+			verb := "Started"
+			if c.AlertsPaused {
+				verb = "Paused"
+				if err := q.CancelClientAlerts(ctx, c.ID); err != nil {
+					return err
+				}
+			}
+			if err := a.record(ctx, q, AreaClients, "%s alerts about hours to %s", verb, c.Name); err != nil {
 				return err
 			}
 		}
@@ -235,7 +263,7 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 		var current store.Project
 		if id != 0 {
 			var err error
-			if current, err = q.GetProject(ctx, id); err != nil {
+			if current, err = q.LockProject(ctx, id); err != nil {
 				return missing(err, "project")
 			}
 			if current.ClientID != nil {
@@ -267,6 +295,9 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 			}
 			if p.ClientID == nil || row.Agreement.ClientID != *p.ClientID {
 				return invalid("Choose an agreement that belongs to the project's client.")
+			}
+			if p.AgreementID, err = successor(ctx, q, p.AgreementID); err != nil {
+				return err
 			}
 		}
 		people := slices.Compact(slices.Sorted(slices.Values(p.MemberIDs)))
@@ -400,6 +431,40 @@ func toEntries(rows []store.ListTimeRow) []TimeEntry {
 	return out
 }
 
+// inForceOn follows an agreement back to the one that work on a date is for:
+// before it began, that is the one it took over from.
+func inForceOn(ctx context.Context, q *store.Queries, id *int64, on billing.Date) (*int64, error) {
+	for {
+		row, err := q.GetAgreement(ctx, *id)
+		if err != nil {
+			return nil, err
+		}
+		if row.Agreement.ReplacesID == nil || !on.Before(billing.DateOf(row.Agreement.StartDate)) {
+			return id, nil
+		}
+		id = row.Agreement.ReplacesID
+	}
+}
+
+// successor locks an agreement, or the last one to take over from it. New time
+// is for that one, even before it starts: earlier time still finds this one.
+func successor(ctx context.Context, q *store.Queries, id *int64) (*int64, error) {
+	for {
+		if _, err := q.LockAgreement(ctx, *id); err != nil {
+			return nil, missing(err, "agreement")
+		}
+		next, err := q.ReplacementOf(ctx, id)
+		if noRows(err) {
+			return id, nil
+		} else if err != nil {
+			return nil, err
+		}
+		id = &next.ID
+	}
+}
+
+var errReplacedNow = conflict("The agreement for this project has just changed. Try again.")
+
 // place decides which agreement and month an entry belongs to. For billable
 // time it locks the agreement, so the month cannot close underneath it.
 func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, in TimeInput) (*int64, billing.Month, error) {
@@ -410,12 +475,24 @@ func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, i
 	if agreementID == nil {
 		return nil, month, invalid("This project has no agreement, so its time cannot be billable.")
 	}
-	if _, err := q.LockAgreement(ctx, *agreementID); err != nil {
+	agreementID, err := inForceOn(ctx, q, agreementID, in.WorkedOn)
+	if err != nil {
+		return nil, month, err
+	}
+	if _, err := q.LockAgreement(ctx, *agreementID); noRows(err) {
+		return nil, month, errReplacedNow
+	} else if err != nil {
 		return nil, month, err
 	}
 	l, err := loadLedger(ctx, q, *agreementID)
 	if err != nil {
 		return nil, month, err
+	}
+	// Another may have taken over while this waited for the lock.
+	if next, err := a.replacementIn(ctx, q, *agreementID); err != nil {
+		return nil, month, err
+	} else if next != nil && !in.WorkedOn.Before(next.Start) {
+		return nil, month, errReplacedNow
 	}
 	start, end := billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate)
 	if in.WorkedOn.Before(start) {
@@ -468,6 +545,14 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 	return id, err
 }
 
+// putTime adds or changes time on agreements that are locked.
+func (a *App) putTime(ctx context.Context, q *store.Queries, agreements []int64, fn func() error) error {
+	if byKey(ctx) {
+		return a.inBulk(ctx, q, agreements, fn)
+	}
+	return fn()
+}
+
 // logTime is LogTime with the user locked and the input checked.
 func (a *App) logTime(ctx context.Context, q *store.Queries, u User, in TimeInput) (int64, error) {
 	p, err := a.loggable(ctx, q, u, in.ProjectID)
@@ -481,9 +566,17 @@ func (a *App) logTime(ctx context.Context, q *store.Queries, u User, in TimeInpu
 	if err != nil {
 		return 0, err
 	}
-	id, err := q.CreateTime(ctx, store.CreateTimeParams{
-		UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
-		CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+	on := []int64{}
+	if agreement != nil {
+		on = append(on, *agreement)
+	}
+	var id int64
+	err = a.putTime(ctx, q, on, func() error {
+		id, err = q.CreateTime(ctx, store.CreateTimeParams{
+			UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
+			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+		})
+		return err
 	})
 	if err != nil {
 		return 0, err
@@ -518,20 +611,31 @@ func (a *App) ownEntry(ctx context.Context, q *store.Queries, u User, id int64) 
 	return e, nil
 }
 
-// editable locks the agreement that an entry is on, and that of the project it
-// may move to, and checks that its month is open.
-func (a *App) editable(ctx context.Context, q *store.Queries, e store.TimeEntry, to *int64) error {
-	if _, err := q.LockAgreementsOfTime(ctx, store.LockAgreementsOfTimeParams{EntryID: e.ID, ProjectID: to}); err != nil || e.AgreementID == nil {
-		return err
+// editable locks some agreements, which are those an entry is on and may move
+// to, and reads it again, as its month may have changed. That has to be open.
+func (a *App) editable(ctx context.Context, q *store.Queries, id int64, agreements []int64) (store.TimeEntry, error) {
+	if _, err := q.LockAgreements(ctx, agreements); err != nil {
+		return store.TimeEntry{}, err
+	}
+	e, err := q.GetTime(ctx, id)
+	if err != nil || e.AgreementID == nil {
+		return e, missing(err, "time entry")
 	}
 	l, err := loadLedger(ctx, q, *e.AgreementID)
 	if err != nil {
-		return err
+		return e, err
 	}
 	if m := monthOf(e.CountsIn); l.closed(m) {
-		return conflict("%s is closed, so this time is locked.", formatMonth(m))
+		return e, conflict("%s is closed, so this time is locked.", formatMonth(m))
 	}
-	return nil
+	return e, nil
+}
+
+func onAgreement(e store.TimeEntry) []int64 {
+	if e.AgreementID == nil {
+		return []int64{}
+	}
+	return []int64{*e.AgreementID}
 }
 
 // ChangeTime edits an entry: a user's own, or anyone's for a manager.
@@ -550,14 +654,24 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 		if err := in.check(); err != nil {
 			return err
 		}
-		if err := a.editable(ctx, q, e, &in.ProjectID); err != nil {
-			return err
-		}
 		var agreement *int64
 		if e.ProjectID == in.ProjectID && e.AgreementID != nil {
 			// Stay with the agreement it was logged under, even if the
-			// project has since moved to another.
+			// project has since moved to another, unless that is over by then.
 			agreement = e.AgreementID
+			old, err := q.GetAgreement(ctx, *agreement)
+			if err != nil {
+				return err
+			}
+			if end := datePtr(old.Agreement.EndDate); end != nil && in.WorkedOn.After(*end) {
+				p, err := a.loggable(ctx, q, u, in.ProjectID)
+				if err != nil {
+					return err
+				}
+				if p.AgreementID != nil {
+					agreement = p.AgreementID
+				}
+			}
 		} else {
 			p, err := a.loggable(ctx, q, u, in.ProjectID)
 			if err != nil {
@@ -565,13 +679,28 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 			}
 			agreement = p.AgreementID
 		}
+		both := onAgreement(e)
+		if in.Billable && agreement != nil {
+			to, err := inForceOn(ctx, q, agreement, in.WorkedOn)
+			if err != nil {
+				return err
+			}
+			both = append(both, *to)
+		}
+		slices.Sort(both)
+		both = slices.Compact(both)
+		if e, err = a.editable(ctx, q, id, both); err != nil {
+			return err
+		}
 		agreement, month, err := a.place(ctx, q, agreement, in)
 		if err != nil {
 			return err
 		}
-		err = q.UpdateTime(ctx, store.UpdateTimeParams{
-			ID: id, ProjectID: in.ProjectID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
-			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+		err = a.putTime(ctx, q, both, func() error {
+			return q.UpdateTime(ctx, store.UpdateTimeParams{
+				ID: id, ProjectID: in.ProjectID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
+				CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+			})
 		})
 		if err != nil {
 			return err
@@ -590,7 +719,7 @@ func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 		if err != nil {
 			return err
 		}
-		if err := a.editable(ctx, q, e, nil); err != nil {
+		if e, err = a.editable(ctx, q, id, onAgreement(e)); err != nil {
 			return err
 		}
 		if err := q.DeleteTime(ctx, id); err != nil {

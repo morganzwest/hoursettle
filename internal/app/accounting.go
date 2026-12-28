@@ -702,6 +702,10 @@ func (a *App) Books(ctx context.Context) (*Books, error) {
 		return nil, err
 	}
 	for _, i := range rows {
+		again := "choose Draft again after that."
+		if i.TopUp {
+			again = "top up again from the same date, as voiding it takes the hours back."
+		}
 		item := BookItem{InvoiceID: i.BookInvoice.InvoiceID, Number: *i.Number, ClientName: i.BuyerName, Problem: i.BookInvoice.Problem, Remedy: i.BookInvoice.Remedy}
 		switch seen := i.BookInvoice.Seen; {
 		case i.BookInvoice.State == bookStopped:
@@ -718,7 +722,7 @@ func (a *App) Books(ctx context.Context) (*Books, error) {
 			item.Sent, item.Problem = true, "It is paid here, but has been voided or deleted in "+out.Service+". If it was paid, put it back there. If not, mark it as not paid here, then void it."
 			out.Items = append(out.Items, item)
 		case seen == books.Voided:
-			item.Sent, item.Problem = true, "It has been voided or deleted in "+out.Service+", but not here. Void it here too. If it is still owed, choose Draft again after that."
+			item.Sent, item.Problem = true, "It has been voided or deleted in "+out.Service+", but not here. Void it here too. If it is still owed, "+again
 			out.Items = append(out.Items, item)
 		default:
 			item.Sent, item.Problem = true, fmt.Sprintf("Its total in %s is %s, and here it is %s. Correct it there, or void it here and issue it again.",

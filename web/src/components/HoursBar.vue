@@ -19,7 +19,7 @@ const share = (part: number, whole: number) => (whole ? Math.min(100, (part / wh
 <template>
   <div :class="{ 'flex items-center gap-2.5': compact }">
     <div class="flex items-baseline justify-between gap-x-2 text-xs" :class="{ 'order-last whitespace-nowrap': compact }">
-      <span class="font-medium" :class="{ 'text-over-text': over, 'order-last': !compact }">{{ note }}</span>
+      <span class="shrink-0 font-medium whitespace-nowrap" :class="{ 'text-over-text': over, 'order-last': !compact }">{{ note }}</span>
       <span class="text-muted-foreground" :class="{ 'max-sm:hidden': compact }">{{ short(used) }} of {{ short(allowed) }}{{ compact ? (extra ? ` + ${short(extra)}` : '') : ` hours${extra ? `, and ${short(extra)} extra agreed` : ''}` }}</span>
     </div>
     <div class="relative" :class="compact ? 'w-14 shrink-0 sm:w-20' : 'mt-1'" aria-hidden="true">

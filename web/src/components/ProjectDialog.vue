@@ -5,7 +5,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { api, useAction, useLoad } from '../api'
-import { parseMoney, parseTime, today } from '../format'
+import { longDate, parseMoney, parseTime, today } from '../format'
 import type { Agreement, ClientCard, People, Project } from '../types'
 import AppCombobox from './AppCombobox.vue'
 import AppDialog from './AppDialog.vue'
@@ -37,9 +37,11 @@ const clients = computed(() => [
   { value: null as number | null, label: 'No client', hint: 'Internal work' },
   ...(choices.value?.clients.filter((c) => c.active || c.id === form.clientId) ?? []).map((c) => ({ value: c.id as number | null, label: c.name })),
 ])
+const over = (a: Agreement) => !!a.end && a.end < today()
 const billing = computed(() => [
-  ...(choices.value?.agreements.filter((a) => a.clientId === form.clientId && (a.kind !== 'fixed' || a.id === props.project?.agreementId)) ?? []).map((a) => ({
-    value: a.id as Billing, label: a.name, hint: a.kind === 'fixed' ? 'Fixed price' : 'Its hours come out of this retainer',
+  ...(choices.value?.agreements.filter((a) => a.clientId === form.clientId && (a.id === props.project?.agreementId || (a.kind !== 'fixed' && !a.succeeded))) ?? [])
+    .sort((a, b) => Number(over(a)) - Number(over(b))).map((a) => ({
+    value: a.id as Billing, label: a.name, hint: over(a) ? `Ended ${longDate(a.end!)}` : { fixed: 'Fixed price', prepaid: 'Its hours come out of these prepaid ones' }[a.kind as string] ?? 'Its hours come out of this retainer',
   })),
   ...(props.project ? [] : [{ value: 'fixed' as Billing, label: 'Fixed price', hint: 'One price for the whole project' }]),
   { value: 'none' as Billing, label: 'Not billable', hint: 'Time is recorded, and never charged' },
@@ -59,6 +61,7 @@ watch(open, (now) => {
 }, { immediate: true })
 // Offer the client's first retainer, for a new project.
 watch([() => form.clientId, choices], () => {
+  if (!choices.value) return // it is not known yet what there is
   if (!billing.value.some((b) => b.value === form.billing) || (!props.project && form.billing === 'none')) form.billing = billing.value[0]!.value
 }, { immediate: true })
 

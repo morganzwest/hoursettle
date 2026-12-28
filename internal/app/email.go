@@ -26,6 +26,8 @@ const (
 	mailPortalReset  = "portal-reset"
 	mailInvoice      = "invoice"
 	mailReminder     = "reminder"
+	mailHours        = "hours" // an alert to staff
+	mailHoursClient  = "hours-client"
 	mailNudge        = "nudge" // about missing time
 	mailReturned     = "week-returned"
 	askedByStaff     = "forgot"
@@ -56,12 +58,17 @@ type EmailSettings struct {
 	Reminders   bool    `json:"reminders"`
 	Days        []int32 `json:"reminderDays"`
 	Note        string  `json:"reminderNote"`
+	// Alerts about hours, and what to add to those for clients.
+	StaffAlerts  bool   `json:"staffAlerts"`
+	ClientAlerts bool   `json:"clientAlerts"`
+	AlertNote    string `json:"alertNote"`
 }
 
 func toEmailSettings(s store.EmailSetting) EmailSettings {
 	return EmailSettings{
 		Enabled: s.Enabled, Host: s.Host, Port: s.Port, Security: s.Security, Username: s.Username, FromName: s.FromName,
 		FromAddress: s.FromAddress, ReplyTo: s.ReplyTo, CopyTo: s.CopyTo, Reminders: s.Reminders, Days: s.ReminderDays, Note: s.ReminderNote,
+		StaffAlerts: s.StaffAlerts, ClientAlerts: s.ClientAlerts, AlertNote: s.AlertNote,
 	}
 }
 
@@ -69,7 +76,7 @@ func (s *EmailSettings) check() error {
 	for _, err := range []error{
 		optional(&s.Host, "the server", 253), optional(&s.Username, "the username", 254), optional(&s.FromName, "the from name", 100),
 		optional(&s.FromAddress, "the from address", 254), optional(&s.ReplyTo, "the reply address", 254), optional(&s.CopyTo, "the copy address", 254),
-		optional(&s.Note, "what to add to reminders", 1000),
+		optional(&s.Note, "what to add to reminders", 1000), optional(&s.AlertNote, "what to add to alerts", 1000),
 	} {
 		if err != nil {
 			return err
@@ -93,7 +100,7 @@ func (s *EmailSettings) check() error {
 			return err
 		}
 	}
-	if !printable(s.Note) {
+	if !printable(s.Note) || !printable(s.AlertNote) {
 		return errUnprintable
 	}
 	if s.Days == nil {
@@ -210,6 +217,9 @@ type EmailPanel struct {
 	// reminder goes.
 	Late int           `json:"late"`
 	Next *billing.Date `json:"next"`
+	// Hidden counts clients who are not sent alerts because their portal
+	// keeps these hours from them.
+	Hidden int `json:"hidden"`
 }
 
 // EmailPanel returns everything on the email page except what was sent.
@@ -238,6 +248,10 @@ func (a *App) EmailPanel(ctx context.Context) (EmailPanel, error) {
 			out.Next = p.On
 		}
 	}
+	if err != nil {
+		return out, err
+	}
+	out.Hidden, err = a.hiddenHours(ctx)
 	return out, err
 }
 
@@ -286,6 +300,9 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 		}
 	}
 
+	if err := a.catchUp(ctx); err != nil {
+		return err
+	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		old, err := q.LockEmailSettings(ctx)
 		if err != nil {
@@ -300,6 +317,7 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			Enabled: s.Enabled, Host: s.Host, Port: s.Port, Security: s.Security, Username: s.Username, Password: sealed,
 			FromName: s.FromName, FromAddress: s.FromAddress, ReplyTo: s.ReplyTo, CopyTo: s.CopyTo,
 			Reminders: s.Reminders, ReminderDays: s.Days, ReminderNote: s.Note, RemindersFrom: from,
+			StaffAlerts: s.StaffAlerts, ClientAlerts: s.ClientAlerts, AlertNote: s.AlertNote,
 		}); err != nil {
 			return err
 		}
@@ -315,6 +333,22 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 		}
 		if later || old.Reminders && !s.Reminders {
 			if err := q.CancelEmails(ctx, store.CancelEmailsParams{Kind: new(mailReminder)}); err != nil {
+				return err
+			}
+		}
+		for _, alerts := range []struct {
+			kind, who string
+			was, is   bool
+		}{{mailHours, "the team", old.StaffAlerts, s.StaffAlerts}, {mailHoursClient, "clients", old.ClientAlerts, s.ClientAlerts}} {
+			if alerts.was == alerts.is {
+				continue
+			}
+			if !alerts.is {
+				if err := q.CancelEmails(ctx, store.CancelEmailsParams{Kind: &alerts.kind}); err != nil {
+					return err
+				}
+			}
+			if err := a.record(ctx, q, AreaCompany, "Turned alerts about hours to %s %s", alerts.who, onOff(alerts.is)); err != nil {
 				return err
 			}
 		}
@@ -335,6 +369,7 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 		what.add(old.ReplyTo != s.ReplyTo, "reply address")
 		what.add(old.CopyTo != s.CopyTo, "copy address")
 		what.add(!slices.Equal(old.ReminderDays, s.Days) || old.ReminderNote != s.Note, "reminders")
+		what.add(old.AlertNote != s.AlertNote, "what alerts to clients add")
 		if len(what) == 0 {
 			return nil
 		}
@@ -467,6 +502,7 @@ type SentEmail struct {
 	InvoiceID *int64     `json:"invoiceId,omitempty"`
 	Number    *int32     `json:"number,omitempty"`
 	Client    string     `json:"clientName,omitempty"`
+	Agreement string     `json:"agreementName,omitempty"` // that an alert is about
 	Status    string     `json:"status"`
 	Problem   string     `json:"problem,omitempty"`
 	At        time.Time  `json:"at"`
@@ -503,6 +539,9 @@ func (a *App) SentEmails(ctx context.Context, status *string, before *int64) (Se
 		}
 		if r.BuyerName != nil {
 			e.Client = *r.BuyerName
+		}
+		if r.AgreementName != nil {
+			e.Client, e.Agreement = *r.ClientName, *r.AgreementName
 		}
 		if r.Status == "waiting" && r.Problem != "" {
 			e.NextAt = &r.NextAt

@@ -102,6 +102,7 @@ func (l *loader) load() {
 		}))
 	}
 	kestrel := l.client("Kestrel Foods", "Ines Duarte", "ines@kestrel.example", "")
+	larkhill := l.client("Larkhill Studio", "Noor Haddad", "noor@larkhill.example", "Studio 3, Tanner's Yard\nExeter")
 
 	// Sales see the money. Customer success see the hours.
 	sales := l.team("Sales", app.Sales, true, nadia, leo)
@@ -114,6 +115,7 @@ func (l *loader) load() {
 		{harbour, success, &maya}, {northfold, success, &owen}, {tidewell, success, &owen},
 		{alder, success, &maya}, {brightwater, success, nil},
 		{harbour, sales, &nadia}, {tidewell, sales, &leo}, {brightwater, sales, &leo}, {kestrel, sales, &nadia},
+		{larkhill, success, &maya}, {larkhill, sales, &leo},
 	} {
 		l.assign(priya, c.client, c.team, c.owner)
 	}
@@ -146,6 +148,13 @@ func (l *loader) load() {
 		ClientID: brightwater, Name: "Hosting support", Kind: app.Monthly, Start: m0.First(), End: &ending, BillOverage: true,
 		Terms: app.Terms{MonthlyFee: 420_00, Allowance: billing.Hours(4), OverageRate: 105_00},
 	})
+
+	// One that buys its hours up front.
+	hours := l.agreement(app.AgreementInput{
+		ClientID: larkhill, Name: "Design hours", Kind: app.Prepaid, Start: m0.First(),
+		Block: &app.TopUpInput{Minutes: billing.Hours(30), Price: 2550_00},
+	})
+	l.payTopUp(priya, hours)
 
 	website := l.project("Website", &harbour, &support, sam, tom)
 	stock := l.project("Stock system", &northfold, &delivery, sam)
@@ -224,7 +233,18 @@ func (l *loader) load() {
 			l.close(priya, m, support, delivery, advice)
 		}
 		l.close(priya, m, care, hosting)
+		if m.Add(1) == m2 {
+			l.topUp(priya, hours, m2.First())
+		}
 	}
+
+	// Larkhill has used its first block, and most of the second.
+	design := l.project("Design system", &larkhill, &hours, tom)
+	for i, m := range []billing.Month{m0, m1, m2, m3} {
+		l.time(tom, design, m, 9, []billing.Minutes{8, 9, 8, 7}[i]*60, "Components")
+		l.time(tom, design, m, 21, []billing.Minutes{7, 6, 5, 6}[i]*60, "Review and handover")
+	}
+	l.log(tom, design, thisMonth.First(), 3*60, "Icon set", true)
 
 	// Tidewell gets one invoice for everything. Its project is waiting on a
 	// draft, for last month's advice to join.
@@ -249,6 +269,38 @@ func (l *loader) load() {
 	l.ask(priya, delivery, thisMonth, billing.Hours(6), "The stock count at the end of the month will use up the hours you have left, and about six more.", l.today)
 }
 
+// topUp adds a second block of hours, as if on that day.
+func (l *loader) topUp(by app.User, agreement int64, on billing.Date) {
+	if l.err != nil {
+		return
+	}
+	defer func(now time.Time) { l.now = now }(l.now)
+	l.now = on.Time().Add(9 * time.Hour)
+	d, err := l.app.Agreement(l.ctx, by, agreement)
+	l.keep(err)
+	if l.err != nil {
+		return
+	}
+	year := 12
+	l.keep(l.app.TopUp(l.ctx, agreement, app.TopUpInput{Minutes: billing.Hours(40), Price: 3200_00, From: on, Months: &year, Latest: d.Prepaid.Latest}))
+	l.payTopUp(by, agreement)
+}
+
+// payTopUp issues the invoice for the latest block, and marks it as paid.
+func (l *loader) payTopUp(by app.User, agreement int64) {
+	if l.err != nil {
+		return
+	}
+	d, err := l.app.Agreement(l.ctx, by, agreement)
+	l.keep(err)
+	if l.err != nil {
+		return
+	}
+	invoice := d.Prepaid.Blocks[0].Invoice.ID
+	l.keep(l.app.IssueInvoice(l.ctx, invoice, new(int32), nil))
+	l.keep(l.app.MarkInvoice(l.ctx, invoice, app.Paid))
+}
+
 // email turns email and reminders on. The server is only for trying it out, so
 // it has no encryption or password.
 func (l *loader) email() {
@@ -265,6 +317,7 @@ func (l *loader) email() {
 	l.keep(l.app.UpdateEmail(l.ctx, app.EmailSettings{
 		Enabled: true, Host: host, Port: int32(number), Security: mailer.None,
 		FromName: "Marlow Consulting", FromAddress: "accounts@marlow.example", Reminders: true, Days: []int32{3, 10, 21},
+		StaffAlerts: true, ClientAlerts: true,
 	}))
 }
 

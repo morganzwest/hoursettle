@@ -84,6 +84,15 @@ func (d Date) AddDays(n int) Date {
 	return Date{t.Year(), t.Month(), t.Day()}
 }
 
+// AddMonths returns the same day n months after d, or the last day of that
+// month if it is shorter.
+func (d Date) AddMonths(n int) Date {
+	m := d.In().Add(n)
+	return Date{m.Year, m.Month, min(d.Day, m.Days())}
+}
+
+func (d Date) compare(other Date) int { return d.Time().Compare(other.Time()) }
+
 // Time returns midnight UTC at the start of d.
 func (d Date) Time() time.Time {
 	return time.Date(d.Year, d.Month, d.Day, 0, 0, 0, 0, time.UTC)

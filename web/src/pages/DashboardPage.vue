@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useLoad } from '../api'
 import AppSelect from '../components/AppSelect.vue'
+import ClientAlerts from '../components/ClientAlerts.vue'
 import ClientTable from '../components/ClientTable.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -40,6 +41,8 @@ const team = computed(() => data.value?.team ?? null)
 const months = computed(() => data.value?.months ?? [])
 const latest = computed(() => months.value.at(-1))
 
+/** How many alerts to list before it is only a number. */
+const most = 4
 const show = ref<'all' | 'attention' | 'mine'>('all')
 const isMine = (c: Dashboard['clients'][number]) => c.teams.some((t) => t.ownerId === user.value!.id && (!team.value || t.teamId === team.value.id))
 const mine = computed(() => data.value?.clients.filter(isMine) ?? [])
@@ -102,6 +105,13 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
 
       <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-1">
         <ExtraRequests v-if="can('billing')" class="md:max-xl:col-span-2" />
+        <Card v-if="data.alerts.length" class="md:max-xl:col-span-2">
+          <CardHeader><CardTitle>Emails about to go</CardTitle><CardDescription>To clients, about hours used</CardDescription></CardHeader>
+          <CardContent>
+            <ClientAlerts :alerts="data.alerts.slice(0, most)" named @changed="reload" />
+            <p v-if="data.alerts.length > most" class="mt-2 text-xs text-muted-foreground">And {{ data.alerts.length - most }} more, on their clients' pages.</p>
+          </CardContent>
+        </Card>
         <Card v-if="team" class="md:max-xl:col-span-2">
           <CardHeader><CardTitle>Who looks after whom</CardTitle></CardHeader>
           <CardContent>

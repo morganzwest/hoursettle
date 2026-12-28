@@ -48,7 +48,7 @@ The third row is "billed on average". Both are set on each agreement:
 
 ### Types
 
-Every type except a fixed-price project is a preset over the same settings, so there is one calculation to build and test. A fixed-price project has no monthly sum to work out: its fee is invoiced once.
+Every type with a monthly cycle is a preset over the same settings, so there is one calculation to build and test. Two have no monthly sum to work out: a fixed-price project is invoiced once, and prepaid hours when they are bought.
 
 | Type | Fee | Hours allowed | Window | Overage | Unused hours |
 |---|---|---|---|---|---|
@@ -58,6 +58,7 @@ Every type except a fixed-price project is a preset over the same settings, so t
 | Monthly hours with rollover | Monthly | e.g. 10 | 1 month | Billed or absorbed | Carry, cap optional |
 | **Averaged hours** | Monthly | e.g. 10 | 2 to 12 months | Billed or absorbed | Expire or carry, cap optional |
 | Fixed-price project | One-off | Estimate only | n/a | Warning only | n/a |
+| Prepaid hours | For each top-up | What was bought | n/a | Comes off the next top-up | Last until used, or for 3 to 24 months |
 
 ### Rules
 
@@ -73,6 +74,22 @@ Every type except a fixed-price project is a preset over the same settings, so t
 - **Closing a month locks its time entries.** Time added late counts in the next open month and is labelled with its real date. Issued invoices never change.
 - **Only billable time counts** towards the allowance.
 - Time is stored in whole minutes and money in whole pence.
+
+### Looking ahead
+
+[What it does, rule by rule](features/agreements.md).
+
+- A forecast says where a period will end at the pace so far, or says that it is too early to tell. It is worked out by the month-end calculation, with the days to come filled in.
+- Finished months can be replayed under other terms, to show what the client would have paid. Both sides come from the month-end calculation too.
+- Alerts go out at 75%, 90% and 100% of an agreement's hours: to whoever looks after the client, and to the client if an admin turns that on. Each goes once in a period.
+- Clients never see a forecast, and nobody without access to money sees a price in any of these.
+
+### Prepaid hours
+
+- A client buys a block of hours, which drafts an invoice, and time uses it up. Topping up adds another.
+- Hours that expire first are used first, by the date of the work.
+- When they run out, time can still be logged. The agreement shows how far over it is, and the next top-up pays that off.
+- Voiding a top-up's invoice takes its hours back.
 
 ### Test cases for the calculation
 
@@ -116,7 +133,7 @@ Every route in the API needs exactly one scope. A test tries each of them as eac
 - Each team either sees money or does not. If it does, its members can open the agreements and invoices of its clients, but not change them.
 - A lead chooses who on the team looks after each client. Only a manager can give a client to a team or take it away.
 
-A client needs attention when it is over its hours, has used 85% of them, has an agreement ending within 60 days, has had no work for 30 days, or has no agreement.
+A client needs attention when it is over its hours, is heading over them, has used 85% of them, has an agreement or prepaid hours ending within 60 days, has had no work for 30 days, or has no agreement.
 
 ### Clients, retainers and projects
 
@@ -165,7 +182,7 @@ Everything here is set on the Authentication page, and everything but passwords 
 
 A mistake can be undone. The latest closed month of an agreement can be reopened, which discards its draft. If the invoice was already issued, it has to be voided first, and its number is never used again.
 
-Nothing goes to a client automatically unless an admin turns on late payment reminders. Invoices carry one optional tax rate, so VAT works without being required.
+Nothing goes to a client automatically unless an admin turns on late payment reminders or alerts about hours. Invoices carry one optional tax rate, so VAT works without being required.
 
 Payment terms and a reference can be set for each client. An invoice past its due date is shown as late.
 
@@ -215,6 +232,7 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Invoices go with a PDF. Invites and password links can be emailed or copied.
 - A request for extra hours can be emailed to the client, and whoever asked gets the answer.
 - Late payment reminders go out on up to three chosen days, counted from the due date, in office hours, and stop once an invoice is paid.
+- Alerts about hours used go to staff as soon as email is set up, and to clients only if an admin turns that on. Staff can stop each one that is about to go to a client.
 
 ## Extra hours, online payment and profit
 
@@ -289,6 +307,7 @@ compose.demo.yaml     sample data, nothing kept
 - `clients`, `projects`, `project_members`
 - `agreements`, `agreement_terms` (one row per change, with a start date), `allowance_overrides`
 - `time_entries`
+- `hour_blocks` (one per top-up of prepaid hours), `hour_alerts` (each threshold passed, and whether it was sent)
 - `time_settings`, `expected_hours`, `timesheets` (weeks submitted, approved or sent back), `timers`
 - `calendars` (encrypted addresses), `meetings` (fingerprints of those added or ignored), `nudges`
 - `periods` (one per closed month of an agreement: fee, allowed, used, balance)
@@ -321,7 +340,8 @@ Each installation serves one company, so there is no `accounts` table.
 | 11. Reports | Grouping, saved reports, Excel | Every formula in an exported file is worked out and checked by a test |
 | 12. Email | Mail server, PDFs, invoices, links, late payment reminders | A test server that misbehaves loses nothing and sends nothing twice |
 | 13. Invoices | Drafts that can be changed, one invoice for several agreements, hiding an invoice | The same total appears on screen, in the PDF, in the portal, by email and in Excel |
-| 14. Time | Weekly approval, missing time emails, a live timer, calendar suggestions | Time that changes after it was approved always needs approving again |
+| 14. Agreements | Forecasts, alerts about hours, trying other terms, prepaid hours | Each forecast and replay matches what month end works out |
+| 15. Time | Weekly approval, missing time emails, a live timer, calendar suggestions | Time that changes after it was approved always needs approving again |
 | 16. Clients and money | Extra hours agreed in the portal, online payment, profit | A pretend Stripe that repeats, reorders and loses its messages never gets an invoice wrong |
 | 17. Connections | Import, API keys, webhooks, Xero and QuickBooks | Every way a request can end leaves one invoice in the accounts |
 
@@ -331,7 +351,6 @@ Each installation serves one company, so there is no `accounts` table.
 |---|---|
 | Subscriptions, public signup, several companies per installation | It is not being sold as a service |
 | Part payments, and invoices that start in Xero or QuickBooks | An invoice is paid or it is not. The accounts can say more |
-| Prepaid blocks of hours | Has no monthly cycle, so it needs its own rules |
 | Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |
 | Credit notes, part payments | A wrong invoice is voided and issued again. An invoice is paid in full or not at all |

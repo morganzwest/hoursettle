@@ -102,6 +102,16 @@ func (s *server) previewReminders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) previewAlerts(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Note string `json:"note"`
+	}
+	if read(w, r, &in) {
+		out, err := s.app.PreviewAlerts(r.Context(), in.Note)
+		s.reply(w, r, out, err)
+	}
+}
+
 func (s *server) sentEmails(w http.ResponseWriter, r *http.Request) {
 	before, ok := queryNumber(w, r, "before")
 	if !ok {

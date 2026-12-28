@@ -779,7 +779,7 @@ func (a *App) checkMonth(ctx context.Context, item *MonthEndItem) error {
 	if first.After(last) {
 		return nil
 	}
-	rows, err := a.q.ListUnsubmitted(ctx, store.ListUnsubmittedParams{AgreementID: &item.Agreement.ID, FirstDay: first, LastDay: last})
+	rows, err := a.q.ListUnsubmitted(ctx, store.ListUnsubmittedParams{AgreementID: item.Agreement.ID, FirstDay: first, LastDay: last})
 	for _, r := range rows {
 		w := personWeek(r.ID, r.Name, r.FirstDay, r.Status)
 		if !slices.ContainsFunc(item.Unapproved, func(u PersonWeek) bool { return u.UserID == w.UserID && u.First == w.First }) {

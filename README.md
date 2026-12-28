@@ -61,9 +61,15 @@ The same hours lead to different bills, depending on two settings in the agreeme
 | 1 month | Carry forward | 4 hours |
 | 3 months | Expire | 2 hours |
 
-Hours can be averaged over 1 to 12 months. Unused hours can expire, or carry forward with or without a cap. Pay as you go, fixed retainers and rollover hours are settings of the same calculation. Fixed-price projects are invoiced once.
+Hours can be averaged over 1 to 12 months. Unused hours can expire, or carry forward with or without a cap. Pay as you go, fixed retainers and rollover hours are settings of the same calculation. Fixed-price projects are invoiced once. Prepaid hours are bought in blocks and used until they run out.
 
 It also handles agreements that start or end partway through a month, terms that change partway through a period, and time logged after a month has been closed.
+
+## Before the bill
+
+- **Forecasts** say where a period is heading, such as "At this pace, about 6 hours over by the end of June". With too little to go on, they say that instead.
+- **Alerts** go by email at 75%, 90% and 100% of an agreement's hours, to whoever looks after the client. The client can be told too, if you turn that on, and you can stop each email before it goes.
+- **Other terms** can be tried on the months a client has already had, to show what they would have paid.
 
 ## Who sees what
 
@@ -124,6 +130,7 @@ Optional, through your own mail server:
 - Send invites and password links, and let people who forget a password ask for a new link.
 - Email a client a request for extra hours. Whoever asked gets the answer.
 - Remind clients about late invoices on the days you choose. You can pause it for a client, stop it for one invoice, and check the list before each one goes.
+- Tell your team, and clients if you like, when an agreement's hours are being used up.
 
 Everything that was sent, or failed, is listed. Without email, invites and password links are ones you copy and share yourself.
 
@@ -137,7 +144,7 @@ Everything that was sent, or failed, is listed. Without email, invites and passw
 
 Reports cover time, agreements and invoices. Time can be grouped by client, project, person, agreement or date, two levels deep, with a column for each month or week. Reports can be saved and shared.
 
-An Excel export has up to 12 kinds of sheet, from hours for each client to unpaid invoices by age, and a sheet for each client that is ready to send. You choose the sheets and columns. Dates, hours and money are real values, so the file is ready for more work.
+An Excel export has up to 13 kinds of sheet, from hours for each client to unpaid invoices by age, and a sheet for each client that is ready to send. You choose the sheets and columns. Dates, hours and money are real values, so the file is ready for more work.
 
 ## Signing in
 

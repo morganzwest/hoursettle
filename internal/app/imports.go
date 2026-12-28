@@ -102,10 +102,12 @@ type ImportRow struct {
 
 // ImportBill warns that old time would still be billed.
 type ImportBill struct {
+	ID        int64           `json:"id"` // of the agreement, as two can have one name
 	Agreement string          `json:"agreement"`
 	Minutes   billing.Minutes `json:"minutes"`
 	From      billing.Month   `json:"from"`
 	To        billing.Month   `json:"to"`
+	Prepaid   bool            `json:"prepaid"` // it is taken from hours they have bought
 }
 
 // ImportRecord is a file that was imported.
@@ -396,7 +398,7 @@ func (a *App) Import(ctx context.Context, u User, raw []byte, o ImportOptions) (
 		}
 		return a.record(ctx, q, area, "Imported %s from %s", what, o.File)
 	})
-	return *r.out, busy(err)
+	return *r.out, err
 }
 
 // busy turns two transactions that waited for each other into something to try
@@ -566,6 +568,13 @@ func (a *App) planProjects(ctx context.Context, q *store.Queries, r *reading, ro
 	if err != nil {
 		return nil, err
 	}
+	// New work is for the agreement that took over, which often has the same name.
+	after := map[int64]store.Agreement{}
+	for _, g := range agreements {
+		if g.Agreement.ReplacesID != nil {
+			after[*g.Agreement.ReplacesID] = g.Agreement
+		}
+	}
 	r.out.Columns = []string{"Client", "Project", "Agreement", "People"}
 	type project struct {
 		name              string
@@ -595,7 +604,13 @@ rows:
 			var found []store.Agreement
 			for _, g := range agreements {
 				if client != nil && g.Agreement.ClientID == client.ID && same(g.Agreement.Name, name) {
-					found = append(found, g.Agreement)
+					now := g.Agreement
+					for next, ok := after[now.ID]; ok; next, ok = after[now.ID] {
+						now = next
+					}
+					if !slices.ContainsFunc(found, func(f store.Agreement) bool { return f.ID == now.ID }) {
+						found = append(found, now)
+					}
 				}
 			}
 			if len(found) != 1 {
@@ -645,7 +660,22 @@ rows:
 		r.show(row.Line, there || twice, note, clientName, p.name, agreement, strings.Join(names, ", "))
 	}
 	return func(int64) error {
+		// Again, in order and locked: one may have been replaced since.
+		now := map[int64]*int64{}
 		for _, p := range list {
+			if p.agreement != nil {
+				now[*p.agreement] = nil
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(now)) {
+			if now[id], err = successor(ctx, q, &id); err != nil {
+				return err
+			}
+		}
+		for _, p := range list {
+			if p.agreement != nil {
+				p.agreement = now[*p.agreement]
+			}
 			id, err := q.CreateProject(ctx, store.CreateProjectParams{Name: p.name, ClientID: p.client, AgreementID: p.agreement})
 			if err != nil {
 				return err
@@ -667,6 +697,7 @@ type lineOfTime struct {
 	user        int64 // below zero for somebody who is to be added
 	person      string
 	project     store.ListProjectsRow
+	agreement   int64 // what it is billed under, if it is billable
 	day         billing.Date
 	minutes     billing.Minutes
 	description string
@@ -782,7 +813,10 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 			ids[*l.project.AgreementID] = true
 		}
 	}
-	list := slices.Sorted(maps.Keys(ids))
+	list, err := withReplaced(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	if o.Save != "" {
 		if len(joining) > 0 {
 			// As when an account is changed, which has this before any person.
@@ -855,6 +889,25 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 		r.out.NewClients = []string{}
 	}
 	return func(id int64) error { return a.saveTime(ctx, q, u, id, joining, add, keep) }, nil
+}
+
+// withReplaced adds the agreements that others took over from, as old time may
+// be for those. Nobody can replace one while the projects are locked.
+func withReplaced(ctx context.Context, q *store.Queries, ids map[int64]bool) ([]int64, error) {
+	for look := slices.Collect(maps.Keys(ids)); len(look) > 0; {
+		found, err := q.ListAgreements(ctx, store.ListAgreementsParams{Ids: look})
+		if err != nil {
+			return nil, err
+		}
+		look = nil
+		for _, g := range found {
+			if before := g.Agreement.ReplacesID; before != nil && !ids[*before] {
+				ids[*before] = true
+				look = append(look, *before)
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(ids)), nil
 }
 
 // stranger is a line for a person who is not here. Email is empty if the file
@@ -1065,13 +1118,18 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 			ledger, note := (*ledger)(nil), "It can no longer be billed"
 			if l.project.AgreementID != nil {
 				ledger = ledgers[*l.project.AgreementID]
+				for ledger.row.ReplacesID != nil && l.day.Before(billing.DateOf(ledger.row.StartDate)) {
+					ledger = ledgers[*ledger.row.ReplacesID] // as inForceOn has it
+				}
+				l.agreement = ledger.row.ID
 				err = ledger.stillBills(l.day)
 			} else {
 				err = invalid("%s is not billed under an agreement. Choose one for it in Projects first, if this time is to be billed.", l.project.Name)
 				note = "The project has no agreement"
 			}
 			switch {
-			case o.BilledTo != nil && !l.day.After(*o.BilledTo):
+			// Hours that were bought are used up by it all the same.
+			case o.BilledTo != nil && !l.day.After(*o.BilledTo) && (err != nil || ledger.row.Kind != Prepaid):
 				l.billable, l.note = false, joinNotes(l.note, "Already billed")
 			case err != nil:
 				r.out.Unbillable++
@@ -1083,7 +1141,7 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 			case ledger.row.Kind != Fixed && l.day.In().Before(a.today().In()):
 				b := bills[ledger.row.ID]
 				if b == nil {
-					b = &ImportBill{Agreement: ledger.String(), From: l.day.In(), To: l.day.In()}
+					b = &ImportBill{ID: ledger.row.ID, Agreement: ledger.String(), From: l.day.In(), To: l.day.In(), Prepaid: ledger.row.Kind == Prepaid}
 					bills[ledger.row.ID] = b
 				}
 				b.Minutes += l.minutes
@@ -1116,8 +1174,8 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 			}
 		}
 		agreement := int64(0)
-		if l.billable && l.project.AgreementID != nil {
-			agreement = *l.project.AgreementID
+		if l.billable {
+			agreement = l.agreement
 		}
 		r.decide(l.line, existing, l.person, l.user, l.project.ID, agreement, l.day, l.minutes, l.description, l.nth)
 		r.show(l.line, existing, l.note, formatDate(l.day), l.person, client, l.project.Name, shortTime(l.minutes), l.description, billable)
@@ -1125,7 +1183,9 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 	for _, b := range bills {
 		r.out.WillBill = append(r.out.WillBill, *b)
 	}
-	slices.SortFunc(r.out.WillBill, func(a, b ImportBill) int { return strings.Compare(a.Agreement, b.Agreement) })
+	slices.SortFunc(r.out.WillBill, func(a, b ImportBill) int {
+		return cmp.Or(strings.Compare(a.Agreement, b.Agreement), cmp.Compare(a.ID, b.ID))
+	})
 	return add, keep, nil
 }
 
@@ -1153,7 +1213,7 @@ func (a *App) saveTime(ctx context.Context, q *store.Queries, u User, id int64, 
 		}
 		ids = append(ids, row.ID)
 	}
-	p := store.ImportTimeParams{ImportID: id}
+	p, moved := store.ImportTimeParams{ImportID: id}, map[int64]bool{}
 	days := map[int64][]billing.Date{}
 	for _, l := range add {
 		if l.user < 0 {
@@ -1162,13 +1222,14 @@ func (a *App) saveTime(ctx context.Context, q *store.Queries, u User, id int64, 
 		days[l.user] = append(days[l.user], l.day)
 		agreement := int64(0)
 		if l.billable {
-			agreement = *l.project.AgreementID
+			agreement = l.agreement
+			moved[agreement] = true
 		}
 		p.Users, p.Projects, p.Agreements = append(p.Users, l.user), append(p.Projects, l.project.ID), append(p.Agreements, agreement)
 		p.Days, p.Minutes = append(p.Days, l.day.Time()), append(p.Minutes, int64(l.minutes))
 		p.Descriptions, p.Keys = append(p.Descriptions, l.description), append(p.Keys, l.key())
 	}
-	if err := q.ImportTime(ctx, p); err != nil {
+	if err := a.inBulk(ctx, q, slices.Sorted(maps.Keys(moved)), func() error { return q.ImportTime(ctx, p) }); err != nil {
 		return err
 	}
 	for person, days := range days {

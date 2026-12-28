@@ -63,7 +63,8 @@ const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${prop
         </li>
       </ul>
     </template>
-    <p v-if="several" class="text-muted-foreground max-sm:hidden">To change the hours, open an agreement and reopen its month.</p>
+    <p v-if="invoice.topUpMinutes" class="text-muted-foreground">To change the hours or their price, <RouterLink :to="`/agreements/${invoice.parts[0]?.agreementId}`" class="underline underline-offset-4">remove the top-up</RouterLink> and add it again.</p>
+    <p v-else-if="several" class="text-muted-foreground max-sm:hidden">To change the hours, open an agreement and reopen its month.</p>
     <p v-else-if="invoice.parts[0]?.month && !invoice.parts[0].waiting" class="text-muted-foreground">To change the hours, <RouterLink :to="`/agreements/${invoice.parts[0].agreementId}`" class="underline underline-offset-4">reopen the month</RouterLink>.</p>
 
     <div v-if="invoice.joins !== undefined" class="flex items-center justify-between gap-4">

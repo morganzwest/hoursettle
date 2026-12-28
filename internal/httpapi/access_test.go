@@ -40,6 +40,7 @@ var scopes = map[string][]string{
 	"clients": {
 		"GET /api/dashboard", "GET /api/clients", "GET /api/clients/{id}", "PUT /api/clients/{id}/teams/{team}",
 		"GET /api/teams", "GET /api/approvals", "GET /api/approvals/week", "POST /api/approvals/approve", "POST /api/approvals/return", "GET /api/agreements/{id}", "GET /api/invoices/{id}", "GET /api/invoices/{id}/pdf",
+		"POST /api/agreements/{id}/replay", "DELETE /api/alerts/{id}",
 	},
 	"billing": {
 		"GET /api/people", "POST /api/teams", "PUT /api/teams/{id}", "DELETE /api/teams/{id}",
@@ -49,8 +50,9 @@ var scopes = map[string][]string{
 		"POST /api/clients/{id}/contacts", "POST /api/contacts/{id}/link", "DELETE /api/contacts/{id}",
 		"POST /api/projects", "PUT /api/projects/{id}",
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
-		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "POST /api/agreements/{id}/close",
+		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "GET /api/agreements/{id}/ending", "POST /api/agreements/{id}/close",
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
+		"POST /api/agreements/{id}/top-ups", "DELETE /api/agreements/{id}/top-ups/{block}",
 		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",
 		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
 		"PUT /api/invoices/{id}/draft", "POST /api/invoices/{id}/combine", "POST /api/invoices/{id}/move-out", "POST /api/invoices/{id}/redraft", "PUT /api/invoices/{id}/options",
@@ -65,7 +67,7 @@ var scopes = map[string][]string{
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
 		"GET /api/time-settings", "PUT /api/time-settings",
-		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "GET /api/email/sent",
+		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "POST /api/email/alerts", "GET /api/email/sent",
 		"GET /api/online-payment", "PUT /api/online-payment", "GET /api/profit", "GET /api/costs", "PUT /api/costs/{id}", "DELETE /api/costs/{id}",
 		"GET /api/keys", "POST /api/keys", "DELETE /api/keys/{id}",
 		"GET /api/webhooks", "POST /api/webhooks", "PUT /api/webhooks/{id}", "DELETE /api/webhooks/{id}", "POST /api/webhooks/{id}/secret",
@@ -126,7 +128,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 		if scope == "" {
 			return nil
 		}
-		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{invoice}", "999", "{message}", "999").Replace(route)
+		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{block}", "999", "{invoice}", "999", "{message}", "999").Replace(route)
 		if got := status(stranger, method, path); got != 401 {
 			t.Errorf("%s signed out: got %d, want 401", name, got)
 		}

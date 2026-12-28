@@ -12,7 +12,7 @@ import ErrorNote from '../components/ErrorNote.vue'
 import HoursBar from '../components/HoursBar.vue'
 import InvoiceTable from '../components/InvoiceTable.vue'
 import MonthChart from '../components/MonthChart.vue'
-import { clock, longMonth, mediumDate, money, monthName, monthRange, short } from '../format'
+import { clock, longDate, longMonth, mediumDate, money, monthName, monthRange, short, words } from '../format'
 import type { PortalHome, PortalTime } from '../types'
 import PortalAnswers from './PortalAnswers.vue'
 import PortalRequests from './PortalRequests.vue'
@@ -51,9 +51,11 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
         <CardContent>
           <ul class="space-y-4">
             <li v-for="h in home.hours" :key="h.agreementId">
-              <p class="mb-0.5 flex flex-wrap justify-between gap-x-3"><span class="font-medium">{{ h.agreementName }}</span><span class="text-muted-foreground">{{ h.last ? `For the period to the end of ${monthName(h.last)}` : 'Estimate' }}</span></p>
+              <p class="mb-0.5 flex flex-wrap justify-between gap-x-3"><span class="font-medium">{{ h.agreementName }}</span><span class="text-muted-foreground">{{ h.last ? `For the period to the end of ${monthName(h.last)}` : h.kind === 'prepaid' ? 'Prepaid' : 'Estimate' }}</span></p>
               <HoursBar :used="h.usedMinutes" :allowed="h.allowedMinutes" :extra="h.extraMinutes" />
-              <p v-if="h.through && h.usedMinutes" class="mt-1 text-xs text-muted-foreground">Counted to the end of {{ longMonth(h.through) }}.</p>
+              <p v-if="h.expires" class="mt-1 text-xs text-muted-foreground">{{ words(h.expiringMinutes!) }} to use by {{ longDate(h.expires) }}.</p>
+              <p v-if="h.through" class="mt-1 text-xs text-muted-foreground">Work is counted to the end of {{ longMonth(h.through) }}.</p>
+              <p v-else-if="!home.view.openMonths" class="mt-1 text-xs text-muted-foreground">Work is not counted until its month is closed.</p>
             </li>
           </ul>
         </CardContent>

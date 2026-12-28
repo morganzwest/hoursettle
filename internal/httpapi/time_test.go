@@ -1033,3 +1033,84 @@ func TestApprovalOfTimeFromElsewhere(t *testing.T) {
 	p.call("DELETE", "/v1/time/"+id, nil, 204)
 	w.expect("deleted", sam.statuses(week), "submitted changed")
 }
+
+// Prepaid hours have no month to close, so approval never holds them up, but
+// weeks that hold them are approved like any other.
+func TestApprovalOfPrepaidTime(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	monthly, website := harbour(priya, obj{"start": "2026-02-01", "kind": "monthly"}, sam)
+	client := at(priya.get("/api/agreements/"+monthly), "clientId")
+	hours := priya.add("/api/agreements", obj{
+		"clientId": client, "name": "Hours", "kind": "prepaid", "start": "2026-02-01", "block": obj{"minutes": 600, "pricePence": 0},
+	})
+	advice := priya.add("/api/projects", obj{"name": "Advice", "clientId": client, "agreementId": json.RawMessage(hours), "memberIds": []int64{sam.id}})
+	left := func() any { return at(priya.get("/api/agreements/"+hours), "prepaid", "blocks", 0, "leftMinutes") }
+	unapproved := func() []string {
+		out := []string{}
+		for _, u := range at(priya.get("/api/month-end"), "items", 0, "unapproved").([]any) {
+			out = append(out, at(u, "first").(string))
+		}
+		return out
+	}
+	priya.setTime(obj{"approval": "block", "approvalFrom": "2026-02-02"})
+	p := priya.key("Tracker", "time:change")
+
+	// It counts as soon as it is logged, whatever its week says.
+	logged := sam.add("/api/time", entry(advice, "2026-02-10", 60))
+	w.expect("counts at once", left(), 540)
+	sam.add("/api/time", entry(website, "2026-02-17", 60))
+	sam.add("/api/time", entry(advice, "2026-02-17", 30))
+	w.travel("2026-03-04")
+	w.expect("only the monthly one closes", []any{len(at(priya.get("/api/month-end"), "items").([]any)), str(at(priya.get("/api/month-end"), "items", 0, "agreement", "id"))}, []any{1, monthly})
+	w.expect("only its weeks hold it up", unapproved(), []string{"2026-02-16"})
+	priya.call("POST", "/api/agreements/"+monthly+"/close", closing("2026-02", 60, -540), 409)
+	priya.approve(sam, "2026-02-16", 204)
+	priya.call("POST", "/api/agreements/"+monthly+"/close", closing("2026-02", 60, -540), 200)
+
+	// A closed month does not finish a week that holds prepaid time too.
+	priya.approve(sam, "2026-02-09", 204)
+	w.expect("approved", sam.statuses("2026-02-10"), "approved")
+	sam.call("PUT", "/api/time/"+logged, entry(advice, "2026-02-10", 90), 204)
+	w.expect("a change goes back", sam.statuses("2026-02-10"), "submitted changed")
+	w.expect("and counts", left(), 480)
+	priya.approve(sam, "2026-02-09", 204)
+	sam.call("DELETE", "/api/time/"+logged, nil, 204)
+	w.expect("so does deleting it", sam.statuses("2026-02-10"), "submitted changed")
+	sam.add("/api/time", entry(advice, "2026-02-18", 30))
+	w.expect("and adding to the other", sam.statuses("2026-02-17"), "submitted changed")
+
+	// From a file or a key, it is the same.
+	p.call("POST", "/v1/time", obj{"personId": sam.id, "projectId": json.RawMessage(advice), "date": "2026-02-23", "minutes": 60, "description": "Work"}, 200)
+	w.expect("a key's counts", left(), 480)
+	priya.saveFile("time", "Date,Person,Client,Project,Hours,Description\n24/02/2026,sam@example.com,Harbour,Advice,1,Old\n", "")
+	w.expect("a file's counts", left(), 420)
+	w.expect("their week still needs approving", sam.statuses("2026-02-24") != "approved", true)
+}
+
+// An agreement's projects move to the one that takes over, but weeks that may
+// be missing from its last month are still named.
+func TestUnsubmittedBeforeAReplacement(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, _ := harbour(priya, obj{"start": "2026-02-01", "kind": "monthly"}, sam)
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-02-09"})
+	w.travel("2026-03-04")
+	missing := func() []string { return listed(at(priya.get("/api/month-end"), "items", 0, "unsubmitted")) }
+	before := missing()
+	w.expect("some are missing", len(before) > 0, true)
+	priya.add("/api/agreements", obj{
+		"clientId": at(priya.get("/api/agreements/"+agreement), "clientId"), "name": "Support 2", "kind": "monthly", "start": "2026-03-01", "billOverage": true,
+		"terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00}, "replaces": json.RawMessage(agreement),
+	})
+	w.expect("the old one's month", str(at(priya.get("/api/month-end"), "items", 0, "agreement", "id")), agreement)
+	w.expect("still missing", missing(), before)
+	second := at(priya.get("/api/agreements/"+agreement), "replacedBy", "id")
+	priya.add("/api/agreements", obj{
+		"clientId": at(priya.get("/api/agreements/"+agreement), "clientId"), "name": "Support 3", "kind": "monthly", "start": "2026-04-01", "billOverage": true,
+		"terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00}, "replaces": second,
+	})
+	w.expect("after another too", missing(), before)
+}

@@ -605,8 +605,13 @@ func TestCombiningNeverChangesTheTotal(t *testing.T) {
 	}
 	d.edit(ten, 204, "Thank you", list...)
 
-	// No price is large enough to wrap round.
-	d.combine(d.bill(d.fixed("Huge", 9_000_000_000_000_000_000)), 422, d.bill(d.fixed("Vast", 9_000_000_000_000_000_000)))
+	// No price is large enough to wrap round. One like this can only be from
+	// before there was a limit.
+	huge, vast := d.fixed("Huge", 1), d.fixed("Vast", 1)
+	if _, err := w.pool.Exec(t.Context(), `UPDATE agreements SET fixed_fee_pence = 9000000000000000000 WHERE id IN ($1, $2)`, huge, vast); err != nil {
+		t.Fatal(err)
+	}
+	d.combine(d.bill(huge), 422, d.bill(vast))
 }
 
 // A percentage that is saved while other charges are on their way to the draft

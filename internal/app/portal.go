@@ -111,6 +111,9 @@ func (a *App) UpdatePortalSettings(ctx context.Context, s PortalSettings) error 
 	if err != nil {
 		return err
 	}
+	if err := a.catchUp(ctx); err != nil {
+		return err
+	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		row, err := q.LockPortalSettings(ctx)
 		if err != nil {
@@ -150,19 +153,38 @@ type portal struct {
 }
 
 func (a *App) portal(ctx context.Context, q *store.Queries, client store.Client) (portal, error) {
-	var p portal
 	row, err := q.GetPortalSettings(ctx)
 	if err != nil {
-		return p, err
+		return portal{}, err
 	}
+	mine, err := q.GetClientPortal(ctx, client.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return portal{}, err
+	}
+	return toPortal(row, mine, client)
+}
+
+// portals is portal for every client, without asking about each.
+func (a *App) portals(ctx context.Context, q *store.Queries) (func(store.Client) (portal, error), error) {
+	row, err := q.GetPortalSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := q.ListClientPortals(ctx)
+	byClient := map[int64]store.ClientPortal{}
+	for _, p := range list {
+		byClient[p.ClientID] = p
+	}
+	return func(c store.Client) (portal, error) { return toPortal(row, byClient[c.ID], c) }, err
+}
+
+func toPortal(row store.PortalSetting, mine store.ClientPortal, client store.Client) (portal, error) {
+	var p portal
+	var err error
 	if p.settings, err = toPortalSettings(row); err != nil {
 		return p, err
 	}
 	p.view = p.settings.View
-	mine, err := q.GetClientPortal(ctx, client.ID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return p, err
-	}
 	if p.enabled = mine.Enabled; mine.View != nil {
 		if err := json.Unmarshal(mine.View, &p.own); err != nil {
 			return p, err
@@ -216,6 +238,9 @@ func (a *App) UpdateClientPortal(ctx context.Context, clientID int64, enabled bo
 		if params.View, err = json.Marshal(view); err != nil {
 			return err
 		}
+	}
+	if err := a.catchUp(ctx, clientID); err != nil {
+		return err
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		client, err := q.LockClient(ctx, clientID)
@@ -357,15 +382,16 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 	if err != nil {
 		return nil, err
 	}
+	after := succeeded(ledgers)
 	var out []PortalHours
 	for _, l := range ledgers {
 		today, through := a.today(), (*billing.Month)(nil)
 		if !view.OpenMonths {
 			// Count only what has been closed, in the window that comes next.
-			// A fixed price has no months to close, so finished ones count.
+			// Without months to close, finished ones count.
 			used := map[billing.Month]billing.Minutes{}
 			last := l.lastClosed
-			if l.row.Kind == Fixed {
+			if !hasMonths(l.row.Kind) {
 				m := today.In().Add(-1)
 				last = &m
 			}
@@ -376,7 +402,9 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 			}
 			shown := *l
 			shown.used, through = used, last
-			if l.row.Kind != Fixed {
+			shown.days = slices.DeleteFunc(slices.Clone(l.days), func(d billing.Day) bool { return last == nil || d.Counts.After(*last) })
+			// Hours that have expired since are gone, whatever was worked.
+			if hasMonths(l.row.Kind) {
 				today = l.firstOpen().First()
 			}
 			l = &shown
@@ -385,8 +413,14 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 		if err != nil {
 			return nil, err
 		}
-		// An agreement that starts later has nothing to show yet.
-		if ok && !billing.DateOf(l.row.StartDate).After(a.today()) {
+		// An agreement that starts later has nothing to show yet. Once one is
+		// over, its prepaid hours are gone, and if another took over, that has
+		// what is left.
+		over := (l.row.Kind == Prepaid || after[l.row.ID]) && !l.inForce(a.today())
+		if ok && !over && !billing.DateOf(l.row.StartDate).After(a.today()) {
+			if through != nil {
+				b.Expired = 0 // some of it may have been used in the months left out
+			}
 			out = append(out, PortalHours{b, through})
 		}
 	}

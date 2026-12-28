@@ -428,7 +428,8 @@ func (a *App) AnswerExtra(ctx context.Context, c Contact, id int64, agree bool, 
 		if off != nil && !errors.Is(off, errEmailOff) {
 			return off
 		}
-		if err := a.endRequest(ctx, q, r, p); err != nil {
+		// Hours agreed to move how full it is, which is not news about time.
+		if err := a.quietly(ctx, q, l, func() error { return a.endRequest(ctx, q, r, p) }); err != nil {
 			return err
 		}
 		if off == nil {

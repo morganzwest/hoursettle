@@ -19,6 +19,8 @@ const props = defineProps<{
   current?: string
   /** Whether the invoice waits for this, stays with who it went to, or is not going now. */
   when: 'waiting' | 'sent' | 'later'
+  /** Whether it is for prepaid hours. */
+  topUp?: boolean
 }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ done: [] }>()
@@ -32,7 +34,7 @@ const { busy, error, run } = useAction()
 
 const about = {
   waiting: 'This invoice goes to whoever you choose, and so do later ones.',
-  sent: 'Later invoices go to whoever you choose. This one stays as it is. To move it, choose here first, then void it and choose Draft again.',
+  sent: 'Later invoices go to whoever you choose. This one stays as it is. To move it, choose here first, then void it and ' + (props.topUp ? 'top up again from the same date.' : 'choose Draft again.'),
   later: 'Invoices to this client go to whoever you choose, from the next one on.',
 }
 

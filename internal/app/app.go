@@ -48,6 +48,8 @@ type App struct {
 	// When to find out again whether Stripe can be reached.
 	stripeRetry time.Time
 
+	alertsNext time.Time // when to look for them again, guarded by mu
+
 	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo
 
@@ -139,7 +141,7 @@ func (a *App) tomorrow() *time.Time { return new(a.today().AddDays(1).Time()) }
 
 // tx runs fn in a transaction, committing only if it succeeds.
 func (a *App) tx(ctx context.Context, fn func(*store.Queries) error) error {
-	return pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error { return fn(a.q.WithTx(tx)) })
+	return busy(pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error { return fn(a.q.WithTx(tx)) }))
 }
 
 // Ready reports whether the database can be reached.

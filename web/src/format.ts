@@ -1,4 +1,4 @@
-import type { Agreement, Kind, NoAnswer, Part, SentEmail } from './types'
+import type { Agreement, Forecast, Kind, NoAnswer, Part, SentEmail } from './types'
 
 const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' })
 
@@ -46,7 +46,7 @@ export function parseTime(text: string): number | null {
   const t = text.trim().toLowerCase().replace(',', '.')
   let minutes: number
   let m: RegExpMatchArray | null
-  if ((m = t.match(/^(\d{0,2}):([0-5]\d)$/))) minutes = Number(m[1]) * 60 + Number(m[2])
+  if ((m = t.match(/^(\d*):([0-5]\d)$/))) minutes = Number(m[1]) * 60 + Number(m[2])
   else if ((m = t.match(/^(\d+)\s*m(?:ins?|inutes?)?$/))) minutes = Number(m[1])
   else if ((m = t.match(/^(\d*\.?\d+)\s*(?:h(?:rs?|ours?)?)?$/))) minutes = Number(m[1]) * 60
   else if ((m = t.match(/^(\d+)\s*h(?:rs?|ours?)?\s*([0-5]?\d)\s*(?:m(?:ins?|inutes?)?)?$/)))
@@ -86,7 +86,19 @@ export function addDays(date: string, n: number): string {
   return d.toISOString().slice(0, 10)
 }
 
+/** The same day some months away, or the last day of that month if it is shorter. */
+export function addMonths(date: string, n: number): string {
+  const last = monthRange(date, n)[1]
+  return last.slice(0, 8) + (date.slice(8) < last.slice(8) ? date.slice(8) : last.slice(8))
+}
+
 /** The Monday of the week containing a date. */
+/** The last of a number of months from a date. Three months from 31 August end on 30 November. */
+export function lastsUntil(from: string, months: number): string {
+  const until = addMonths(from, months)
+  return until.slice(8) === from.slice(8) ? addDays(until, -1) : until
+}
+
 export const monday = (date: string) => addDays(date, -((utc(date).getUTCDay() + 6) % 7))
 
 /** The first and last days of the month a date is in, or of one some months away. */
@@ -177,6 +189,35 @@ export function sendings(emails: SentEmail[]) {
 /** Words in a row: "a, b and c". */
 export const listed = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`)
 
+/** A date to come, with its year only if that is another one. */
+export const comingDate = (d: string, now = today()) => (d.slice(0, 4) === now.slice(0, 4) ? dayMonth(d) : longDate(d))
+
+/** What a forecast says. It is only ever about right, and says so. */
+export function forecast(f: Forecast, now = today()): string {
+  const by = f.until && (f.until === monthRange(f.until)[1] && f.state !== 'expires' && f.state !== 'lasts' ? `the end of ${monthName(f.until)}` : comingDate(f.until, now))
+  switch (f.state) {
+    case 'early':
+      return `Too early to say. Look again from ${comingDate(f.from!, now)}.`
+    case 'little':
+      return 'Too little work so far to say where this is heading.'
+    case 'agreed':
+      return `At this pace, about ${words(f.minutes)} of the ${extra(f.extraMinutes!)} agreed will be used by ${by}.`
+    case 'over':
+      if (f.extraMinutes) return `${f.already ? 'Already over. ' : ''}At this pace, about ${words(f.minutes)} over by ${by}, besides the ${extra(f.extraMinutes)} agreed.`
+      return f.already ? `Already over. At this pace, about ${words(f.minutes)} over in all by ${by}.` : `At this pace, about ${words(f.minutes)} over by ${by}.`
+    case 'spare':
+      return `At this pace, about ${words(f.minutes)} to spare by ${by}.`
+    case 'target':
+      return `At this pace, close to the hours agreed by ${by}.`
+    case 'lasts':
+      return `At this pace, they last until about ${by}.`
+    case 'expires':
+      return `At this pace, about ${words(f.minutes)} will not be used by ${by}, when they expire.`
+    case 'long':
+      return 'At this pace, they last more than a year.'
+  }
+}
+
 /** The terms in force on a date. */
 export const termsOn = (a: Agreement, date: string) => a.terms.findLast((t) => t.from <= date) ?? a.terms[0]!
 
@@ -198,6 +239,8 @@ export function describeKind(a: { kind: Kind; allowanceMinutes: number; windowMo
       return `${allowance}, averaged over ${a.windowMonths} months`
     case 'fixed':
       return 'Fixed price'
+    case 'prepaid':
+      return 'Prepaid hours'
   }
 }
 

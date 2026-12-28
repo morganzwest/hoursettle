@@ -24,11 +24,11 @@ const chosen = computed(() => props.options[Number(place.value)])
     <SelectTrigger class="w-full" :size="size" v-bind="$attrs">
       <SelectValue :placeholder="placeholder ?? 'Choose'">{{ chosen?.label ?? placeholder ?? 'Choose' }}</SelectValue>
     </SelectTrigger>
-    <SelectContent position="popper" align="start">
+    <SelectContent position="popper" align="start" class="max-w-[calc(100vw-1rem)]">
       <SelectItem v-for="(o, i) in options" :key="i" :value="String(i)" :text-value="o.label" :disabled="o.disabled">
         <span class="block">
           {{ o.label }}
-          <span v-if="o.hint" class="block max-w-72 text-xs whitespace-normal text-muted-foreground">{{ o.hint }}</span>
+          <span v-if="o.hint" class="block max-w-[min(18rem,calc(100vw-6rem))] text-xs whitespace-normal text-muted-foreground">{{ o.hint }}</span>
         </span>
       </SelectItem>
     </SelectContent>

@@ -4,9 +4,9 @@
 export type Role = 'member' | 'manager' | 'admin'
 export type Scope = 'work' | 'clients' | 'billing' | 'admin'
 export type TeamKind = 'sales' | 'success'
-export type Kind = 'payg' | 'retainer' | 'monthly' | 'rollover' | 'averaged' | 'fixed'
+export type Kind = 'payg' | 'retainer' | 'monthly' | 'rollover' | 'averaged' | 'fixed' | 'prepaid'
 export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'void'
-export type Flag = 'over' | 'near' | 'ending' | 'quiet' | 'nothing'
+export type Flag = 'over' | 'heading' | 'near' | 'ending' | 'quiet' | 'nothing'
 
 export interface Membership {
   id: number
@@ -130,6 +130,8 @@ export interface Client {
   invoiceEmail?: string
   /** No reminders about late invoices. */
   remindersPaused?: boolean
+  /** No emails about hours used. */
+  alertsPaused?: boolean
   /** One invoice for everything. */
   combineInvoices?: boolean
 }
@@ -147,8 +149,12 @@ export interface ClientCard extends Client {
   teams: ClientTeam[]
   projects: number
   agreements: number
+  /** Those of the agreement that is closest to running out, or furthest over. */
   allowedMinutes: number
   usedMinutes: number
+  /** How many agreements have hours to run out of. */
+  limits: number
+  limited: boolean
   /** Agreed on top of those allowed. */
   extraMinutes?: number
   flags: Flag[]
@@ -170,6 +176,7 @@ export interface Dashboard {
   monthlyValuePence?: number
   /** Agreements with a finished month to close, across every client. */
   toClose: number
+  alerts: ClientAlert[]
 }
 
 export interface ClientAgreement {
@@ -181,7 +188,7 @@ export interface ClientAgreement {
   inForce: boolean
   windowMonths: number
   allowanceMinutes: number
-  balance: Balance | null
+  balance: Standing | null
   monthlyFeePence?: number
   overageRatePence?: number
   fixedFeePence?: number | null
@@ -193,7 +200,27 @@ export interface ClientDetail extends ClientCard {
   months: MonthTotal[]
   work: { id: number; workedOn: string; userName: string; projectName: string; minutes: number; description: string }[]
   invoices?: InvoiceSummary[]
+  alerts: ClientAlert[]
+  alertState: AlertState
 }
+
+/** An alert about hours used that a client is about to be sent. */
+export interface ClientAlert {
+  id: number
+  clientId: number
+  clientName: string
+  agreementId: number
+  agreementName: string
+  to: string
+  on: string
+  canStop: boolean
+  /** What it would say now. */
+  allowedMinutes: number
+  usedMinutes: number
+}
+
+/** Whether a client is sent alerts, and if not, why. */
+export type AlertState = 'on' | 'off' | 'paused' | 'nowhere' | 'hidden'
 
 export interface Project {
   id: number
@@ -227,11 +254,41 @@ export interface Balance {
   agreementId: number
   clientName: string
   agreementName: string
+  kind: Kind
   last: string | null
   allowedMinutes: number
   usedMinutes: number
   /** Agreed on top of those allowed. */
   extraMinutes?: number
+  /** The next prepaid hours to expire, and the last day to use them. */
+  expires?: string
+  expiringMinutes?: number
+  /** Prepaid hours that have expired since the latest top-up. */
+  expiredMinutes?: number
+}
+
+/** Where an agreement's hours are heading at the pace so far. */
+export interface Forecast {
+  state: 'early' | 'little' | 'over' | 'agreed' | 'target' | 'spare' | 'lasts' | 'expires' | 'long'
+  /** When to look again, if it is too early. */
+  from?: string
+  until?: string
+  /** Over, to spare or not used in time. */
+  minutes: number
+  /** Agreed on top of those allowed, and in no other figure. */
+  extraMinutes?: number
+  /** It is over now. */
+  already: boolean
+  workedMinutes: number
+  days: number
+  costPence?: number
+}
+
+/** How an agreement's hours stand. Clients only ever see the balance. */
+export interface Standing extends Balance {
+  forecast: Forecast | null
+  /** The user's own projects behind these hours, in a list of them. */
+  projectIds?: number[]
 }
 
 export interface Terms {
@@ -256,6 +313,8 @@ export interface Agreement {
   fixedFeePence: number | null
   estimateMinutes: number | null
   terms: Terms[]
+  /** Another has taken over from it. Only in the list. */
+  succeeded?: boolean
 }
 
 export interface MonthLine {
@@ -373,6 +432,99 @@ export interface AgreementDetail extends Agreement {
   windows: Window[]
   invoice: InvoiceRef | null
   requests: ExtraRequest[]
+  balance: Standing | null
+  prepaid?: PrepaidDetail
+  /** The name of the one it took over from. */
+  replaces?: string
+  replacedBy?: Replacement
+}
+
+/** The agreement that took over from another. */
+export interface Replacement {
+  id: number
+  name: string
+  start: string
+}
+
+/** What an agreement settles last if it ends on a date. */
+export interface Ending {
+  billedMinutes: number
+  amountPence: number
+  absorbedMinutes: number
+  expiredMinutes: number
+}
+
+export interface PrepaidDetail {
+  /** Newest first. */
+  blocks: Block[]
+  months: { month: string; addedMinutes: number; usedMinutes: number; expiredMinutes: number; leftMinutes: number }[]
+  latest: number
+}
+
+/** Hours bought in one go. */
+export interface Block {
+  id: number
+  minutes: number
+  pricePence: number
+  from: string
+  /** The last day to use them, which is no later than the agreement's. */
+  until: string | null
+  /** The time limit chosen for them. */
+  months: number | null
+  leftMinutes: number
+  expiredMinutes: number
+  /** They have not begun. */
+  later: boolean
+  invoice: InvoiceRef | null
+}
+
+/** Monthly terms to try, or to start an agreement with. */
+export interface OtherTerms {
+  kind: Kind
+  windowMonths: number
+  billOverage: boolean
+  carryUnused: boolean
+  carryCapMinutes: number | null
+  monthlyFeePence: number
+  allowanceMinutes: number
+  overageRatePence: number
+}
+
+/** An agreement's finished months, under its own terms and others. */
+export interface Replay {
+  agreement: Agreement
+  /** Months it can begin with. None if no month has finished. */
+  starts: string[]
+  from: string | null
+  to: string | null
+  agreed: ReplaySide | null
+  other: ReplaySide | null
+  /** What was charged up to the last closed period, and what the agreed terms come to for the same months, if that differs. */
+  charged: { to: string; billedPence: number; agreedPence: number } | null
+  /** The last month of the last closed period, if any is. */
+  closed: string | null
+  /** Taken off the invoices for these months, and in none of the figures. */
+  discountsPence: number
+  suggestions: { name: string; terms: OtherTerms }[]
+  replacedBy?: Replacement
+  /** The client has yet to answer a request for extra hours. */
+  asked: boolean
+}
+
+export interface ReplaySide {
+  feesPence: number
+  extraPence: number
+  totalPence: number
+  perHourPence: number | null
+  usedMinutes: number
+  billedMinutes: number
+  absorbedMinutes: number
+  expiredMinutes: number
+  /** Unused, and there for the months after these. */
+  carriedMinutes: number
+  /** Settled partway through a period. */
+  cut: boolean
+  months: { month: string; usedMinutes: number; feePence: number; extraPence: number }[]
 }
 
 export interface MonthEndItem {
@@ -518,6 +670,8 @@ export interface Invoice extends InvoiceRef {
   joins?: boolean
   unclosed?: string[]
   canRedraft?: boolean
+  /** The prepaid hours it is for. */
+  topUpMinutes?: number
 }
 
 export interface PortalInvoice extends Invoice {
@@ -601,6 +755,12 @@ export interface ProfitRow {
   fixedElsewherePence: number
   /** Invoiced in these months, and worked on in others as well. */
   fixedOverlapPence: number
+  /** Top-ups still in draft. */
+  prepaidPence: number
+  /** Agreements with prepaid hours used in these months, and invoiced in others. */
+  prepaidElsewhere: number
+  /** With some invoiced in these months, for others as well. */
+  prepaidOverlap: number
   /** Agreements over so far, which charge for it after these months. */
   unsettled: number
   /** Agreements that charged in these months for hours over from before as well. */
@@ -664,6 +824,7 @@ export interface AgreementReport {
     openMonths: number
   }[]
   fixed: { id: number; clientId: number; clientName: string; name: string; feePence: number; estimateMinutes: number | null; usedMinutes: number; perHourPence: number | null }[]
+  prepaid: { id: number; clientId: number; clientName: string; name: string; addedMinutes: number; usedMinutes: number; expiredMinutes: number; leftMinutes: number; pricePence: number }[]
   feesPence: number
   extraPence: number
   usedMinutes: number
@@ -802,6 +963,10 @@ export interface EmailSettings {
   /** Days after the due date, in order. */
   reminderDays: number[]
   reminderNote: string
+  /** Say when an agreement's hours are being used up. */
+  staffAlerts: boolean
+  clientAlerts: boolean
+  alertNote: string
 }
 
 export interface EmailPanel extends EmailSettings {
@@ -814,17 +979,22 @@ export interface EmailPanel extends EmailSettings {
   late: number
   /** When the next reminder goes. */
   next: string | null
+  /** Clients who are not told, because their portal hides these hours. */
+  hidden: number
 }
 
 export interface SentEmail {
   id: number
-  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder' | 'extra-hours' | 'extra-hours-answer' | 'nudge' | 'week-returned'
+  kind:
+    | 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder' | 'extra-hours' | 'extra-hours-answer'
+    | 'hours' | 'hours-client' | 'nudge' | 'week-returned'
   to: string
   /** For the company's own records. */
   copy?: boolean
   invoiceId?: number
   number?: number
   clientName?: string
+  agreementName?: string
   status: EmailState
   problem?: string
   at: string
@@ -1024,7 +1194,8 @@ export interface ImportPreview {
   to: string | null
   /** Lines of time that can no longer be billed. */
   unbillable: number
-  willBill: { agreement: string; minutes: number; from: string; to: string }[]
+  /** From months that have finished. Prepaid is for time taken from hours they have bought. */
+  willBill: { id: number; agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number

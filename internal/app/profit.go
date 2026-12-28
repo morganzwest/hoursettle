@@ -181,6 +181,12 @@ type ProfitRow struct {
 	// here and invoiced in others, or invoiced here with work in others as well.
 	Elsewhere billing.Pence `json:"fixedElsewherePence"`
 	Overlap   billing.Pence `json:"fixedOverlapPence"`
+	// Prepaid hours whose top-up is still a draft, and agreements where some were
+	// invoiced in other months than they were used in: used here and invoiced in
+	// others, or invoiced here for others as well.
+	Prepaid        billing.Pence `json:"prepaidPence"`
+	PrepaidBefore  int           `json:"prepaidElsewhere"`
+	PrepaidOverlap int           `json:"prepaidOverlap"`
 	// Agreements that charge for hours over only once a longer period ends:
 	// after these months, or here for hours from before them as well.
 	Unsettled int `json:"unsettled"`
@@ -310,6 +316,9 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 		out.Total.Fixed += r.Fixed
 		out.Total.Elsewhere += r.Elsewhere
 		out.Total.Overlap += r.Overlap
+		out.Total.Prepaid += r.Prepaid
+		out.Total.PrepaidBefore += r.PrepaidBefore
+		out.Total.PrepaidOverlap += r.PrepaidOverlap
 		out.Total.Unsettled += r.Unsettled
 		out.Total.Earlier += r.Earlier
 		out.Clients = append(out.Clients, *r)
@@ -342,8 +351,12 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 		month     billing.Month
 	}
 	loose, issued := map[key]bool{}, map[int64]billing.Month{} // closed but not invoiced, and fixed prices that are
+	bought := map[int64][]billing.Month{}                      // when top-ups were invoiced
 	for _, x := range parts {
 		switch {
+		case x.TopUp && x.Status != Draft:
+			bought[x.AgreementID] = append(bought[x.AgreementID], billing.DateOf(*x.IssuedOn).In())
+		case x.TopUp:
 		case x.Month == nil && x.Status != Draft:
 			issued[x.AgreementID] = billing.DateOf(*x.IssuedOn).In()
 		case x.Month != nil && x.Status == Draft && !x.Waiting:
@@ -386,6 +399,23 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 				row(l.row.ClientID).Elsewhere += price
 			case here && slices.Contains(outside, l.row.ID):
 				row(l.row.ClientID).Overlap += price
+			}
+			continue
+		}
+		if l.row.Kind == Prepaid {
+			// It has no months to invoice.
+			in := func(m billing.Month) bool { return !m.Before(p.From) && !m.After(p.To) }
+			here := slices.ContainsFunc(bought[l.row.ID], in)
+			for _, b := range l.blocks {
+				if b.invoice != nil && b.invoice.Status == Draft && (in(b.From.In()) || worked[l.row.ID] && b.From.In().Before(p.From)) {
+					row(l.row.ClientID).Prepaid += b.price
+				}
+			}
+			switch {
+			case worked[l.row.ID] && !here && len(bought[l.row.ID]) > 0:
+				row(l.row.ClientID).PrepaidBefore++
+			case here && (slices.Contains(outside, l.row.ID) || l.prepaid(a.today()).Left > 0):
+				row(l.row.ClientID).PrepaidOverlap++
 			}
 			continue
 		}

@@ -11,6 +11,7 @@ import { api, keepFocus, useAction, useLoad } from '../api'
 import AppCombobox from '../components/AppCombobox.vue'
 import DatePicker from '../components/DatePicker.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ForecastLine from '../components/ForecastLine.vue'
 import FormField from '../components/FormField.vue'
 import HoursBar from '../components/HoursBar.vue'
 import MeetingCard from '../components/MeetingCard.vue'
@@ -19,10 +20,10 @@ import OverdueWeeks from '../components/OverdueWeeks.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TextField from '../components/TextField.vue'
 import WeekLine from '../components/WeekLine.vue'
-import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortMonth, shortWeekday, shortWeekRange, today, weekRange } from '../format'
+import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortDate, shortMonth, shortWeekday, shortWeekRange, today, weekRange } from '../format'
 import { can, user } from '../session'
 import { features, loadTodo, nearlyOver, timeLogged, timeZone } from '../time'
-import type { Balance, Meeting, Meetings, People, Project, TimeEntry, WeekView } from '../types'
+import type { Meeting, Meetings, People, Project, Standing, TimeEntry, WeekView } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -41,7 +42,7 @@ const go = (week: string, person = personId.value) =>
 const { data: entries, error: loadError, reload } = useLoad(() =>
   api.get<TimeEntry[]>(`/time?from=${addDays(from.value, -28)}&to=${addDays(from.value, 6)}&user=${personId.value}`),
 )
-const { data: balances, reload: reloadBalances } = useLoad(() => api.get<Balance[]>('/balances'))
+const { data: balances, reload: reloadBalances } = useLoad(() => api.get<Standing[]>('/balances'))
 const { data: projects } = useLoad(() => api.get<Project[]>('/projects'))
 const { data: users } = useLoad(async () => (can('billing') ? (await api.get<People>('/people')).users : null))
 
@@ -158,8 +159,8 @@ function repeat(e: TimeEntry) {
 /** Someone who runs billing can log to every project, so show only the ones they have been using. */
 const shownBalances = computed(() => {
   if (!can('billing')) return balances.value ?? []
-  const used = new Set((entries.value ?? []).map((e) => projects.value?.find((p) => p.id === e.projectId)?.agreementId))
-  return (balances.value ?? []).filter((b) => used.has(b.agreementId))
+  const used = new Set((entries.value ?? []).map((e) => e.projectId))
+  return (balances.value ?? []).filter((b) => b.projectIds?.some((id) => used.has(id)))
 })
 
 const { busy, error, run } = useAction()
@@ -410,13 +411,14 @@ const remove = () =>
     <Card v-if="shownBalances.length" class="max-md:order-last">
       <CardHeader><CardTitle>Hours left</CardTitle></CardHeader>
       <CardContent>
-        <ul class="grid gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-          <li v-for="b in shownBalances" :key="b.agreementId">
+        <ul class="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          <li v-for="b in shownBalances" :key="b.agreementId" class="min-w-0">
             <p class="flex justify-between gap-3">
-              <span class="truncate font-medium" :title="`${b.clientName}: ${b.agreementName}`">{{ b.clientName }}: {{ b.agreementName }}</span>
-              <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : 'estimate' }}</span>
+              <span class="min-w-0 font-medium wrap-anywhere">{{ b.clientName }}: {{ b.agreementName }}</span>
+              <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : b.kind === 'prepaid' ? (b.expires ? `by ${shortDate(b.expires)}` : 'prepaid') : 'estimate' }}</span>
             </p>
             <HoursBar :used="b.usedMinutes" :allowed="b.allowedMinutes" :extra="b.extraMinutes" />
+            <ForecastLine v-if="b.forecast" :of="b.forecast" />
           </li>
         </ul>
       </CardContent>

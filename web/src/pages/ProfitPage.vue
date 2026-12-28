@@ -46,10 +46,13 @@ const gaps = (r: ProfitRow) =>
     r.fixedPence && `${money(r.fixedPence)} fixed price not invoiced yet`,
     r.fixedElsewherePence && `${money(r.fixedElsewherePence)} fixed price invoiced in other months`,
     r.fixedOverlapPence && `${money(r.fixedOverlapPence)} fixed price also worked on in other months`,
+    r.prepaidPence && `${money(r.prepaidPence)} of prepaid hours not invoiced yet`,
+    r.prepaidElsewhere && 'prepaid hours invoiced in other months',
+    r.prepaidOverlap && 'prepaid hours invoiced for use in other months as well',
     r.unsettled && 'hours over that are charged after these months',
     r.earlier && 'a charge that also covers hours worked before these months',
   ].filter(Boolean)
-const missing = (r: ProfitRow) => [r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`, ...gaps(r)].filter(Boolean).join(', ')
+const missing = (r: ProfitRow) => [r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`, ...gaps(r)].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase())
 const noCost = computed(() => profit.value?.noCost ?? [])
 const uncosted = computed(() => noCost.value.reduce((n, p) => n + p.minutes, 0))
 const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.slice(0, 2).map((p) => p.name), `${noCost.value.length - 2} others`] : noCost.value.map((p) => p.name)))

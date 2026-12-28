@@ -65,7 +65,7 @@ type MonthTime struct {
 // closable returns the next month to close, if it has finished.
 func (l *ledger) closable(today billing.Date) (billing.Month, bool) {
 	next := l.firstOpen()
-	if l.row.Kind == Fixed || !l.agreement().Covers(next) {
+	if !hasMonths(l.row.Kind) || !l.agreement().Covers(next) {
 		return next, false
 	}
 	end := datePtr(l.row.EndDate)
@@ -318,7 +318,7 @@ func (l *ledger) statement(w billing.Window, waived billing.Minutes) *Statement 
 // ReopenMonth undoes the latest close. Its draft invoice is deleted, or if
 // there is more to it than that month, keeps a place for it.
 func (a *App) ReopenMonth(ctx context.Context, agreementID int64) error {
-	return a.changeAgreement(ctx, agreementID, func(q *store.Queries, l *ledger) error {
+	return a.changeHours(ctx, agreementID, func(q *store.Queries, l *ledger) error {
 		if l.lastClosed == nil {
 			return conflict("No months are closed.")
 		}

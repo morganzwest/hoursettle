@@ -12,7 +12,8 @@ import (
 const (
 	FlagOver    = "over"    // more hours used than agreed
 	FlagNear    = "near"    // most of the agreed hours used
-	FlagEnding  = "ending"  // an agreement ends soon
+	FlagHeading = "heading" // on the way to more hours than agreed
+	FlagEnding  = "ending"  // an agreement ends soon, or hours expire
 	FlagQuiet   = "quiet"   // nobody has worked for them lately
 	FlagNothing = "nothing" // no agreement in force
 )
@@ -37,11 +38,15 @@ type ClientTeam struct {
 // anyone who may not see it.
 type ClientCard struct {
 	Client
-	Teams        []ClientTeam    `json:"teams"`
-	Projects     int             `json:"projects"`
-	Agreements   int             `json:"agreements"` // in force today
+	Teams      []ClientTeam `json:"teams"`
+	Projects   int          `json:"projects"`
+	Agreements int          `json:"agreements"` // in force today
+	// Allowed and Used are those of the agreement that is closest to running
+	// out, or furthest over: hours on one cannot make up for another.
 	Allowed      billing.Minutes `json:"allowedMinutes"`
 	Used         billing.Minutes `json:"usedMinutes"`
+	Limits       int             `json:"limits"`                 // agreements with hours to run out of
+	Limited      bool            `json:"limited"`                // there are any
 	Extra        billing.Minutes `json:"extraMinutes,omitempty"` // agreed on top
 	Flags        []string        `json:"flags"`
 	LastWorkedOn *billing.Date   `json:"lastWorkedOn"`
@@ -89,6 +94,9 @@ func (a *App) figures(ctx context.Context, r reach, clients []store.Client) (*fi
 	}
 	ledgers, err := a.ledgers(ctx, ids)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.withDays(ctx, a.q, ledgers); err != nil {
 		return nil, err
 	}
 	for _, l := range ledgers {
@@ -186,23 +194,31 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 			if card.EndsOn == nil || end.Before(*card.EndsOn) {
 				card.EndsOn = end
 			}
-			if !end.After(today.AddDays(endingDays)) {
+			replaced := slices.ContainsFunc(ledgers, func(o *ledger) bool { return o.row.ReplacesID != nil && *o.row.ReplacesID == l.row.ID })
+			if !replaced && !end.After(today.AddDays(endingDays)) {
 				flag(FlagEnding)
 			}
 		}
-		b, limited, err := l.balance(today)
+		b, err := l.standing(today, false)
 		if err != nil {
 			return err
 		}
-		if !limited {
+		if b == nil {
 			continue
 		}
-		card.Allowed += b.Allowed
-		card.Used += b.Used
-		card.Extra += b.Extra
+		if b.Expires != nil && !b.Expires.After(today.AddDays(endingDays)) {
+			flag(FlagEnding)
+		}
+		if !card.Limited || tighter(b.Balance, Balance{Allowed: card.Allowed, Used: card.Used, Extra: card.Extra}) {
+			card.Allowed, card.Used, card.Extra = b.Allowed, b.Used, b.Extra
+		}
+		card.Limited = true
+		card.Limits++
 		if limit := b.Allowed + b.Extra; b.Used > limit {
 			flag(FlagOver)
-		} else if b.Used*100 >= limit*nearShare && b.Used > 0 {
+		} else if b.Forecast != nil && b.Forecast.State == ForecastOver {
+			flag(FlagHeading)
+		} else if b.Used*100 >= limit*nearShare && b.Used+b.Expired > 0 {
 			flag(FlagNear)
 		}
 	}
@@ -212,6 +228,16 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 		flag(FlagQuiet)
 	}
 	return nil
+}
+
+// tighter reports whether more of one agreement's hours are used than of
+// another's.
+func tighter(a, b Balance) bool {
+	x, y := a.Allowed+a.Extra, b.Allowed+b.Extra
+	if x <= 0 || y <= 0 {
+		return a.Used-x > b.Used-y
+	}
+	return a.Used*y > b.Used*x
 }
 
 // ClientList lists the clients a user can see, current ones first.
@@ -241,12 +267,14 @@ type Dashboard struct {
 	// ToClose is how many agreements have a finished month to close. It is
 	// only counted across every client.
 	ToClose int `json:"toClose"`
+	// Alerts are about to go to these clients.
+	Alerts []ClientAlert `json:"alerts"`
 }
 
 // Dashboard sums up a team's clients. A nil team means every client, which
 // only someone who runs billing can ask for.
 func (a *App) Dashboard(ctx context.Context, u User, team *int64) (Dashboard, error) {
-	d := Dashboard{Clients: []ClientCard{}, Months: []MonthTotal{}}
+	d := Dashboard{Clients: []ClientCard{}, Months: []MonthTotal{}, Alerts: []ClientAlert{}}
 	r, err := a.reach(ctx, u)
 	if err != nil {
 		return d, err
@@ -314,7 +342,8 @@ func (a *App) Dashboard(ctx context.Context, u User, team *int64) (Dashboard, er
 			d.Months[i].Billed = nil
 		}
 	}
-	return d, nil
+	d.Alerts, _, err = a.clientAlerts(ctx, u, d.Clients, f.ledgers)
+	return d, err
 }
 
 // ClientAgreement is an agreement as shown on its client's page.
@@ -327,7 +356,7 @@ type ClientAgreement struct {
 	InForce      bool            `json:"inForce"`
 	WindowMonths int32           `json:"windowMonths"`
 	Allowance    billing.Minutes `json:"allowanceMinutes"` // a month
-	Balance      *Balance        `json:"balance"`          // null if there is nothing to run out of
+	Balance      *Standing       `json:"balance"`          // null if there is nothing to run out of
 	MonthlyFee   *billing.Pence  `json:"monthlyFeePence,omitempty"`
 	OverageRate  *billing.Pence  `json:"overageRatePence,omitempty"`
 	FixedFee     *billing.Pence  `json:"fixedFeePence,omitempty"`
@@ -351,6 +380,10 @@ type ClientDetail struct {
 	Months        []MonthTotal      `json:"months"`
 	Work          []Work            `json:"work"`
 	Invoices      []InvoiceSummary  `json:"invoices,omitempty"`
+	// Alerts are those about to go to the client, and AlertState says whether
+	// they are sent any.
+	Alerts     []ClientAlert `json:"alerts"`
+	AlertState string        `json:"alertState"`
 }
 
 // Client returns one client in full.
@@ -376,18 +409,19 @@ func (a *App) Client(ctx context.Context, u User, id int64) (ClientDetail, error
 			ID: l.row.ID, Name: l.row.Name, Kind: l.row.Kind, Start: billing.DateOf(l.row.StartDate), End: datePtr(l.row.EndDate),
 			InForce: l.inForce(today), WindowMonths: l.row.WindowMonths, Allowance: terms.Allowance,
 		}
-		b, limited, err := l.balance(today)
-		if err != nil {
+		if v.Balance, err = l.standing(today, r.seesMoney(id)); err != nil {
 			return d, err
-		}
-		if limited {
-			v.Balance = &b
 		}
 		if r.seesMoney(id) {
 			v.MonthlyFee, v.OverageRate, v.FixedFee = &terms.MonthlyFee, &terms.OverageRate, (*billing.Pence)(l.row.FixedFeePence)
 		}
 		d.AgreementList = append(d.AgreementList, v)
 	}
+	alerts, states, err := a.clientAlerts(ctx, u, f.cards, f.ledgers)
+	if err != nil {
+		return d, err
+	}
+	d.Alerts, d.AlertState = alerts, states[id]
 	projects, err := a.q.ListProjects(ctx, store.ListProjectsParams{ClientID: &id})
 	if err != nil {
 		return d, err

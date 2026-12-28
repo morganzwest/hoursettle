@@ -35,7 +35,7 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/clients` | Every client |
 | `GET /v1/clients/{id}` | One client |
 | `POST /v1/clients` | Adds one: `name`, and if you like `contactName`, `contactEmail`, `address`. Invoices go to `contactEmail` until a person enters another address. |
-| `PATCH /v1/clients/{id}` | Changes those, or `active`. If the client has no email address yet, a person has to enter the first one. If you change it, invoices still go to the old one, until a person changes that. |
+| `PATCH /v1/clients/{id}` | Changes those, or `active`. If the client has no email address yet, a person has to enter the first one. If you change it, invoices still go to the old one, until a person changes that, and alerts about hours to the client are paused until a person turns them on again. |
 | `GET /v1/projects` | Every project |
 | `GET /v1/projects/{id}` | One project |
 | `POST /v1/projects` | Adds one: `name`, and if you like `clientId` and `peopleIds`. A person chooses what it is billed under. |
@@ -50,7 +50,9 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/invoices/{id}` | One invoice, with its lines and what it is for |
 | `PUT /v1/invoices/{id}/status` | Marks it: `{"status": "paid"}`, `issued` for not paid, or `void`. If it is that already, nothing happens. |
 
-Time logged with a key follows the same rules as time a person logs. Members have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`. If a company approves weeks, time that changes in an approved week sends it back for approval, as it does when the person changes it.
+Time logged with a key follows the same rules as time a person logs. Members have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`. If an agreement has been replaced by another, time from before that is billed under the old one. If a company approves weeks, time that changes in an approved week sends it back for approval, as it does when the person changes it.
+
+Alerts about hours are sent for time from a key too, but only about the period an agreement is in now. Old time does not send one for each period that is over.
 
 ### Replies
 
@@ -87,17 +89,31 @@ Time. `countsIn` is the month it is billed in. `locked` means that month is clos
 }
 ```
 
-An agreement. `kind` is `payg`, `retainer`, `monthly`, `rollover`, `averaged` or `fixed`. `lastClosedMonth` is `null` if none is. `fixedFeePence` is only for `fixed`. `terms` are its figures from a date onwards.
+An agreement. `kind` is `payg`, `retainer`, `monthly`, `rollover`, `averaged`, `fixed` or `prepaid`. `lastClosedMonth` is `null` if none is. `fixedFeePence` is only for `fixed`. `terms` are its figures from a date onwards.
 
 ```json
 {
   "id": 5, "clientId": 4, "name": "Care plan", "kind": "monthly", "start": "2026-07-01", "end": null,
   "lastClosedMonth": "2026-11", "fixedFeePence": null,
-  "terms": [{ "from": "2026-07-01", "monthlyFeePence": 76000, "allowanceMinutes": 480, "overageRatePence": 9500 }]
+  "terms": [{ "from": "2026-07-01", "monthlyFeePence": 76000, "allowanceMinutes": 480, "overageRatePence": 9500 }],
+  "prepaid": null
 }
 ```
 
-An invoice. `number`, `issuedOn` and `dueOn` are `null` for a draft, and `paidOn` until it is paid. A rate of 2000 is 20%. `for` and `lines` are only there when you ask for one invoice. `month` is `null` for a fixed price, and a line with an amount below zero is a discount.
+One with prepaid hours has no months to close and no terms, so `lastClosedMonth` is `null` and `terms` is empty. Instead, `prepaid` says how its hours stand today. `leftMinutes` is below zero if they have gone over. Each top-up has the last day to use it, or `null` for no limit. `invoiceId` is `null` if there was nothing to pay. A top-up whose invoice is void is left out, as its hours were taken back.
+
+```json
+{
+  "id": 9, "clientId": 7, "name": "Support hours", "kind": "prepaid", "start": "2026-10-01", "end": null,
+  "lastClosedMonth": null, "fixedFeePence": null, "terms": [],
+  "prepaid": {
+    "leftMinutes": 1230,
+    "topUps": [{ "from": "2026-10-01", "until": "2027-09-30", "minutes": 3000, "leftMinutes": 1230, "pricePence": 400000, "invoiceId": 31 }]
+  }
+}
+```
+
+An invoice. `number`, `issuedOn` and `dueOn` are `null` for a draft, and `paidOn` until it is paid. A rate of 2000 is 20%. `for` and `lines` are only there when you ask for one invoice. `month` is `null` for a fixed price or prepaid hours. For prepaid hours, `topUpMinutes` beside it says how many, and marking the invoice as `void` takes them back. In `lines`, a line with an amount below zero is a discount.
 
 ```json
 {

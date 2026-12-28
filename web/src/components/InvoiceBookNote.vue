@@ -55,5 +55,5 @@ const check = () => act(() => api.post('/books/check'))
     <p v-if="old.length" class="wrap-anywhere text-muted-foreground">Also in {{ listed(old) }}, which is no longer connected.</p>
     <ErrorNote :message="error" />
   </div>
-  <BookContactDialog v-model:open="choosing" :invoice-id="invoice.id" :client="invoice.buyerName" :book-id="book.bookId" :service="book.service" :current="book.contactId" :when="book.state === 'stopped' ? 'waiting' : ['draft', 'void'].includes(invoice.status) ? 'later' : 'sent'" @done="emit('changed')" />
+  <BookContactDialog v-model:open="choosing" :invoice-id="invoice.id" :client="invoice.buyerName" :book-id="book.bookId" :service="book.service" :current="book.contactId" :top-up="!!invoice.topUpMinutes" :when="book.state === 'stopped' ? 'waiting' : ['draft', 'void'].includes(invoice.status) ? 'later' : 'sent'" @done="emit('changed')" />
 </template>
