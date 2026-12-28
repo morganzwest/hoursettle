@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import { moment } from '../format'
 import { timeZone } from '../time'
 import type { CalendarInfo, Meetings } from '../types'
@@ -38,6 +38,7 @@ const remove = async () => {
   await api.delete('/calendar')
   problem.value = ''
   await reload()
+  keepFocus()
 }
 </script>
 
@@ -80,7 +81,7 @@ const remove = async () => {
         <p class="text-xs text-muted-foreground">If you cannot find it, your company may have turned these addresses off.</p>
         <ErrorNote :message="error" />
         <div class="flex gap-2">
-          <Button :disabled="busy">{{ busy ? 'Reading it…' : 'Connect' }}</Button>
+          <Button :aria-disabled="busy">{{ busy ? 'Reading it…' : 'Connect' }}</Button>
           <Button v-if="changing" type="button" variant="outline" @click="changing = false">Cancel</Button>
         </div>
       </form>

@@ -9,7 +9,7 @@ defineOptions({ inheritAttrs: false })
 </script>
 
 <template>
-  <FormField v-slot="{ id }" :label="label" :hint="hint">
-    <component :is="multiline ? Textarea : Input" :id="id" v-model="model" v-bind="$attrs" />
+  <FormField v-slot="{ id, hintId }" :label="label" :hint="hint">
+    <component :is="multiline ? Textarea : Input" :id="id" v-model="model" :aria-describedby="hintId" v-bind="$attrs" />
   </FormField>
 </template>

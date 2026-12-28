@@ -32,7 +32,7 @@ Then run `docker compose up -d --wait` again.
 | In `.env` | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. It is fixed the first time the database starts. |
-| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect and email. If it is lost or changed, all three have to be set up again. |
+| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email and people's calendars. If it is lost or changed, they all have to be set up again. |
 | `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. Links in email lead there. |
 | `HOURSETTLE_EMAIL` | `off` stops all email, whatever is set inside Hoursettle. |
 | `HOURSETTLE_PROXY` | `true` if every request comes through a proxy. |
@@ -53,6 +53,10 @@ Use a from address that your mail server is allowed to send for. Messages are mu
 
 Late payment reminders are off until you turn them on, on the same page.
 
+## Calendars
+
+If you turn on calendar suggestions, the server fetches each person's calendar from Google, Microsoft or wherever it is. It needs `HOURSETTLE_SECRET_KEY`, and has to reach public addresses over HTTPS (port 443) directly, as it does not use a proxy. It refuses addresses on private networks.
+
 ## Back it up
 
 Everything is in the database, including the logo. This writes it to one file, and people can carry on working meanwhile:
@@ -67,6 +71,8 @@ Run it every day from a scheduler, and keep copies on another computer. Keep a c
 
 This **replaces everything** in Hoursettle with the backup.
 
+**If Hoursettle sends email, put `HOURSETTLE_EMAIL=off` in `.env` first.** The backup does not know about payments marked or email sent since, so clients who have paid could be chased, and email that was waiting could go twice. After restoring, bring payments up to date, then remove the line and run `docker compose up -d` again. What was waiting is dropped, reminders due while it was off are left out, and none goes until the day after. For a copy that you only want to try something on, keep `HOURSETTLE_EMAIL=off`.
+
 ```sh
 docker compose stop app
 docker compose exec -T db dropdb -U hoursettle --maintenance-db=postgres hoursettle
@@ -74,8 +80,6 @@ docker compose exec -T db createdb -U hoursettle --maintenance-db=postgres hours
 docker compose exec -T db pg_restore -U hoursettle -d hoursettle < hoursettle.dump
 docker compose up -d --wait
 ```
-
-**If you use late payment reminders, put `HOURSETTLE_EMAIL=off` in `.env` before you restore.** Payments marked since the backup are lost, so clients who have paid could be reminded. Bring payments up to date, then remove the line and run `docker compose up -d` again. For a copy that you only want to try something on, leave it off.
 
 On a new computer, install Hoursettle with the same `.env` first. A backup from an older version is brought up to date when the app starts. Try a restore once before you need one.
 

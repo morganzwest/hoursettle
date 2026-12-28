@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import { dayMonth, invoiceNumber, listed, mediumDate, money, today, weekday } from '../format'
 import { can } from '../session'
 import type { EmailStatus } from '../types'
@@ -27,6 +27,7 @@ const settle = (id: number, paid: boolean) =>
     toast.success(paid ? 'Marked as paid' : 'Reminders stopped for this invoice')
     await reload()
     if (!status.value?.next.length) open.value = false
+    keepFocus()
     if (paid) emit('changed')
   })
 const day = (d: string) => (d === today() ? 'today' : `on ${weekday(d)} ${dayMonth(d)}`)
@@ -51,8 +52,8 @@ const day = (d: string) => (d === today() ? 'today' : `on ${weekday(d)} ${dayMon
     <ul class="divide-y">
       <li v-for="r in status.next" :key="r.invoiceId" class="flex flex-wrap items-center justify-between gap-2 py-2">
         <div class="min-w-0">
-          <p><RouterLink :to="`/invoices/${r.invoiceId}`" class="font-medium hover:underline">{{ invoiceNumber(r.number) }}</RouterLink>, {{ r.clientName }}, {{ money(r.totalPence) }}</p>
-          <p class="text-xs break-words text-muted-foreground">Was due {{ mediumDate(r.dueOn) }}. Goes to {{ listed(r.to) }}</p>
+          <p class="wrap-anywhere"><RouterLink :to="`/invoices/${r.invoiceId}`" class="font-medium hover:underline">{{ invoiceNumber(r.number) }}</RouterLink>, {{ r.clientName }}, {{ money(r.totalPence) }}</p>
+          <p class="text-xs wrap-anywhere text-muted-foreground">Was due {{ mediumDate(r.dueOn) }}. Goes to {{ listed(r.to) }}</p>
         </div>
         <div class="flex gap-2">
           <Button variant="outline" size="sm" :disabled="busy" :aria-label="`Stop reminders about ${invoiceNumber(r.number)}`" @click="settle(r.invoiceId, false)">Stop</Button>

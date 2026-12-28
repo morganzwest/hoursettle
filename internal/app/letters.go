@@ -106,9 +106,17 @@ func (a *App) compose(ctx context.Context, e store.Email, s EmailSettings) (lett
 	const notYou = " If you did not ask for it, you can ignore this: nothing has changed."
 	switch e.Kind {
 	case mailInvite:
+		signIn, err := a.q.GetAuth(ctx)
+		if err != nil {
+			return letter{}, err
+		}
+		start := "Choose a password to get started."
+		if !signIn.PasswordOn {
+			start = "Accept the invite to get started."
+		}
 		return letter{
 			Subject: "Join " + name + " on Hoursettle", Heading: "Join " + name,
-			Paragraphs: []string{name + " uses Hoursettle to keep track of time. Choose a password to get started."},
+			Paragraphs: []string{name + " uses Hoursettle to keep track of time. " + start},
 			Button:     "Accept the invite", Link: a.url + "/join/" + secret, Foot: oneWeek,
 		}, nil
 	case mailReset:

@@ -40,6 +40,7 @@ const facts = computed(() => {
 })
 
 async function approve() {
+  if (busy.value) return
   const ok = await run(async () => {
     await api.post('/approvals/approve', { userId: props.week.userId, first: props.week.first, version: shown.value.version })
     toast.success(`Approved ${props.week.userName}, ${range(props.week)}`)
@@ -71,8 +72,8 @@ const ask = () => {
 
 <template>
   <li class="border-t py-2.5 first:border-0">
-    <div class="grid items-center gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-      <button type="button" class="flex min-w-0 items-start gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50" :aria-expanded="open" @click="open = !open">
+    <div class="grid items-center gap-x-4 gap-y-1 grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+      <button type="button" class="flex min-w-0 items-start gap-2 rounded-md max-sm:col-span-full text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50" :aria-expanded="open" @click="open = !open">
         <ChevronDownIcon class="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform" :class="{ '-rotate-90': !open }" />
         <span class="min-w-0">
           <span class="font-medium">{{ week.userName }}</span>, {{ range(week) }}
@@ -82,10 +83,10 @@ const ask = () => {
           <span v-if="shown.reason || shown.note" class="block text-xs break-words">{{ shown.status === 'returned' && shown.reason ? shown.reason : shown.note }}</span>
         </span>
       </button>
-      <p class="text-sm whitespace-nowrap tabular-nums max-sm:pl-6"><span class="font-medium">{{ clock(shown.minutes) }}</span><span class="text-muted-foreground"> {{ shown.expectedMinutes ? `of ${clock(shown.expectedMinutes)}` : 'logged' }}</span></p>
+      <p class="text-sm whitespace-nowrap tabular-nums max-sm:pl-6"><span class="font-medium">{{ clock(shown.minutes) }}</span>{{ ' ' }}<span class="text-muted-foreground">{{ shown.expectedMinutes ? `of ${clock(shown.expectedMinutes)}` : 'logged' }}</span></p>
       <div v-if="canDecide" class="flex justify-end gap-2 sm:w-44">
-        <Button v-if="submitted" variant="outline" size="sm" :disabled="busy" @click="ask">Send back</Button>
-        <Button size="sm" :variant="submitted ? 'default' : 'outline'" :disabled="busy" :aria-label="`Approve ${week.userName}, ${range(week)}`" @click="approve">Approve</Button>
+        <Button v-if="submitted" variant="outline" size="sm" :aria-disabled="busy" @click="ask">Send back</Button>
+        <Button size="sm" :variant="submitted ? 'default' : 'outline'" :aria-disabled="busy" :aria-label="`Approve ${week.userName}, ${range(week)}`" @click="approve">Approve</Button>
       </div>
     </div>
     <ErrorNote class="mt-2" :message="error" />
@@ -110,7 +111,7 @@ const ask = () => {
         <ErrorNote :message="back.error.value" />
         <div class="flex justify-end gap-2">
           <Button type="button" variant="outline" @click="returning = false">Cancel</Button>
-          <Button :disabled="back.busy.value">Send back</Button>
+          <Button :aria-disabled="back.busy.value">Send back</Button>
         </div>
       </form>
     </AppDialog>

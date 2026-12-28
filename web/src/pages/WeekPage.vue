@@ -6,7 +6,7 @@ import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import AppCombobox from '../components/AppCombobox.vue'
 import DatePicker from '../components/DatePicker.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -187,6 +187,7 @@ const addMeeting = async (m: Meeting) => {
   await run(async () => {
     await api.post('/time', { projectId: m.projectId, workedOn: m.day, minutes: m.minutes, description: m.description, billable: m.billable, meeting: m.key })
     await refresh()
+    keepFocus()
   })
 }
 const restoreMeeting = (m: Meeting, series = m.ignored === 'series') =>
@@ -199,6 +200,7 @@ const ignoreMeeting = (m: Meeting, series: boolean) =>
     await api.post('/calendar/ignore', { key: m.key, series })
     if (form.meeting === m.key) clear()
     await reloadMeetings()
+    keepFocus()
     toast(series ? 'You will not be asked about these again' : 'Meeting ignored', { action: { label: 'Undo', onClick: () => void restoreMeeting(m, series) } })
   })
 
@@ -233,7 +235,7 @@ const remove = () =>
 
 <template>
   <PageHeader :title="weekRange(from)" :tab="`Time, ${weekRange(from)}`">
-    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span>{{ week?.expectedMinutes ? ` of ${clock(week.expectedMinutes)}` : '' }} logged</span></template>
+    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span><span class="max-md:hidden">{{ week?.expectedMinutes ? ` of ${clock(week.expectedMinutes)}` : '' }} logged</span></span></template>
     <AppCombobox v-if="users" :model-value="personId" :options="asOptions(users)" search="Search people" aria-label="Whose time" class="w-40" @update:model-value="go(from, $event ?? undefined)" />
     <div class="flex">
       <Button variant="outline" size="icon" class="rounded-r-none" aria-label="Previous week" @click="go(addDays(from, -7))"><ChevronLeftIcon /></Button>

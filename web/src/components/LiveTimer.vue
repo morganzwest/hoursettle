@@ -7,7 +7,7 @@ import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import { clock, monday, moment, parseTime, today, words } from '../format'
 import { features, loadTodo, timeLogged } from '../time'
 import type { Project, Timer, WeekView } from '../types'
@@ -97,12 +97,13 @@ watch(open, (now) => {
 const ready = computed(() => !!form.projectId && !!form.description.trim() && !long.value)
 /** Stops at once if nothing is missing, and otherwise asks. */
 async function quickStop() {
+  if (busy.value) return
   await checkWeek()
   if (!ready.value || reopens.value || !(await stop())) open.value = true
 }
 async function stop() {
   const t = timer.value
-  if (!t) return false
+  if (!t || busy.value) return false
   let length: number | undefined
   if (form.time || long.value) {
     length = parseTime(form.time) || undefined
@@ -129,6 +130,7 @@ async function stop() {
   open.value = false
   await reload()
   timeLogged.value++
+  keepFocus()
   void loadTodo()
   return true
 }
@@ -136,6 +138,7 @@ async function stop() {
 const discarding = ref(false)
 const discard = async () => {
   await api.delete(`/timer?id=${timer.value!.id}`).finally(reload)
+  keepFocus()
   open.value = false
 }
 const askToDiscard = () => {
@@ -155,10 +158,10 @@ const askToDiscard = () => {
             <span class="tabular-nums">{{ long ? 'Still running?' : clock(minutes) }}</span>
           </Button>
         </PopoverTrigger>
-        <Button variant="outline" size="icon-sm" class="-ml-px rounded-l-none" aria-label="Stop the timer" title="Stop the timer" :disabled="busy" @click="quickStop"><SquareIcon class="size-3 fill-current" /></Button>
+        <Button variant="outline" size="icon-sm" class="-ml-px rounded-l-none" aria-label="Stop the timer" title="Stop the timer" :aria-disabled="busy" @click="quickStop"><SquareIcon class="size-3 fill-current" /></Button>
       </template>
       <PopoverTrigger v-else as-child>
-        <Button variant="ghost" size="sm" aria-label="Start the timer" title="Start the timer" :disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
+        <Button variant="ghost" size="sm" aria-label="Start the timer" title="Start the timer" :aria-disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
       </PopoverTrigger>
       <PopoverContent align="end" class="w-80 max-w-[calc(100vw-1.5rem)]" @open-auto-focus.prevent>
         <form v-if="timer" class="space-y-3.5" @submit.prevent="stop">
@@ -177,7 +180,7 @@ const askToDiscard = () => {
           <p v-if="reopens" class="text-xs text-muted-foreground">That week is approved. Adding this sends it back for approval.</p>
           <ErrorNote :message="error" />
           <div class="flex flex-wrap gap-2">
-            <Button size="sm" :disabled="busy">Stop and add</Button>
+            <Button size="sm" :aria-disabled="busy">Stop and add</Button>
             <Button type="button" size="sm" variant="outline" @click="open = false">Keep running</Button>
             <Button type="button" size="sm" variant="ghost" class="ml-auto text-muted-foreground" @click="askToDiscard">Discard</Button>
           </div>

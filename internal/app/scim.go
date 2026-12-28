@@ -163,8 +163,9 @@ func (a *App) ChangeSCIMUser(ctx context.Context, id int64, change func(*SCIMUse
 		if err := a.saveSCIMUser(ctx, q, u, false); err != nil {
 			return err
 		}
-		if u.Email != row.Email {
-			// Whoever has the old address must not get in with a link sent to it.
+		if u.Email != row.Email || !u.Active {
+			// Whoever has the old address must not get in with a link sent to it,
+			// nor with an old link once the account is back on.
 			if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: row.Email, UserID: &id}); err != nil {
 				return err
 			}
@@ -204,6 +205,9 @@ func (a *App) DeleteSCIMUser(ctx context.Context, id int64) error {
 		}
 		u := toSCIMUser(row)
 		u.Active, u.ExternalID = false, nil
+		if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: row.Email, UserID: &id}); err != nil {
+			return err
+		}
 		if err := a.saveSCIMUser(ctx, q, u, true); err != nil {
 			return err
 		}

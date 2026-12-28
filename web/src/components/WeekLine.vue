@@ -3,7 +3,7 @@ import { CircleCheckIcon, ClockIcon, CornerUpLeftIcon } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
-import { api, useAction } from '../api'
+import { api, keepFocus, useAction } from '../api'
 import { clock, listed, words } from '../format'
 import { isPart, nearlyOver, range, submittable } from '../time'
 import type { WeekPart, WeekView } from '../types'
@@ -41,6 +41,7 @@ const submit = () =>
     note.value = ''
     toast.success(props.week.approval ? (props.week.approvers.length ? 'Submitted' : 'Approved') : 'Thanks. You will not get an email about this week.')
     emit('changed')
+    keepFocus()
   })
 /** Asks first if there is time missing. */
 function start() {
@@ -68,7 +69,7 @@ const said = computed(() => props.week.parts.every((p) => p.status !== 'open'))
             <template v-else>Not submitted yet<template v-if="late && missing">, and {{ words(missing) }} short</template>.</template>
           </span>
         </p>
-        <Button v-if="p.asked && (ready.some((r) => r.first === p.first))" size="sm" :variant="late || p.status === 'returned' ? 'default' : 'outline'" :disabled="busy" @click="start">
+        <Button v-if="p.asked && (ready.some((r) => r.first === p.first))" size="sm" :variant="late || p.status === 'returned' ? 'default' : 'outline'" :aria-disabled="busy" @click="start">
           {{ p.status === 'returned' ? 'Submit again' : whole(p) ? 'Submit week' : `Submit ${range(p)}` }}
         </Button>
         <Button v-if="p.asked && p === lines[0]" size="sm" variant="ghost" class="text-muted-foreground" @click="((error = ''), (asking = true))">Add a note</Button>
@@ -76,7 +77,7 @@ const said = computed(() => props.week.parts.every((p) => p.status !== 'open'))
     </template>
     <div v-else class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       <p class="text-muted-foreground">{{ said ? 'You said that this is all for the week.' : late ? `${words(missing)} short.` : `You get an email on Friday if this is short of ${clock(week.expectedMinutes!)}.` }}</p>
-      <Button v-if="!said" size="sm" variant="outline" :disabled="busy" @click="submit">That is all this week</Button>
+      <Button v-if="!said" size="sm" variant="outline" :aria-disabled="busy" @click="submit">That is all this week</Button>
     </div>
     <ErrorNote v-if="!asking" :message="error" />
 
@@ -86,7 +87,7 @@ const said = computed(() => props.week.parts.every((p) => p.status !== 'open'))
         <ErrorNote :message="error" />
         <div class="flex justify-end gap-2">
           <Button type="button" variant="outline" @click="asking = false">Cancel</Button>
-          <Button :disabled="busy">Submit</Button>
+          <Button :aria-disabled="busy">Submit</Button>
         </div>
       </form>
     </AppDialog>

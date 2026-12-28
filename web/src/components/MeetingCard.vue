@@ -18,17 +18,17 @@ defineEmits<{ add: []; change: []; ignore: [series: boolean]; restore: [] }>()
       <span v-if="project" class="block truncate">{{ project }}</span>
     </component>
     <div class="flex shrink-0 gap-1 md:mt-1">
-      <Button v-if="meeting.ignored" variant="outline" size="xs" class="max-md:h-10 max-md:px-3" :disabled="busy" @click="$emit('restore')">Suggest again</Button>
+      <Button v-if="meeting.ignored" variant="outline" size="xs" class="max-md:h-10 max-md:px-3" :aria-disabled="busy" @click="$emit('restore')">Suggest again</Button>
       <template v-else>
-        <Button variant="outline" size="xs" class="max-md:h-10 max-md:px-3" :aria-label="`Add ${meeting.title || 'this meeting'} to your time`" :disabled="busy" @click="$emit('add')">Add</Button>
+        <Button variant="outline" size="xs" class="max-md:h-10 max-md:px-3" :aria-label="`Add ${meeting.title || 'this meeting'} to your time`" :aria-disabled="busy" @click="$emit('add')">Add</Button>
         <DropdownMenu v-if="meeting.repeats">
-          <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-xs" class="max-md:size-10" :aria-label="`Ignore ${meeting.title || 'this meeting'}`" title="Ignore" :disabled="busy"><XIcon /></Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-xs" class="max-md:size-10" :aria-label="`Ignore ${meeting.title || 'this meeting'}`" title="Ignore" :aria-disabled="busy"><XIcon /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-auto">
             <DropdownMenuItem @select="$emit('ignore', false)">Ignore this one</DropdownMenuItem>
             <DropdownMenuItem @select="$emit('ignore', true)">Ignore every one of these</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button v-else variant="ghost" size="icon-xs" class="max-md:size-10" :aria-label="`Ignore ${meeting.title || 'this meeting'}`" title="Ignore" :disabled="busy" @click="$emit('ignore', false)"><XIcon /></Button>
+        <Button v-else variant="ghost" size="icon-xs" class="max-md:size-10" :aria-label="`Ignore ${meeting.title || 'this meeting'}`" title="Ignore" :aria-disabled="busy" @click="$emit('ignore', false)"><XIcon /></Button>
       </template>
     </div>
   </div>

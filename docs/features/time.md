@@ -52,9 +52,9 @@ It works if:
 ### Calendar suggestions
 
 27. Each person can paste the private iCal address of their own Google or Outlook calendar. It has to begin with `https://` or `webcal://`.
-28. Their meetings then show on their own board as drafts, up to today and for the last four weeks. Each can be added, changed first, or ignored. Nothing is logged until they say so. None are shown in an approved week.
+28. Their meetings then show on their own board as drafts, for the last four weeks and this one, once they have started. Each can be added, changed first, or ignored. Nothing is logged until they say so. None are shown in an approved week.
 29. A meeting from a series they have logged before, or with a description they have used, comes with the same project and is added in one click.
-30. Left out: all-day events, cancelled meetings, those marked as free, those they declined, and anything that lasts 12 hours or more. Repeating meetings, changed or moved occurrences, and time zones are followed.
+30. Left out: all-day events, cancelled meetings, those marked as free or away, those they declined, and anything that lasts 12 hours or more. Repeating meetings, changed or moved occurrences, and time zones are followed.
 31. A meeting marked private never puts its title in the time entry by itself, because clients may be able to read descriptions.
 32. Ignoring can be undone, and can cover every repeat of a meeting. Deleting an entry that came from a meeting offers the meeting again.
 33. Only that person ever sees their meetings. Hoursettle does not store them: they are read when the board is opened, and held in memory for ten minutes. What is kept is a fingerprint of each one that was added or ignored.

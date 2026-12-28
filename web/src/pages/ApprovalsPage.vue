@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { api, useLoad } from '../api'
+import { api, keepFocus, useLoad } from '../api'
 import ApprovalRow from '../components/ApprovalRow.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -25,7 +25,10 @@ const { data, error, reload } = useLoad(async () => {
   return { ...list, other }
 })
 const empty = computed(() => data.value && !data.value.submitted.length && !data.value.missing.length && !data.value.other)
-const decided = () => Promise.all([reload(), loadTodo()])
+async function decided() {
+  await Promise.all([reload(), loadTodo()])
+  keepFocus()
+}
 </script>
 
 <template>

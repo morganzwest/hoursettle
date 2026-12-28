@@ -47,12 +47,12 @@ const send = (mail: boolean) =>
   <AppDialog v-model:open="open" :title="draft ? 'Issue invoice' : 'Email invoice'" :description="draft ? 'It gets a number and today\'s date. After that it cannot be changed.' : undefined">
     <form class="space-y-4" @submit.prevent="send(true)">
       <TextField v-model="form.to" label="To" hint="Separate more than one with commas." placeholder="accounts@example.com" autocomplete="off" required />
-      <TextField v-model="form.message" label="Message" hint="The number, amount and due date follow it, and the invoice is attached as a PDF." multiline rows="7" maxlength="2000" required />
+      <TextField v-model="form.message" label="Message" :hint="`The number, ${invoice.status === 'paid' ? 'total and the day it was paid' : 'amount and due date'} follow it, and the invoice is attached as a PDF.`" multiline rows="7" maxlength="2000" required />
       <ErrorNote :message="error" />
       <DialogFooter>
-        <Button v-if="draft" type="button" variant="outline" :disabled="busy" @click="send(false)">Issue only</Button>
+        <Button v-if="draft" type="button" variant="outline" :aria-disabled="busy" @click="send(false)">Issue only</Button>
         <Button v-else type="button" variant="outline" @click="open = false">Cancel</Button>
-        <Button :disabled="busy">{{ draft ? 'Issue and email' : 'Send' }}</Button>
+        <Button :aria-disabled="busy">{{ draft ? 'Issue and email' : 'Send' }}</Button>
       </DialogFooter>
     </form>
   </AppDialog>
