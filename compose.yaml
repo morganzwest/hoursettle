@@ -15,6 +15,7 @@ services:
       HOURSETTLE_PROXY: ${HOURSETTLE_PROXY:-false}
       HOURSETTLE_SECRET_KEY: ${HOURSETTLE_SECRET_KEY:-}
       HOURSETTLE_EMAIL: ${HOURSETTLE_EMAIL:-on}
+      HOURSETTLE_CONNECTIONS: ${HOURSETTLE_CONNECTIONS:-on}
       TZ: ${TZ:-Europe/London}
   db:
     image: postgres:18-alpine

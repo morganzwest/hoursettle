@@ -212,6 +212,9 @@ func (a *App) queueReminders(ctx context.Context, s store.EmailSetting) error {
 			if err != nil || inv.Status != Issued || inv.RemindersStopped {
 				return err
 			}
+			if wait, err := a.reminderWaits(ctx, q, inv.ID); err != nil || wait {
+				return err // it may have been paid in the accounts
+			}
 			s, err := q.ShareEmailSettings(ctx)
 			if err != nil || !s.Enabled || !s.Reminders {
 				return err

@@ -22,7 +22,7 @@ const chosen = computed(() => props.options[Number(place.value)])
 <template>
   <Select v-model="place" :disabled="disabled">
     <SelectTrigger class="w-full" :size="size" v-bind="$attrs">
-      <SelectValue :placeholder="placeholder ?? 'Choose'">{{ chosen?.label }}</SelectValue>
+      <SelectValue :placeholder="placeholder ?? 'Choose'">{{ chosen?.label ?? placeholder ?? 'Choose' }}</SelectValue>
     </SelectTrigger>
     <SelectContent position="popper" align="start">
       <SelectItem v-for="(o, i) in options" :key="i" :value="String(i)" :text-value="o.label" :disabled="o.disabled">

@@ -667,3 +667,165 @@ export interface EmailStatus {
   nextOn: string | null
   next: { invoiceId: number; number: number; clientName: string; dueOn: string; to: string[]; totalPence: number }[]
 }
+
+// Connections: import, accounting, API keys and webhooks.
+
+export type ImportKind = 'clients' | 'projects' | 'time'
+
+export interface ImportPreview {
+  kind: ImportKind
+  file: string
+  new: number
+  existing: number
+  wrong: number
+  /** Headings that are not used. */
+  unused: string[]
+  problems: { where: string; message: string }[]
+  columns: string[]
+  /** The first of them. */
+  rows: { line: number; existing: boolean; cells: string[]; note?: string }[]
+  /** Stands for exactly this outcome. Saving needs it. */
+  check: string
+  saved: boolean
+  minutes: number
+  from: string | null
+  to: string | null
+  /** Lines of time that can no longer be billed. */
+  unbillable: number
+  willBill: { agreement: string; minutes: number; from: string; to: string }[]
+  newPeople: string[]
+  /** People missing who could be added. */
+  canAdd: number
+  newClients: string[]
+  newProjects: [client: string, name: string][]
+}
+
+export interface ImportRecord {
+  id: number
+  kind: ImportKind
+  file: string
+  added: number
+  by: string
+  at: string
+  undoneAt: string | null
+  /** Lines that undoing would take away, or 0 if it cannot be undone. */
+  undo: number
+  /** Some of it is in a closed month. */
+  locked: boolean
+}
+
+export type Provider = 'xero' | 'quickbooks'
+
+export interface AccountingPanel {
+  provider: Provider | ''
+  clientId: string
+  sandbox: boolean
+  hasSecret: boolean
+  redirect: string
+  /** The server has no secret key. */
+  noKey: boolean
+  /** Connections are turned off on the server. */
+  off: boolean
+  connected: boolean
+  /** Whose accounts they are. */
+  books: string
+  signedOut: boolean
+  problem: string
+  checkedAt: string | null
+  account: string
+  accountName: string
+  taxes: { rateBasisPoints: number; code: string; name: string }[]
+  send: boolean
+  /** Why connecting failed, once. */
+  notice?: string
+}
+
+export interface AccountingChoices {
+  accounts: { code: string; name: string }[]
+  taxes: { code: string; name: string; rateBasisPoints: number }[]
+  /** Those of the next few invoice numbers that are taken there. */
+  used: string[]
+}
+
+/** How the invoices in the accounts stand. */
+export interface BookItem { invoiceId: number; number: number; clientName: string; problem: string; remedy: '' | 'contact'; sent: boolean; issuedOn?: string; totalPence?: number }
+
+export interface Books {
+  id: number
+  service: string
+  name: string
+  ready: boolean
+  signedOut: boolean
+  problem: string
+  checkedAt: string | null
+  waiting: number
+  /** Connections are turned off on the server. */
+  off: boolean
+  /** Invoices that need somebody. */
+  items: BookItem[]
+  /** Owed, and issued before this was connected or while sending was off. */
+  unsent: BookItem[]
+}
+
+/** One invoice in the accounts. */
+export interface InvoiceBook {
+  /** Which accounts these are, to choose a contact from. */
+  bookId: number
+  /** Empty if nothing is connected. */
+  service: string
+  name: string
+  state: '' | 'waiting' | 'sending' | 'stopped' | 'sent'
+  problem: string
+  remedy: '' | 'contact'
+  contact: string
+  contactId: string
+  canSend: boolean
+  signedOut: boolean
+  /** Connections are turned off on the server. */
+  off: boolean
+  seen: '' | 'unpaid' | 'paid' | 'void'
+  seenAt: string | null
+  totalPence: number
+  paidPence: number
+  differs: boolean
+  /** No reminder goes until payments have been checked. */
+  waits: boolean
+  /** Accounts it is in that are no longer connected. */
+  old: { service: string; name: string }[]
+}
+
+export interface ApiKey {
+  id: number
+  name: string
+  permissions: string[]
+  lastDay: string | null
+  ending: string
+  expired: boolean
+  madeBy: string
+  makerLeft: boolean
+  createdAt: string
+  lastUsedAt: string | null
+}
+
+export interface Webhook {
+  id: number
+  url: string
+  events: string[]
+  enabled: boolean
+  /** Why the latest message was not accepted. */
+  problem: string
+  lastAt: string | null
+}
+
+export interface WebhookMessage {
+  id: number
+  messageId: string
+  event: string
+  status: 'waiting' | 'accepted' | 'failed' | 'cancelled'
+  attempts: number
+  answer: number | null
+  problem: string
+  at: string
+  triedAt: string | null
+  nextAt: string | null
+}

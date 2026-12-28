@@ -25,7 +25,7 @@ export const signed = (minutes: number) => (minutes > 0 ? '+' : '') + short(minu
 
 /** In words: 90 is 1 hour 30 minutes. */
 export function words(minutes: number): string {
-  const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`
+  const count = (n: number, unit: string) => `${n.toLocaleString('en-GB')} ${unit}${n === 1 ? '' : 's'}`
   const h = Math.floor(minutes / 60)
   const m = minutes % 60
   if (h === 0) return count(m, 'minute')
