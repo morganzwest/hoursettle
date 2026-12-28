@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import {
   Building2Icon, CalendarCheckIcon, ChartColumnIcon, ChevronsUpDownIcon, ClockIcon, DoorOpenIcon, FileUpIcon, FolderIcon, HistoryIcon, KeyRoundIcon, LayoutDashboardIcon,
-  LogOutIcon, MailIcon, MonitorIcon, MoonIcon, PlugIcon, ReceiptTextIcon, SettingsIcon, SunIcon, UserCogIcon, UsersIcon,
+  ListChecksIcon, LogOutIcon, MailIcon, MonitorIcon, MoonIcon, PlugIcon, ReceiptTextIcon, SettingsIcon, SunIcon, TimerIcon, UserCogIcon, UsersIcon,
 } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
@@ -11,10 +11,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton,
-  SidebarMenuItem, SidebarRail, useSidebar,
+  SidebarMenuBadge, SidebarMenuItem, SidebarRail, useSidebar,
 } from '@/components/ui/sidebar'
 import { can, roleNames, signOut, user } from '../session'
 import { theme } from '../theme'
+import { features, refreshTodo, todo } from '../time'
 import type { Scope } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
 
@@ -22,9 +23,9 @@ const groups = computed(() =>
   (
     [
       ['Clients', 'clients', [['/dashboard', 'Dashboard', LayoutDashboardIcon], ['/clients', 'Clients', Building2Icon], ['/teams', 'Teams', UsersIcon]]],
-      ['Work', 'work', [['/week', 'Time', ClockIcon], ['/projects', 'Projects', FolderIcon], ['/import', 'Import', FileUpIcon, 'billing']]],
+      ['Work', 'work', [['/week', 'Time', ClockIcon], ...(features.value.approver ? [['/approvals', 'Approvals', ListChecksIcon]] : []), ['/projects', 'Projects', FolderIcon], ['/import', 'Import', FileUpIcon, 'billing']]],
       ['Billing', 'billing', [['/month-end', 'Month end', CalendarCheckIcon], ['/invoices', 'Invoices', ReceiptTextIcon], ['/reports', 'Reports', ChartColumnIcon]]],
-      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/email', 'Email', MailIcon, 'admin'], ['/client-portal', 'Client portal', DoorOpenIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin'], ['/connections', 'Connections', PlugIcon, 'admin'], ['/activity', 'Activity', HistoryIcon, 'admin']]],
+      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/time-settings', 'Time settings', TimerIcon, 'admin'], ['/email', 'Email', MailIcon, 'admin'], ['/client-portal', 'Client portal', DoorOpenIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin'], ['/connections', 'Connections', PlugIcon, 'admin'], ['/activity', 'Activity', HistoryIcon, 'admin']]],
     ] as [string, Scope, [string, string, typeof ClockIcon, Scope?][]][]
   )
     .filter(([, scope]) => can(scope))
@@ -33,6 +34,13 @@ const groups = computed(() =>
 const route = useRoute()
 const active = (to: string) => route.path === to || route.path.startsWith(to + '/') || (to === '/clients' && route.path.startsWith('/agreements/'))
 const { isMobile, setOpenMobile } = useSidebar()
+
+// How many weeks are waiting for this person, in words for those who cannot see the number's place.
+const waiting = computed<Record<string, [number, string]>>(() => ({
+  '/week': [todo.value.mine, 'to submit'],
+  '/approvals': [todo.value.approvals, 'to approve'],
+}))
+watch(() => route.path, refreshTodo, { immediate: true })
 const themes = [
   ['light', 'Light', SunIcon],
   ['dark', 'Dark', MoonIcon],
@@ -62,8 +70,9 @@ const themes = [
             <SidebarMenu>
               <SidebarMenuItem v-for="l in g.links" :key="l.to">
                 <SidebarMenuButton as-child :is-active="active(l.to)" :tooltip="l.name">
-                  <RouterLink :to="l.to" @click="setOpenMobile(false)"><component :is="l.icon" /><span>{{ l.name }}</span></RouterLink>
+                  <RouterLink :to="l.to" @click="setOpenMobile(false)"><component :is="l.icon" /><span>{{ l.name }}</span><span v-if="waiting[l.to]?.[0]" class="sr-only">, {{ waiting[l.to]![0] }} {{ waiting[l.to]![1] }}</span></RouterLink>
                 </SidebarMenuButton>
+                <SidebarMenuBadge v-if="waiting[l.to]?.[0]" aria-hidden="true">{{ waiting[l.to]![0] }}</SidebarMenuBadge>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>

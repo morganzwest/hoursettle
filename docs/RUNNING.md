@@ -32,7 +32,7 @@ Then run `docker compose up -d --wait` again.
 | In `.env` | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. It is fixed the first time the database starts. |
-| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email, Xero, QuickBooks and webhooks. If it is lost or changed, they all have to be set up again. |
+| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email, people's calendars, Xero, QuickBooks and webhooks. If it is lost or changed, they all have to be set up again. |
 | `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. Links in email lead there. |
 | `HOURSETTLE_EMAIL` | `off` stops all email, whatever is set inside Hoursettle. |
 | `HOURSETTLE_CONNECTIONS` | `off` stops webhooks, Xero and QuickBooks, whatever is set inside Hoursettle. |
@@ -53,6 +53,10 @@ Email is optional. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to
 Use a from address that your mail server is allowed to send for. Messages are much less likely to land in junk if the domain has SPF and DKIM records for that server.
 
 Late payment reminders are off until you turn them on, on the same page.
+
+## Calendars
+
+If you turn on calendar suggestions, the server fetches each person's calendar from Google, Microsoft or wherever it is. It needs `HOURSETTLE_SECRET_KEY`, and has to reach public addresses over HTTPS (port 443) directly, as it does not use a proxy. It refuses addresses on private networks.
 
 ## Connect Xero or QuickBooks
 

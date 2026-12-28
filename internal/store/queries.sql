@@ -31,7 +31,7 @@ SELECT count(*) FROM users;
 SELECT count(*) FROM users WHERE role = 'admin' AND active;
 
 -- name: CreateUser :one
-INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *;
+INSERT INTO users (email, name, password_hash, role, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING *;
 
 -- name: GetUser :one
 SELECT * FROM users WHERE id = $1;
@@ -130,6 +130,18 @@ WHERE a.id = $1;
 -- name: LockAgreement :one
 SELECT id FROM agreements WHERE id = $1 FOR UPDATE;
 
+-- name: LockAgreementsOfTime :many
+-- What an entry is on, and what a project it may move to is on. In order, as others do.
+SELECT id FROM agreements WHERE id IN (
+    SELECT t.agreement_id FROM time_entries t WHERE t.id = sqlc.arg(entry_id)
+    UNION SELECT p.agreement_id FROM projects p WHERE p.id = sqlc.narg(project_id))
+ORDER BY id FOR UPDATE;
+
+-- name: LockAgreementsOfWeek :many
+SELECT id FROM agreements WHERE id IN (SELECT t.agreement_id FROM time_entries t
+    WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on BETWEEN sqlc.arg(first_day) AND sqlc.arg(last_day))
+ORDER BY id FOR UPDATE;
+
 -- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
     carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes)
@@ -186,12 +198,13 @@ INSERT INTO projects (name, client_id, agreement_id) VALUES ($1, $2, $3) RETURNI
 -- name: UpdateProject :exec
 UPDATE projects SET name = $2, client_id = $3, agreement_id = $4, active = $5 WHERE id = $1;
 
--- name: ClearProjectMembers :exec
-DELETE FROM project_members WHERE project_id = $1;
+-- name: RemoveProjectMembers :exec
+DELETE FROM project_members WHERE project_id = $1 AND user_id <> ALL(sqlc.arg(keep)::bigint[]);
 
 -- name: AddProjectMembers :exec
-INSERT INTO project_members (project_id, user_id)
-SELECT sqlc.arg(project_id), id FROM users WHERE id = ANY(sqlc.arg(user_ids)::bigint[]);
+INSERT INTO project_members (project_id, user_id, added_on)
+SELECT sqlc.arg(project_id), id, sqlc.arg(added_on) FROM users WHERE id = ANY(sqlc.arg(user_ids)::bigint[])
+ON CONFLICT DO NOTHING;
 
 -- name: IsProjectMember :one
 SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2);
@@ -863,7 +876,7 @@ WHERE id = (
 UPDATE emails SET attempts = attempts + 1, next_at = sqlc.arg(until)::timestamptz
 WHERE id = (
     SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= sqlc.arg(now)::timestamptz AND e.kind NOT IN ('forgot', 'portal-forgot')
-    ORDER BY e.invoice_id IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ORDER BY e.invoice_id IS NOT NULL OR e.week IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) RETURNING *;
 
 -- Whether a message is still the one that was claimed: not cancelled, nor
@@ -896,7 +909,7 @@ WHERE status = 'waiting' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id =
 
 -- When email is turned off. Whoever sent something is told that it never went.
 -- name: StopEmails :exec
-UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'forgot', 'portal-forgot') THEN 'cancelled' ELSE 'failed' END,
+UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'forgot', 'portal-forgot', 'nudge', 'week-returned') THEN 'cancelled' ELSE 'failed' END,
     problem = $1, secret = NULL
 WHERE status = 'waiting';
 
@@ -962,6 +975,276 @@ INSERT INTO invoice_reminders (invoice_id, day, sent_on) VALUES ($1, $2, $3) ON 
 -- name: SetInvoiceReminders :exec
 UPDATE invoices SET reminders_stopped = $2, reminders_from = $3 WHERE id = $1;
 
+-- Weeks, timers and calendars
+
+-- name: GetTimeSettings :one
+SELECT * FROM time_settings;
+
+-- name: LockTimeSettings :one
+SELECT * FROM time_settings FOR UPDATE;
+
+-- name: ShareTimeSettings :one
+SELECT * FROM time_settings FOR SHARE;
+
+-- name: UpdateTimeSettings :exec
+UPDATE time_settings SET approval = $1, approval_from = $2, week_minutes = $3, nudges = $4, nudges_from = $5,
+    nudges_skip = $6, timers = $7, calendars = $8;
+
+-- name: HoldNudges :exec
+UPDATE time_settings SET nudges_from = $1;
+
+-- name: ListExpectedHours :many
+SELECT * FROM expected_hours ORDER BY user_id;
+
+-- name: PutExpectedHours :exec
+INSERT INTO expected_hours (user_id, week_minutes, nudges_from) VALUES ($1, $2, $3)
+ON CONFLICT (user_id) DO UPDATE SET week_minutes = excluded.week_minutes, nudges_from = excluded.nudges_from;
+
+-- name: DeleteExpectedHours :exec
+DELETE FROM expected_hours WHERE user_id = $1;
+
+-- Changing somebody's time, week, timer or calendar takes this first, and an
+-- agreement's lock after it, so that no two changes wait for each other.
+-- name: LockPerson :one
+SELECT * FROM users WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: LockPeople :many
+SELECT id FROM users WHERE id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY id FOR NO KEY UPDATE;
+
+-- name: OwnerOfTime :one
+SELECT user_id FROM time_entries WHERE id = $1;
+
+-- People with an account, and what decides the hours expected of them.
+-- name: ListWorkers :many
+SELECT u.id, u.name, u.email, u.created_at, e.week_minutes AS own_minutes, coalesce(e.nudges_from, '0001-01-01')::date AS own_from,
+    EXISTS (SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = u.id AND p.active) AS on_project,
+    coalesce((SELECT min(m.added_on) FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = u.id AND p.active), '0001-01-01')::date AS on_since
+FROM users u LEFT JOIN expected_hours e ON e.user_id = u.id
+WHERE u.active AND (sqlc.narg(user_id)::bigint IS NULL OR u.id = sqlc.narg(user_id))
+  AND (sqlc.narg(led_by)::bigint IS NULL OR EXISTS (SELECT 1 FROM team_members l JOIN team_members m ON m.team_id = l.team_id
+      WHERE l.user_id = sqlc.narg(led_by) AND l.lead AND m.user_id = u.id))
+ORDER BY lower(u.name), u.id;
+
+-- Weeks, or parts of them, that have time in them or were submitted. With
+-- "waiting", only those that need approval and do not have it. "covered" is
+-- whether all the time is for clients of the viewer's teams, on their
+-- projects, or internal. "version" changes with the time.
+-- name: ListWeeks :many
+WITH worked AS (
+    SELECT t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day,
+        sum(t.minutes)::bigint AS minutes,
+        coalesce(sum(t.minutes) FILTER (WHERE t.agreement_id IS NOT NULL), 0)::bigint AS billable,
+        coalesce(sum(t.minutes) FILTER (WHERE x.month IS NOT NULL), 0)::bigint AS locked,
+        bool_and(p.client_id IS NULL
+            OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = sqlc.arg(viewer))
+            OR EXISTS (SELECT 1 FROM client_teams c JOIN team_members m ON m.team_id = c.team_id
+                WHERE c.client_id = p.client_id AND m.user_id = sqlc.arg(viewer))) AS covered,
+        md5(jsonb_agg(jsonb_build_array(t.id, t.project_id, t.worked_on, t.minutes, t.agreement_id IS NULL, t.description) ORDER BY t.id)::text) AS version
+    FROM time_entries t
+    JOIN projects p ON p.id = t.project_id
+    LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+    WHERE (sqlc.narg(user_id)::bigint IS NULL OR t.user_id = sqlc.narg(user_id))
+      AND t.worked_on BETWEEN sqlc.arg(from_day)::date AND sqlc.arg(to_day)::date
+      -- What cannot be waiting, such as years of weeks from before one late change, is left out before it is added up.
+      AND (NOT sqlc.arg(waiting)::boolean OR (
+          (t.worked_on >= sqlc.arg(starts)::date
+              OR (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) IN (SELECT l.user_id, l.first_day FROM timesheets l WHERE l.late))
+          AND (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) NOT IN (SELECT a.user_id, a.first_day FROM timesheets a WHERE a.status = 'approved')))
+    GROUP BY 1, 2
+), weeks AS (
+    SELECT coalesce(w.user_id, s.user_id) AS user_id, coalesce(w.first_day, s.first_day) AS first_day,
+        coalesce(w.minutes, 0) AS minutes, coalesce(w.billable, 0) AS billable, coalesce(w.locked, 0) AS locked,
+        coalesce(w.covered, true) AS covered, coalesce(w.version, '') AS version,
+        coalesce(s.status, 'open') AS status, coalesce(s.changed, false) AS changed, coalesce(s.late, false) AS late,
+        coalesce(s.note, '') AS note, coalesce(s.reason, '') AS reason, s.submitted_at, s.decided_by
+    FROM worked w FULL JOIN timesheets s ON s.user_id = w.user_id AND s.first_day = w.first_day
+)
+SELECT w.user_id::bigint AS user_id, u.name, u.active, w.first_day::date AS first_day, w.minutes::bigint AS minutes, w.billable::bigint AS billable,
+    w.locked::bigint AS locked, w.covered::boolean AS covered, w.version::text AS version, w.status::text AS status, w.changed::boolean AS changed,
+    w.late::boolean AS late, w.note::text AS note, w.reason::text AS reason, w.submitted_at, coalesce(d.name, '') AS decided_by
+FROM weeks w JOIN users u ON u.id = w.user_id LEFT JOIN users d ON d.id = w.decided_by
+WHERE (sqlc.narg(user_id)::bigint IS NULL OR w.user_id = sqlc.narg(user_id))
+  AND w.first_day BETWEEN sqlc.arg(from_day)::date AND sqlc.arg(to_day)::date
+  AND (NOT sqlc.arg(waiting)::boolean OR w.status <> 'approved' AND (w.late OR w.first_day >= sqlc.arg(starts)::date))
+  AND (sqlc.narg(led_by)::bigint IS NULL OR EXISTS (SELECT 1 FROM team_members l JOIN team_members m ON m.team_id = l.team_id
+      WHERE l.user_id = sqlc.narg(led_by) AND l.lead AND m.user_id = w.user_id))
+ORDER BY w.first_day, lower(u.name), u.id;
+
+-- name: EarliestLateWeek :one
+SELECT coalesce(min(s.first_day), '9999-12-31'::date)::date AS first_day FROM timesheets s
+WHERE s.late AND s.status <> 'approved' AND (s.status <> 'open' OR EXISTS (SELECT 1 FROM time_entries t
+    WHERE t.user_id = s.user_id AND t.worked_on BETWEEN s.first_day AND s.first_day + 6));
+
+-- name: ListApprovedLately :many
+SELECT s.user_id, u.name, s.first_day FROM timesheets s
+JOIN users u ON u.id = s.user_id
+WHERE s.status = 'approved' AND s.decided_at >= sqlc.arg(since) AND s.user_id <> sqlc.arg(viewer)
+  AND (s.late OR s.first_day >= sqlc.arg(starts))
+  AND (sqlc.arg(anybody)::boolean OR s.decided_by = sqlc.arg(viewer))
+  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+      WHERE t.user_id = s.user_id AND t.agreement_id IS NOT NULL
+        AND t.worked_on BETWEEN s.first_day
+            AND least(date_trunc('week', s.first_day::timestamp) + interval '6 days', date_trunc('month', s.first_day::timestamp) + interval '1 month - 1 day')::date
+      HAVING bool_and(x.month IS NOT NULL))
+ORDER BY s.decided_at DESC, lower(u.name), s.first_day LIMIT 500;
+
+-- name: ListTimesheets :many
+SELECT user_id, first_day, status FROM timesheets
+WHERE first_day >= $1 AND (sqlc.narg(user_id)::bigint IS NULL OR user_id = sqlc.narg(user_id));
+
+-- name: GetTimesheet :one
+SELECT * FROM timesheets WHERE user_id = $1 AND first_day = $2;
+
+-- name: PutTimesheet :exec
+INSERT INTO timesheets (user_id, first_day, status, changed, late, note, submitted_at, reason, decided_by, decided_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (user_id, first_day) DO UPDATE SET status = excluded.status, changed = excluded.changed, late = excluded.late,
+    note = excluded.note, submitted_at = excluded.submitted_at, reason = excluded.reason, decided_by = excluded.decided_by, decided_at = excluded.decided_at;
+
+-- name: ForgetLateWeeks :exec
+UPDATE timesheets SET late = false WHERE late;
+
+-- Who could approve a week: managers, and leads of a team the person is on if
+-- they can see everything in it. The person themselves may be one of them.
+-- name: ListApprovers :many
+SELECT u.id, u.name FROM users u
+WHERE u.active AND (u.role <> 'member' OR (
+    EXISTS (SELECT 1 FROM team_members l JOIN team_members m ON m.team_id = l.team_id
+        WHERE l.user_id = u.id AND l.lead AND m.user_id = sqlc.arg(user_id))
+    AND NOT EXISTS (SELECT 1 FROM time_entries t JOIN projects p ON p.id = t.project_id
+        WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on BETWEEN sqlc.arg(first_day)::date AND sqlc.arg(last_day)::date AND p.client_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.id)
+          AND NOT EXISTS (SELECT 1 FROM client_teams c JOIN team_members m ON m.team_id = c.team_id
+              WHERE c.client_id = p.client_id AND m.user_id = u.id))))
+ORDER BY (u.role = 'member') DESC, (u.role = 'manager') DESC, lower(u.name), u.id;
+
+-- Weeks with time that counts in a month and is not approved.
+-- name: ListUnapproved :many
+SELECT DISTINCT t.user_id, u.name, w.first_day::date AS first_day, coalesce(s.status, 'open')::text AS status
+FROM time_entries t
+JOIN users u ON u.id = t.user_id
+CROSS JOIN LATERAL (SELECT greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day) w
+LEFT JOIN timesheets s ON s.user_id = t.user_id AND s.first_day = w.first_day
+WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in = sqlc.arg(month)
+  AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= sqlc.arg(starts)::date)
+ORDER BY 3, 2, 1;
+
+-- People on an agreement's projects with a week in the month they have not
+-- submitted. A week whose billable time is all in closed months is finished.
+-- name: ListUnsubmitted :many
+SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day,
+    coalesce((SELECT s.status FROM timesheets s WHERE s.user_id = u.id
+        AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date), 'open')::text AS status
+FROM projects p
+JOIN project_members m ON m.project_id = p.id
+JOIN users u ON u.id = m.user_id
+CROSS JOIN generate_series(sqlc.arg(first_day)::date::timestamp, sqlc.arg(last_day)::date::timestamp, interval '1 day') AS d(day)
+WHERE p.agreement_id = sqlc.arg(agreement_id) AND p.active AND u.active AND extract(isodow FROM d.day) < 6
+  AND d.day >= greatest(u.created_at::date, m.added_on)
+  AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
+  AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
+      AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
+  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+      WHERE t.user_id = u.id AND t.agreement_id IS NOT NULL
+        AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
+            AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
+      HAVING bool_and(x.month IS NOT NULL))
+ORDER BY 1, 2, 4;
+
+-- name: MinutesByDay :many
+SELECT worked_on, sum(minutes)::bigint AS minutes FROM time_entries
+WHERE user_id = $1 AND worked_on BETWEEN sqlc.arg(from_day) AND sqlc.arg(to_day) GROUP BY worked_on ORDER BY worked_on;
+
+-- name: AddNudge :execrows
+INSERT INTO nudges (user_id, week) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: ListNudged :many
+SELECT user_id FROM nudges WHERE week = $1;
+
+-- name: DeleteOldNudges :exec
+DELETE FROM nudges WHERE week < $1;
+
+-- name: CancelWeekEmails :exec
+UPDATE emails SET status = 'cancelled' WHERE status = 'waiting' AND kind = $1 AND user_id = $2 AND week = $3;
+
+-- name: CountWeekEmails :one
+SELECT count(*) FROM emails
+WHERE lower(recipient) = lower($1) AND kind = $2 AND user_id = $3 AND week = $4 AND status <> 'cancelled' AND created_at > sqlc.arg(since);
+
+-- name: AddWeekEmail :exec
+INSERT INTO emails (kind, recipient, user_id, week, next_at, created_at, first_at) VALUES ($1, $2, $3, $4, $5, $5, $5);
+
+-- name: GetTimer :one
+SELECT * FROM timers WHERE user_id = $1;
+
+-- name: StartTimer :execrows
+INSERT INTO timers (user_id, started_at, started_on, project_id, description, billable) VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT DO NOTHING;
+
+-- name: UpdateTimer :execrows
+UPDATE timers SET project_id = $3, description = $4, billable = $5 WHERE user_id = $1 AND id = $2;
+
+-- name: DeleteTimer :execrows
+DELETE FROM timers WHERE user_id = $1 AND id = $2;
+
+-- name: GetCalendar :one
+SELECT * FROM calendars WHERE user_id = $1;
+
+-- name: AddCalendar :exec
+INSERT INTO calendars (user_id, address, site, read_at) VALUES ($1, $2, $3, $4);
+
+-- name: DeleteCalendar :execrows
+DELETE FROM calendars WHERE user_id = $1;
+
+-- name: DeleteCalendars :exec
+DELETE FROM calendars;
+
+-- name: CalendarRead :execrows
+UPDATE calendars SET read_at = $2 WHERE id = $1;
+
+-- name: ListMeetings :many
+SELECT m.meeting, m.series, m.entry_id, coalesce(t.worked_on, '0001-01-01')::date AS worked_on
+FROM meetings m LEFT JOIN time_entries t ON t.id = m.entry_id
+WHERE m.user_id = $1 AND m.series = ANY(sqlc.arg(series)::bytea[]);
+
+-- Time with one of some descriptions that did not come from a calendar.
+-- name: ListLoggedByHand :many
+SELECT t.worked_on, lower(t.description)::text AS description FROM time_entries t
+WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on >= sqlc.arg(since) AND lower(t.description) = ANY(sqlc.arg(descriptions)::text[])
+  AND NOT EXISTS (SELECT 1 FROM meetings m WHERE m.entry_id = t.id);
+
+-- name: CountIgnored :one
+SELECT count(*) FROM meetings WHERE user_id = $1 AND entry_id IS NULL;
+
+-- Forgets what one person has ignored, or everybody.
+-- name: ForgetIgnored :exec
+DELETE FROM meetings WHERE entry_id IS NULL AND (sqlc.narg(user_id)::bigint IS NULL OR user_id = sqlc.narg(user_id));
+
+-- One that is already in the time log stays with that entry.
+-- name: PutMeeting :execrows
+INSERT INTO meetings (user_id, meeting, series, entry_id) VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id, series, meeting) DO UPDATE SET entry_id = excluded.entry_id WHERE meetings.entry_id IS NULL;
+
+-- name: RestoreMeeting :exec
+DELETE FROM meetings WHERE user_id = $1 AND series = $2 AND meeting = $3 AND entry_id IS NULL;
+
+-- What was last logged for each series, on projects the person can still use.
+-- name: LastOfSeries :many
+SELECT DISTINCT ON (m.series) m.series, t.project_id, (t.agreement_id IS NOT NULL AND p.agreement_id IS NOT NULL)::boolean AS billable
+FROM meetings m JOIN time_entries t ON t.id = m.entry_id JOIN projects p ON p.id = t.project_id
+WHERE m.user_id = sqlc.arg(user_id) AND m.series = ANY(sqlc.arg(series)::bytea[]) AND p.active
+  AND (sqlc.arg(any_project)::boolean OR EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = p.id AND x.user_id = m.user_id))
+ORDER BY m.series, t.worked_on DESC, t.id DESC;
+
+-- The same for descriptions.
+-- name: LastOfDescriptions :many
+SELECT DISTINCT ON (lower(t.description)) lower(t.description)::text AS description, t.project_id,
+    (t.agreement_id IS NOT NULL AND p.agreement_id IS NOT NULL)::boolean AS billable
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on >= sqlc.arg(since) AND lower(t.description) = ANY(sqlc.arg(descriptions)::text[]) AND p.active
+  AND (sqlc.arg(any_project)::boolean OR EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = p.id AND x.user_id = t.user_id))
+ORDER BY lower(t.description), t.worked_on DESC, t.id DESC;
+
 -- Connections: import
 
 -- One import at a time, so that a file sent twice is seen twice.
@@ -993,6 +1276,9 @@ SELECT DISTINCT agreement_id::bigint FROM time_entries WHERE import_id = $1 AND 
 
 -- name: ImportIsLocked :one
 SELECT EXISTS (SELECT 1 FROM time_entries t JOIN periods p ON p.agreement_id = t.agreement_id AND p.month = t.counts_in WHERE t.import_id = $1);
+
+-- name: ListImportedDays :many
+SELECT DISTINCT user_id, worked_on FROM time_entries WHERE import_id = $1 ORDER BY 1, 2;
 
 -- name: DeleteImportedTime :execrows
 DELETE FROM time_entries WHERE import_id = $1;

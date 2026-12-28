@@ -471,7 +471,10 @@ func (a *App) KeyChangeTime(ctx context.Context, id int64, in KeyEntryInput) err
 		return invalid("Time cannot be given to somebody else. Delete it, and log it for them.")
 	}
 	return a.changeTime(ctx, u, id, func(old store.TimeEntry) TimeInput {
-		t := TimeInput{old.ProjectID, billing.DateOf(old.WorkedOn), billing.Minutes(old.Minutes), old.Description, old.AgreementID != nil}
+		t := TimeInput{
+			ProjectID: old.ProjectID, WorkedOn: billing.DateOf(old.WorkedOn), Minutes: billing.Minutes(old.Minutes),
+			Description: old.Description, Billable: old.AgreementID != nil,
+		}
 		in.onto(&t)
 		return t
 	})

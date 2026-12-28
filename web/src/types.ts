@@ -48,6 +48,8 @@ export interface Session {
   email: boolean
   /** The company sends reminders about late invoices. */
   reminders?: boolean
+  /** Ways to log and check time that are on for them. */
+  time?: TimeFeatures
 }
 
 export interface Person extends User {
@@ -312,6 +314,12 @@ export interface MonthEndItem {
     description: string
     late: boolean
   }[]
+  /** Weeks with time in this month that nobody has approved. */
+  unapproved: PersonWeek[]
+  /** Other weeks that nobody submitted, so time may be missing. */
+  unsubmitted: PersonWeek[]
+  /** It cannot be closed until they are approved. */
+  blocked: boolean
 }
 
 export interface MonthEnd {
@@ -622,7 +630,7 @@ export interface EmailPanel extends EmailSettings {
 
 export interface SentEmail {
   id: number
-  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder'
+  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder' | 'nudge' | 'week-returned'
   to: string
   /** For the company's own records. */
   copy?: boolean
@@ -668,6 +676,142 @@ export interface EmailStatus {
   next: { invoiceId: number; number: number; clientName: string; dueOn: string; to: string[]; totalPence: number }[]
 }
 
+export interface TimeFeatures {
+  approval: boolean
+  /** They have hours to log each week. */
+  expected: boolean
+  timer: boolean
+  calendar: boolean
+  /** They may have weeks to approve. */
+  approver: boolean
+}
+
+export type WeekStatus = 'open' | 'submitted' | 'approved' | 'returned'
+
+/** A week, or the part of it in one month. */
+export interface WeekRef {
+  first: string
+  last: string
+  status: WeekStatus
+}
+
+export interface PersonWeek extends WeekRef {
+  userId: number
+  userName: string
+}
+
+export interface WeekPart extends WeekRef {
+  minutes: number
+  /** Since it was approved. */
+  changed: boolean
+  note: string
+  reason: string
+  by: string
+  /** It needs approval, or has it. */
+  needed: boolean
+  /** It needs to be submitted. */
+  asked: boolean
+  /** Its month is, so nothing is left to approve. */
+  closed: boolean
+  /** Other people who can approve it. */
+  approvers: string[]
+}
+
+export interface WeekView {
+  approval: boolean
+  parts: WeekPart[]
+  minutes: number
+  expectedMinutes: number | null
+  nudged: boolean
+  /** Other weeks that were sent back, or are over and not submitted. One in two months is here once. */
+  overdue: WeekRef[]
+}
+
+export interface ApprovalWeek extends PersonWeek {
+  active: boolean
+  minutes: number
+  billableMinutes: number
+  /** In months already closed. */
+  lockedMinutes: number
+  changed: boolean
+  note: string
+  reason: string
+  submittedAt: string | null
+  over: boolean
+  version: string
+  expectedMinutes: number | null
+}
+
+export interface ApprovalDetail extends ApprovalWeek {
+  time: TimeEntry[]
+}
+
+export interface Approvals {
+  submitted: ApprovalWeek[]
+  missing: ApprovalWeek[]
+  /** Weeks on their team that only a manager can approve. */
+  beyond: number
+  /** In the last two weeks. */
+  approved: PersonWeek[]
+}
+
+export interface Timer {
+  id: number
+  startedOn: string
+  startedAt: string
+  seconds: number
+  long: boolean
+  projectId: number | null
+  description: string
+  billable: boolean
+}
+
+export interface CalendarInfo {
+  connected: boolean
+  site?: string
+  readAt?: string
+}
+
+export interface Meeting {
+  key: string
+  day: string
+  start: string
+  end: string
+  minutes: number
+  title: string
+  private: boolean
+  repeats: boolean
+  ignored?: 'one' | 'series'
+  projectId: number | null
+  description: string
+  billable: boolean
+}
+
+export interface Meetings {
+  connected: boolean
+  meetings: Meeting[]
+  problem?: string
+}
+
+export interface TimeSettings {
+  approval: 'off' | 'warn' | 'block'
+  /** A Monday. */
+  approvalFrom: string
+  weekMinutes: number | null
+  nudges: boolean
+  /** The next Friday, if no email goes then. */
+  skip: string | null
+  timers: boolean
+  calendars: boolean
+  people: { userId: number; weekMinutes: number }[]
+}
+
+export interface TimePanel extends TimeSettings {
+  nextNudge: string
+  emailOn: boolean
+  calendarsBlocked?: string
+}
+
 // Connections: import, accounting, API keys and webhooks.
 
 export type ImportKind = 'clients' | 'projects' | 'time'
@@ -696,6 +840,8 @@ export interface ImportPreview {
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number
+  /** The importer's own weeks that need approving after this. */
+  toApprove: number
   newClients: string[]
   newProjects: [client: string, name: string][]
 }

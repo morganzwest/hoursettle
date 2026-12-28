@@ -31,10 +31,13 @@ var scopes = map[string][]string{
 		"GET /api/account", "POST /api/account/password", "POST /api/account/recovery-codes",
 		"POST /api/account/passkeys", "POST /api/account/passkeys/finish", "DELETE /api/account/passkeys/{id}",
 		"POST /api/account/codes", "POST /api/account/codes/finish", "DELETE /api/account/codes",
+		"GET /api/week", "POST /api/week/submit", "GET /api/week/todo",
+		"GET /api/timer", "POST /api/timer", "PUT /api/timer", "DELETE /api/timer", "POST /api/timer/stop",
+		"GET /api/calendar", "PUT /api/calendar", "DELETE /api/calendar", "GET /api/calendar/meetings", "POST /api/calendar/ignore", "POST /api/calendar/restore",
 	},
 	"clients": {
 		"GET /api/dashboard", "GET /api/clients", "GET /api/clients/{id}", "PUT /api/clients/{id}/teams/{team}",
-		"GET /api/teams", "GET /api/agreements/{id}", "GET /api/invoices/{id}", "GET /api/invoices/{id}/pdf",
+		"GET /api/teams", "GET /api/approvals", "GET /api/approvals/week", "POST /api/approvals/approve", "POST /api/approvals/return", "GET /api/agreements/{id}", "GET /api/invoices/{id}", "GET /api/invoices/{id}/pdf",
 	},
 	"billing": {
 		"GET /api/people", "POST /api/teams", "PUT /api/teams/{id}", "DELETE /api/teams/{id}",
@@ -57,6 +60,7 @@ var scopes = map[string][]string{
 		"GET /api/settings", "PUT /api/settings", "PUT /api/logo", "DELETE /api/logo", "GET /api/portal-settings", "PUT /api/portal-settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
+		"GET /api/time-settings", "PUT /api/time-settings",
 		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "GET /api/email/sent",
 		"GET /api/keys", "POST /api/keys", "DELETE /api/keys/{id}",
 		"GET /api/webhooks", "POST /api/webhooks", "PUT /api/webhooks/{id}", "DELETE /api/webhooks/{id}", "POST /api/webhooks/{id}/secret",

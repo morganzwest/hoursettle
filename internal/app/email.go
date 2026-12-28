@@ -26,6 +26,8 @@ const (
 	mailPortalReset  = "portal-reset"
 	mailInvoice      = "invoice"
 	mailReminder     = "reminder"
+	mailNudge        = "nudge" // about missing time
+	mailReturned     = "week-returned"
 	askedByStaff     = "forgot"
 	askedByContact   = "portal-forgot"
 )
@@ -300,6 +302,11 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			Reminders: s.Reminders, ReminderDays: s.Days, ReminderNote: s.Note, RemindersFrom: from,
 		}); err != nil {
 			return err
+		}
+		if s.Enabled && !old.Enabled {
+			if err := q.HoldNudges(ctx, *a.tomorrow()); err != nil {
+				return err
+			}
 		}
 		if old.Enabled && !s.Enabled {
 			if err := q.StopEmails(ctx, "Email was turned off before it went."); err != nil {
