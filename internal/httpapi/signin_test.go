@@ -31,6 +31,9 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/pquerna/otp/totp"
+
+	"github.com/morganzwest/hoursettle/internal/app"
+	"github.com/morganzwest/hoursettle/internal/testdb"
 )
 
 func (p *person) login(email string, want int) any {
@@ -499,5 +502,21 @@ func TestStayingOnThisSite(t *testing.T) {
 		if got := localPath(path); got != want {
 			t.Errorf("localPath(%q) = %q, want %q", path, got, want)
 		}
+	}
+}
+
+// Browsers tie passkeys to a name, so with a number for an address everything
+// else has to work without them.
+func TestNumberForAnAddress(t *testing.T) {
+	t.Parallel()
+	a, err := app.New(testdb.New(t), app.Options{URL: "http://192.168.1.20:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, err := a.SignInOptions(t.Context()); err != nil || o.Passkeys || !o.Password {
+		t.Errorf("got %+v, %v", o, err)
+	}
+	if _, _, err := a.StartPasskeyLogin(t.Context()); err == nil {
+		t.Error("started signing in with a passkey")
 	}
 }

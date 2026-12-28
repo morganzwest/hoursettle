@@ -115,7 +115,7 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
             <FormField v-slot="{ id }" label="Authenticator codes" hint="Six digits from an app, asked for after a password. People set it up by scanning a QR code.">
               <AppSelect :id="id" v-model="form.codes" :options="codes" class="sm:max-w-60" />
             </FormField>
-            <SwitchField v-model="form.passkeys" label="Passkeys" hint="People sign in with a fingerprint, face or device PIN. No code is needed." />
+            <SwitchField v-model="form.passkeys" label="Passkeys" :hint="panel.hasName ? 'People sign in with a fingerprint, face or device PIN. No code is needed.' : 'These need HOURSETTLE_URL to be a name such as hours.example.com, not a number.'" :disabled="!panel.hasName" />
           </CardContent>
         </Card>
       </TabsContent>

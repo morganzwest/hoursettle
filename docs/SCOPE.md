@@ -1,6 +1,6 @@
 # Hoursettle: scope
 
-28 December 2026. Every stage in the [build order](#build-order) is built. Stages 0 to 4 were v1. Stages 5 to 8 add teams, more ways to sign in and a new interface.
+28 December 2026. Every stage in the [build order](#build-order) is built. Stages 0 to 4 were v1. Stages 5 to 8 were v2: teams, more ways to sign in and a new interface. Stages 9 to 11 are v3: what a business needs from day to day, a client portal, and reports.
 
 ## What it is
 
@@ -104,7 +104,8 @@ Every route in the API needs exactly one scope. A test tries each of them as eac
 | Work | Own time, assigned projects, own account | Everyone |
 | Clients | Dashboards, clients and teams, limited to the clients of their own teams | Anyone on a team, managers, admins |
 | Billing | Every client, agreements, projects, teams, month end, invoices | Managers, admins |
-| Admin | People, roles, company details, authentication | Admins |
+| Admin | People, roles, company details, the client portal, authentication, activity | Admins |
+| Portal | One client's own time and invoices, as far as the portal's settings allow | That client's contacts, who have no other access |
 
 ### Teams
 
@@ -165,6 +166,29 @@ A mistake can be undone. The latest closed month of an agreement can be reopened
 
 Nothing goes to a client automatically. Invoices carry one optional tax rate, so VAT works without being required.
 
+Payment terms and a reference can be set for each client. An invoice past its due date is shown as late.
+
+## Client portal
+
+- Off by default. An admin turns it on for the company, and a manager for each client.
+- The company's settings apply to every client, unless a client has its own.
+- What can be shown: time (every entry, only totals, or none), descriptions, names, time that is not charged for, hours left, open months, invoices, and Excel downloads. Drafts, private reasons and other clients are never shown.
+- The API leaves out what is not shared. Hiding it on screen is not enough.
+- A contact belongs to one client. They are invited with a link, sign in with a password, and share nothing with staff accounts.
+- Changing a setting or removing a contact takes effect at once.
+
+## Reports and exports
+
+- Three reports: time, agreements (hours, fees and earnings per hour) and invoices (invoiced, tax, paid, and what is unpaid by age).
+- Time can be filtered by date, team, client, project, person, agreement and whether it is billable, and grouped two levels deep with months or weeks across the top.
+- Saved reports keep every choice. A range such as last month moves on by itself.
+- Excel files hold dates, hours and money as real values. Totals are formulas that follow the filters. CSV files are there too.
+- Agreements and invoices cannot be split by person or project, so those sheets cover each client in full.
+
+## Activity
+
+Admins can see who changed what, and when: sign-ins, access, clients, agreements and billing. It cannot be edited.
+
 ## Architecture
 
 Anyone should be able to run this without signing up for a service, so Hoursettle needs only Postgres.
@@ -177,14 +201,16 @@ Anyone should be able to run this without signing up for a service, so Hoursettl
 | Login | Passwords, passkeys, codes, OpenID Connect, SAML and SCIM, with sessions stored in Postgres | No outside service needed. Maintained libraries do the hashing, sessions and protocols. |
 | Invites and resets | A manager creates a link and shares it | Works without an email server. |
 | Frontend | Vue 3, Tailwind, shadcn-vue and Vite | Built to static files that the Go program serves. The components live in the repo, and no dropdown or date picker is left to the browser. |
-| Running it | Docker Compose: Postgres and one Go program that also serves the Vue app | One command to try it. |
+| Excel | excelize | Writes large files without holding them all in memory. |
+| Running it | Docker Compose: Postgres and one Go program that also serves the Vue app, with Caddy for HTTPS if wanted | One command to try it. |
 
 ```
 cmd/hoursettle/       starts the server
 internal/billing/     the calculation: no database, no HTTP
 internal/app/         the rules: closing months, invoices, access, signing in
 internal/store/       SQL queries and the Go generated from them
-internal/httpapi/     routes, sessions, access checks, SCIM
+internal/httpapi/     routes, sessions, access checks, SCIM, exports
+internal/workbook/    writes Excel files
 internal/demo/        sample data
 migrations/
 web/                  the Vue app
@@ -206,6 +232,8 @@ compose.demo.yaml     sample data, nothing kept
 - `periods` (one per closed month of an agreement: fee, allowed, used, balance)
 - `settlements` (one per window: balance, billed, waived, reason)
 - `invoices`, `invoice_lines`
+- `logo`, `portal_settings`, `client_portals` (a client's own settings), `contacts`
+- `saved_reports`, `events` (the activity log)
 
 Each installation serves one company, so there is no `accounts` table.
 
@@ -222,6 +250,9 @@ Each installation serves one company, so there is no `accounts` table.
 | 6. Signing in | Passkeys, codes, OpenID Connect, SAML, SCIM | Each works end to end in a test, and is set up from one page |
 | 7. Interface | Every screen rebuilt on shadcn-vue, light and dark | No control is left to the browser's own dropdowns |
 | 8. Dashboards | One for each team, and one for every client | Sales and customer success can see what needs attention |
+| 9. Business use | Denser screens, activity log, late invoices, search, CSV files, HTTPS, backups | It can be installed, backed up and restored from the guide alone |
+| 10. Client portal | Contacts, settings, logo, preview | A test shows that nothing switched off is ever sent |
+| 11. Reports | Grouping, saved reports, Excel | Every formula in an exported file is worked out and checked by a test |
 
 ## Not included
 
@@ -232,6 +263,8 @@ Each installation serves one company, so there is no `accounts` table.
 | Prepaid blocks of hours | Has no monthly cycle, so it needs its own rules |
 | Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |
-| Live timer, client login, emailed invoices, online payment | Convenience, not needed to bill correctly |
+| Live timer, emailed invoices, online payment | Convenience, not needed to bill correctly |
+| Credit notes | A wrong invoice is voided and issued again |
+| Codes, passkeys or SSO for clients' contacts | They sign in with a password |
 | Cost and profit reports | Needs salary data and tighter access rules |
 | Several currencies | GBP only |

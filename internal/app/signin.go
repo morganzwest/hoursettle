@@ -43,7 +43,7 @@ type SignInOptions struct {
 // SignInOptions returns the ways to sign in that are turned on.
 func (a *App) SignInOptions(ctx context.Context) (SignInOptions, error) {
 	s, err := a.q.GetAuth(ctx)
-	o := SignInOptions{Password: s.PasswordOn, Passkeys: s.PasskeysOn}
+	o := SignInOptions{Password: s.PasswordOn, Passkeys: a.allowPasskeys(s)}
 	if s.OidcOn {
 		o.OIDC = &s.OidcName
 	}
@@ -90,7 +90,8 @@ type SAMLSettings struct {
 // AuthPanel is the settings, with what an admin needs to fill them in.
 type AuthPanel struct {
 	AuthSettings
-	HasKey        bool        `json:"hasKey"` // secrets can be stored
+	HasKey        bool        `json:"hasKey"`  // secrets can be stored
+	HasName       bool        `json:"hasName"` // the address suits passkeys
 	HasOIDCSecret bool        `json:"hasOidcSecret"`
 	SCIMTokenAt   *time.Time  `json:"scimTokenAt"`
 	URLs          AuthURLs    `json:"urls"`
@@ -131,7 +132,7 @@ func (a *App) AuthPanel(ctx context.Context) (AuthPanel, error) {
 	}
 	groups, err := a.SCIMGroups(ctx)
 	return AuthPanel{
-		AuthSettings: fromAuth(s), HasKey: a.vault != nil, HasOIDCSecret: s.OidcSecret != nil,
+		AuthSettings: fromAuth(s), HasKey: a.vault != nil, HasName: a.passkeys != nil, HasOIDCSecret: s.OidcSecret != nil,
 		SCIMTokenAt: s.ScimTokenAt, URLs: a.authURLs(), Groups: groups,
 	}, err
 }
@@ -354,7 +355,7 @@ func (a *App) Account(ctx context.Context, u User) (Account, error) {
 	}
 	out = Account{
 		HasPassword: row.PasswordHash != nil, Passkeys: []Passkey{},
-		AllowPasswords: settings.PasswordOn, AllowPasskeys: settings.PasskeysOn, AllowCodes: a.codes(settings),
+		AllowPasswords: settings.PasswordOn, AllowPasskeys: a.allowPasskeys(settings), AllowCodes: a.codes(settings),
 	}
 	for _, k := range keys {
 		out.Passkeys = append(out.Passkeys, Passkey{k.ID, k.Name, k.CreatedAt, k.LastUsedAt})

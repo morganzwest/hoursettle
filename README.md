@@ -10,6 +10,14 @@ Sales and customer success teams get their own dashboard of the clients they loo
 
 ![A sales team's dashboard: hours worked and billed each month, and a list of clients with the hours left on each](docs/team.png)
 
+Reports group hours any way you like, compare them with the period before, and export to Excel with working totals and charts.
+
+![A report of hours by client and project for each month, with a chart above it](docs/reports.png)
+
+Clients can have a portal under your own logo. You choose what each one sees: every entry or only totals, hours left, invoices, or none of it.
+
+![The client portal: hours left this period, invoices, and time for the month](docs/portal.png)
+
 ## Try it
 
 You need Docker.
@@ -28,6 +36,8 @@ Open <http://localhost:8080> and sign in with the password `hoursettle-demo`.
 | `nadia@example.com` | Member, leads Sales | See the team's clients, and choose who looks after each one. |
 | `maya@example.com` | Member, leads Customer Success | The same for a team that sees hours but no money. |
 | `sam@example.com` | Member | Log some time and watch the hours left change. |
+
+For the client portal, open <http://localhost:8080/portal> in a private window. `rhea@example.com` sees every entry and invoice. `ana@example.com` sees only totals.
 
 `docker compose -f compose.demo.yaml down` removes it all.
 
@@ -60,9 +70,28 @@ It also handles agreements that start or end partway through a month, terms that
 | **Member** | Their own time, their projects and the hours left on them | Their own time |
 | **Member on a team** | Also the team's dashboard and clients, and their fees and invoices if the team is allowed to see money | A team's lead chooses who looks after each client |
 | **Manager** | Every client, agreement and invoice | Clients, agreements, projects, teams, everyone's time and month end |
-| **Admin** | Everything | Also people, roles, company details and authentication |
+| **Admin** | Everything | Also people, roles, company details, the client portal and authentication |
+| **Client's contact** | In the portal only, what you have chosen to show their company | Their own password |
 
 The API enforces this. It leaves money out of its answers for anyone who may not see it, and treats a client out of someone's reach as if it did not exist.
+
+## Client portal
+
+Off until an admin turns it on, and then on only for the clients you choose. One set of choices covers every client, and any client can have its own:
+
+- Time: every entry, only totals, or none
+- Descriptions, names of your people, and time you do not charge for
+- Hours left on their agreements
+- Months that are still open, or only closed ones
+- Invoices, and Excel downloads
+
+A preview shows what a client sees. You add your logo, a colour and a welcome message.
+
+## Reports and Excel
+
+Reports cover time, agreements and invoices. Time can be grouped by client, project, person, agreement or date, two levels deep, with a column for each month or week. Reports can be saved and shared.
+
+An Excel export has up to 12 kinds of sheet, from hours for each client to unpaid invoices by age, and a sheet for each client that is ready to send. You choose the sheets and columns. Dates, hours and money are real values, so the file is ready for more work.
 
 ## Signing in
 
@@ -77,13 +106,9 @@ An admin sets this up on the Authentication page. Everything but passwords is op
 
 ## Use it for real
 
-1. Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`.
-2. Run `docker compose up --build -d`.
-3. Open <http://localhost:8080> and create your account. **Do this before anyone else can reach the site**, because the first account created becomes an admin.
-4. Put it behind a reverse proxy that provides HTTPS, then set `HOURSETTLE_URL` in `.env` to its `https://` address and run step 2 again.
-5. For authenticator codes or OpenID Connect, also set `HOURSETTLE_SECRET_KEY`. [.env.example](.env.example) says how.
+[Running Hoursettle](docs/RUNNING.md) covers installing it, HTTPS, backups and updates. An HTTPS server is included.
 
-Everything is stored in the `db` volume, so back that up, and keep a copy of `.env`. Invites and password resets are links you share yourself, so no email server is needed.
+Invites and password resets are links you share yourself, so no email server is needed.
 
 Each installation serves one company, in pounds. See [what it leaves out](docs/SCOPE.md#not-included).
 
@@ -117,7 +142,8 @@ After changing `internal/store/queries.sql` or a migration, run [sqlc](https://s
 |---|---|
 | [`internal/billing`](internal/billing) | The calculation, with no database or HTTP. [Its tests](internal/billing/settle_test.go) are a good place to start. |
 | [`internal/app`](internal/app) | The rules: closing months, invoices, who sees what, signing in |
-| [`internal/httpapi`](internal/httpapi) | Routes, sessions, access checks and SCIM |
+| [`internal/httpapi`](internal/httpapi) | Routes, sessions, access checks, SCIM and exports |
+| [`internal/workbook`](internal/workbook) | Writes Excel files |
 | [`internal/store`](internal/store) | SQL queries, and the Go that sqlc generates from them |
 | [`migrations`](migrations) | The database schema |
 | [`web`](web) | The Vue app, built into the Go program. Its components are [shadcn-vue](https://www.shadcn-vue.com). |

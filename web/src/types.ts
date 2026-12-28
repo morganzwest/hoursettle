@@ -89,6 +89,7 @@ export interface AuthSettings {
 
 export interface AuthPanel extends AuthSettings {
   hasKey: boolean
+  hasName: boolean
   hasOidcSecret: boolean
   scimTokenAt: string | null
   urls: { oidcRedirect: string; samlEntity: string; samlAnswer: string; scim: string }

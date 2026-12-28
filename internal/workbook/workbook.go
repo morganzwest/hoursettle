@@ -33,6 +33,15 @@ const (
 	Percent             // a share, worked out from two other columns
 )
 
+// right is whether it lines up on the right, as figures do.
+func (k Kind) right() bool {
+	switch k {
+	case Number, Hours, Money, PerHour, Percent:
+		return true
+	}
+	return false
+}
+
 // Column is one column of a table.
 type Column struct {
 	Title string
@@ -57,6 +66,7 @@ type Book struct {
 type style struct {
 	kind   Kind
 	weight string // "", "total", "title", "note", "big" or "link"
+	indent bool   // away from the figures before it
 }
 
 // New starts a file with one empty sheet. With clock, hours are shown as 7:30
@@ -86,10 +96,14 @@ func (b *Book) Write(w io.Writer) error {
 const accent = "1F4E79"
 
 func (b *Book) style(kind Kind, weight string) int {
+	return b.styled(style{kind: kind, weight: weight})
+}
+
+func (b *Book) styled(key style) int {
+	kind, weight := key.kind, key.weight
 	if kind == Serial && weight == "" {
-		weight = "serial"
+		key.weight = "serial"
 	}
-	key := style{kind, weight}
 	if id, ok := b.styles[key]; ok {
 		return id
 	}
@@ -124,7 +138,7 @@ func (b *Book) style(kind Kind, weight string) int {
 		s.Font.Bold = true
 		s.Border = []excelize.Border{{Type: "top", Color: "000000", Style: 1}}
 	case "title":
-		s.Font.Bold, s.Font.Size = true, 18
+		s.Font.Bold, s.Font.Size, s.Alignment.Vertical = true, 18, "bottom"
 	case "big":
 		s.Font.Bold = true
 		s.Alignment.Horizontal = "right"
@@ -134,10 +148,15 @@ func (b *Book) style(kind Kind, weight string) int {
 		s.Font.Color = "595959"
 	case "link":
 		s.Font.Color, s.Font.Underline = "0563C1", "single"
-	case "header":
+	case "header", "header right":
 		s.Font.Bold = true
-		s.Alignment.WrapText = true
-		s.Alignment.Vertical = "center"
+		s.Alignment.WrapText = true // and stays at the top, clear of the filter's button
+		if weight == "header right" {
+			s.Alignment.Horizontal = "right"
+		}
+	}
+	if key.indent {
+		s.Alignment.Horizontal, s.Alignment.Indent = "left", 1
 	}
 	id, err := b.file.NewStyle(s)
 	b.keep(err)
@@ -206,7 +225,7 @@ func clip(text string) string {
 	return text
 }
 
-var widths = map[Kind]float64{Text: 24, Long: 60, Number: 10, Serial: 10, Date: 13, Month: 12, Hours: 11, Money: 13, PerHour: 13, Percent: 11}
+var widths = map[Kind]float64{Text: 24, Long: 60, Number: 10, Serial: 10, Date: 13, Month: 12, Hours: 13, Money: 14, PerHour: 14, Percent: 12}
 
 // SheetName returns a name Excel will accept that is not already taken.
 func (b *Book) SheetName(want string) string {
@@ -259,15 +278,20 @@ func (b *Book) Table(sheet string, columns []Column, rows [][]any) string {
 		return sheet
 	}
 	place := map[string]int{}
-	header, styles := make([]any, len(columns)), make([]int, len(columns))
+	header, styles := make([]any, len(columns)), make([]style, len(columns))
 	for i, c := range columns {
 		place[c.Title] = i
-		header[i] = excelize.Cell{StyleID: b.style(Text, "header"), Value: c.Title}
-		styles[i] = b.style(c.Kind, "")
+		// Headings line up with what is under them.
+		styles[i] = style{kind: c.Kind, indent: !c.Kind.right() && i > 0 && columns[i-1].Kind.right()}
+		head := style{kind: Text, weight: "header", indent: styles[i].indent}
+		if c.Kind.right() {
+			head.weight = "header right"
+		}
+		header[i] = excelize.Cell{StyleID: b.styled(head), Value: c.Title}
 		b.keep(w.SetColWidth(i+1, i+1, cmp.Or(c.Width, widths[c.Kind])))
 	}
 	b.keep(w.SetPanes(&excelize.Panes{Freeze: true, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft"}))
-	b.keep(w.SetRow("A1", header, excelize.RowOpts{Height: 32}))
+	b.keep(w.SetRow("A1", header, excelize.RowOpts{Height: 48}))
 
 	totals := make([]float64, len(columns))
 	line := func(row int, values []any, weight string) {
@@ -277,10 +301,9 @@ func (b *Book) Table(sheet string, columns []Column, rows [][]any) string {
 			return n
 		}
 		for i, c := range columns {
-			out := excelize.Cell{StyleID: styles[i], Value: values[i]}
-			if weight != "" {
-				out.StyleID = b.style(c.Kind, weight)
-			}
+			look := styles[i]
+			look.weight = weight
+			out := excelize.Cell{StyleID: b.styled(look), Value: values[i]}
 			if c.Kind == Percent || c.Kind == PerHour {
 				of, by := place[c.Of], place[c.By]
 				hours := ""
@@ -395,10 +418,10 @@ func (b *Book) Cover(sheet string, c Cover) {
 		b.keep(f.SetCellStyle(sheet, cell(column, row), cell(column, row), s))
 	}
 	off := false
-	portrait, a4, wide, tall, fit := "portrait", 9, 1, 0, true
+	portrait, a4, wide, fit := "portrait", 9, 1, true
 	b.keep(f.SetSheetView(sheet, 0, &excelize.ViewOptions{ShowGridLines: &off}))
 	b.keep(f.SetSheetProps(sheet, &excelize.SheetPropsOptions{FitToPage: &fit}))
-	b.keep(f.SetPageLayout(sheet, &excelize.PageLayoutOptions{Size: &a4, Orientation: &portrait, FitToWidth: &wide, FitToHeight: &tall}))
+	b.keep(f.SetPageLayout(sheet, &excelize.PageLayoutOptions{Size: &a4, Orientation: &portrait, FitToWidth: &wide, FitToHeight: &wide}))
 	b.keep(f.SetColWidth(sheet, "A", "A", 30))
 	b.keep(f.SetColWidth(sheet, "B", "D", 16))
 	b.keep(f.SetColWidth(sheet, "E", "H", 12))
@@ -406,14 +429,14 @@ func (b *Book) Cover(sheet string, c Cover) {
 	row := 1
 	extension := map[string]string{"image/png": ".png", "image/jpeg": ".jpg"}[c.Type]
 	if len(c.Logo) > 0 && extension != "" {
-		b.keep(f.SetRowHeight(sheet, row, 44))
+		b.keep(f.SetRowHeight(sheet, row, 52))
 		b.keep(b.picture(sheet, c.Logo, extension, c.Company))
 	} else {
 		set(1, row, c.Company, b.style(Text, "note"))
 	}
 	row++
 	set(1, row, c.Title, b.style(Text, "title"))
-	b.keep(f.SetRowHeight(sheet, row, 28))
+	b.keep(f.SetRowHeight(sheet, row, 36))
 	for _, line := range c.Lines {
 		row++
 		set(1, row, line, b.style(Text, "note"))
@@ -423,7 +446,7 @@ func (b *Book) Cover(sheet string, c Cover) {
 		set(1, row, x.Label, b.style(Text, ""))
 		set(2, row, x.Value, b.style(x.Kind, "big"))
 		if x.Note != "" {
-			set(3, row, x.Note, b.style(Text, "note"))
+			set(3, row, x.Note, b.styled(style{kind: Text, weight: "note", indent: true}))
 		}
 		row++
 	}
@@ -464,11 +487,16 @@ func (b *Book) chart(sheet string, s Series, row int) int {
 	b.keep(f.SetCellStyle(sheet, cell(1, row), cell(1, row), b.style(Text, "heading")))
 	top := row + 1
 	const height = 17
-	first := top + height
-	head := b.style(Text, "header")
+	first := top + height + 1
 	b.keep(f.SetCellStr(sheet, cell(1, first), s.Axis))
-	b.keep(f.SetCellStyle(sheet, cell(1, first), cell(1+len(s.Parts), first), head))
+	b.keep(f.SetCellStyle(sheet, cell(1, first), cell(1, first), b.style(Text, "header")))
+	b.keep(f.SetCellStyle(sheet, cell(2, first), cell(1+len(s.Parts), first), b.style(Text, "header right")))
 	last := first + len(s.Names)
+	// Programs disagree on how tall a row is unless told, and the chart lies on
+	// top of the rows, so it would cover the figures under it.
+	for r := row; r <= last; r++ {
+		b.keep(f.SetRowHeight(sheet, r, 15))
+	}
 	quoted := "'" + strings.ReplaceAll(sheet, "'", "''") + "'!"
 	span := func(column int) string {
 		return fmt.Sprintf("%s$%s$%d:$%s$%d", quoted, letter(column), first+1, letter(column), last)
@@ -496,10 +524,12 @@ func (b *Book) chart(sheet string, s Series, row int) int {
 	if s.Kind == Hours && b.clock {
 		format = "[h]"
 	}
+	ink := excelize.Font{Color: "595959", Size: 9}
 	b.keep(f.AddChart(sheet, cell(1, top), &excelize.Chart{
 		Type: excelize.ColStacked, Series: series, Legend: excelize.ChartLegend{Position: legend}, GapWidth: &gap,
-		Dimension: excelize.ChartDimension{Width: 640, Height: height*20 - 10},
-		YAxis:     excelize.ChartAxis{MajorGridLines: true, NumFmt: excelize.ChartNumFmt{CustomNumFmt: format}},
+		Dimension: excelize.ChartDimension{Width: 640, Height: height*20 - 30},
+		XAxis:     excelize.ChartAxis{Font: ink},
+		YAxis:     excelize.ChartAxis{Font: ink, MajorGridLines: true, NumFmt: excelize.ChartNumFmt{CustomNumFmt: format}},
 	}))
 	return last + 1
 }
