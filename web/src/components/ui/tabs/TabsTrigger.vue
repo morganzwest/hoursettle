@@ -12,7 +12,7 @@ const delegatedProps = reactiveOmit(props, 'class')
 
 const forwardedProps = useForwardProps(delegatedProps)
 
-// Without its default, Enter does not also press whatever opening a tab moves
+// Opened here, without the default, so that Enter does not also press what that moves
 // focus to, such as a question about changes that are not saved.
 
 // On a phone the chosen one can be out of sight, at the end of a long row.
@@ -35,7 +35,7 @@ onMounted(() => watch(root.modelValue, (now) => {
       props.class,
     )"
     v-bind="forwardedProps"
-    @keydown.enter.prevent
+    @keydown.enter.prevent="root.changeModelValue(props.value)"
   >
     <slot />
   </TabsTrigger>
