@@ -14,7 +14,7 @@ Make a key under **Connections**, **API keys**. Choose what it may do, and give 
 | Time | Time, and people's names | Logging, changing and deleting it |
 | Agreements and invoices | Both, and how clients pay | Marking invoices as paid, not paid or void |
 
-Without the last one, a key never receives an amount, a rate or an agreement. No key can change where invoices are sent, what a project is billed under, or anything about people, signing in, settings or other keys.
+Without the last one, a key never receives an amount, a rate or an agreement. A program that logs time usually needs to see clients and projects too, to find the numbers of projects. No key can change where invoices are sent, what a project is billed under, or anything about people, signing in, settings or other keys.
 
 ### Requests
 
@@ -27,15 +27,15 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 - Bodies and replies are JSON. A list comes inside an object, such as `{"clients": […]}`.
 - Money is in whole pence, time in whole minutes, dates are `2026-03-31` and months are `2026-03`.
 - Adding something answers with its number: `{"id": 12}`. Changing something answers 204, with nothing in it.
-- `PATCH` changes only the fields you send. A field that Hoursettle does not know is refused, so a mistake is noticed.
+- `PATCH` changes only the fields you send. A field or a filter that Hoursettle does not know is refused, so a mistake is noticed.
 - More fields may be added to replies. None will be taken away or change their meaning.
 
 | Request | What it does |
 |---|---|
 | `GET /v1/clients` | Every client |
 | `GET /v1/clients/{id}` | One client |
-| `POST /v1/clients` | Adds one: `name`, and if you like `contactName`, `contactEmail`, `address` |
-| `PATCH /v1/clients/{id}` | Changes those, or `active` |
+| `POST /v1/clients` | Adds one: `name`, and if you like `contactName`, `contactEmail`, `address`. Invoices go to `contactEmail` until a person enters another address. |
+| `PATCH /v1/clients/{id}` | Changes those, or `active`. If the client has no email address yet, a person has to enter the first one. If you change it, invoices still go to the old one, until a person changes that. |
 | `GET /v1/projects` | Every project |
 | `GET /v1/projects/{id}` | One project |
 | `POST /v1/projects` | Adds one: `name`, and if you like `clientId` and `peopleIds`. A person chooses what it is billed under. |
@@ -50,7 +50,64 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/invoices/{id}` | One invoice, with its lines and what it is for |
 | `PUT /v1/invoices/{id}/status` | Marks it: `{"status": "paid"}`, `issued` for not paid, or `void` |
 
-Time logged with a key follows the same rules as time a person logs. They have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`.
+Time logged with a key follows the same rules as time a person logs. Members have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`.
+
+### Replies
+
+One of each, as `GET` sends them. A field with nothing in it is `null` or `""`.
+
+A client. The last three are only there for a key that may see agreements and invoices. `paymentDays` is `null` for the company's usual.
+
+```json
+{
+  "id": 4, "name": "Alder and Finch", "contactName": "Rosa Finch", "contactEmail": "rosa@alder.example",
+  "address": "9 Court Street\nYork", "active": true,
+  "reference": "PO-1182", "invoiceEmail": "", "paymentDays": null
+}
+```
+
+A project. `clientId` is `null` for internal work. `agreementId` is what it is billed under, for a key that may see agreements. Without that, `billable` still says whether time on it can be billed.
+
+```json
+{ "id": 2, "name": "Website", "clientId": 4, "billable": true, "active": true, "peopleIds": [3, 4], "agreementId": 5 }
+```
+
+A person. Somebody who has left has `active` as `false`.
+
+```json
+{ "id": 2, "name": "Grace Holt", "active": true }
+```
+
+Time. `countsIn` is the month it is billed in. `locked` means that month is closed, so the entry cannot be changed.
+
+```json
+{
+  "id": 29, "personId": 3, "projectId": 2, "clientId": 4, "date": "2026-12-28", "countsIn": "2026-12",
+  "minutes": 45, "description": "Checked the backups", "billable": true, "locked": false
+}
+```
+
+An agreement. `kind` is `payg`, `retainer`, `monthly`, `rollover`, `averaged` or `fixed`. `lastClosedMonth` is `null` if none is. `fixedFeePence` is only for `fixed`. `terms` are its figures from a date onwards.
+
+```json
+{
+  "id": 5, "clientId": 4, "name": "Care plan", "kind": "monthly", "start": "2026-07-01", "end": null,
+  "lastClosedMonth": "2026-11", "fixedFeePence": null,
+  "terms": [{ "from": "2026-07-01", "monthlyFeePence": 76000, "allowanceMinutes": 480, "overageRatePence": 9500 }]
+}
+```
+
+An invoice. `number`, `issuedOn` and `dueOn` are `null` for a draft, and `paidOn` until it is paid. A rate of 2000 is 20%. `for` and `lines` are only there when you ask for one invoice. `month` is `null` for a fixed price, and a line with an amount below zero is a discount.
+
+```json
+{
+  "id": 12, "number": 112, "status": "issued", "clientId": 5, "clientName": "Brightwater",
+  "for": [{ "agreementId": 6, "month": "2026-10" }],
+  "issuedOn": "2026-11-01", "dueOn": "2026-12-01", "paidOn": null, "reference": "",
+  "lines": [{ "description": "Monthly fee, October 2026", "amountPence": 42000 }],
+  "subtotalPence": 42000, "taxRateBasisPoints": 2000, "taxPence": 8400, "totalPence": 50400
+}
+```
 
 Everything a key changes is in the activity log, under the name of the key.
 
@@ -108,4 +165,4 @@ To do it yourself:
 - Answer with any status from 200 to 299 within ten seconds, and do slow work afterwards. Hoursettle does not read the answer or follow redirects.
 - Anything else is tried again after 1 minute, 5 minutes, 30 minutes, 2 hours, 6 hours and 12 hours.
 - A message can arrive twice, or after a later one. Remember each `webhook-id`, and ask the API how things stand now.
-- The last 30 days of messages are listed for each address, with what came back. Any of them can be sent again.
+- The last 30 days of messages are listed for each address, with what came back. Any of them can be sent again, and one that waits for its next try can be tried now.

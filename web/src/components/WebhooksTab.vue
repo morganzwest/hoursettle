@@ -68,9 +68,9 @@ watch(dialog, (now) => {
 const toggle = (e: string, on: boolean) => (form.events = all.filter((x) => (x === e ? on : form.events.includes(x))))
 
 const made = reactive({ open: false, secret: '' })
-const save = () =>
-  run(async () => {
-    if (!form.events.length) throw new Error('Choose at least one thing to tell it about.')
+const save = () => {
+  if (!form.events.length) return void (error.value = 'Choose at least one thing to tell it about.')
+  return run(async () => {
     const h = editing.value
     if (h) await api.put(`/webhooks/${h.id}`, form)
     else {
@@ -82,6 +82,7 @@ const save = () =>
     if (h) toast.success('Address saved')
     await reload()
   })
+}
 watch(() => made.open, (open) => {
   if (open) return
   made.secret = ''

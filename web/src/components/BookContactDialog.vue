@@ -55,7 +55,7 @@ watch(open, (now) => {
   found.value = undefined
   search.value = props.client
   void look()
-})
+}, { immediate: true })
 const type = () => {
   clearTimeout(timer)
   timer = setTimeout(look, 400)

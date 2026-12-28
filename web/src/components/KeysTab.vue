@@ -48,14 +48,15 @@ watch(adding, (now) => {
   error.value = ''
 })
 const made = reactive({ open: false, name: '', secret: '' })
-const make = () =>
-  run(async () => {
-    if (!permissions.value.length) throw new Error('Choose at least one thing it may see.')
+const make = () => {
+  if (!permissions.value.length) return void (error.value = 'Choose at least one thing it may see.')
+  return run(async () => {
     const { secret } = await api.post<{ secret: string }>('/keys', { name: form.name, permissions: permissions.value, lastDay: form.lastDay || null })
     Object.assign(made, { open: true, name: form.name, secret })
     adding.value = false
     await reload()
   })
+}
 watch(() => made.open, (open) => {
   if (open) return
   made.secret = ''
