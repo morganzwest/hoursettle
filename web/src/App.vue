@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { needsSignIn } from './api'
+import { keepFocus, needsSignIn } from './api'
 import AppDialog from './components/AppDialog.vue'
 import AppSidebar from './components/AppSidebar.vue'
 import { signOut, user } from './session'
@@ -13,6 +13,8 @@ import { theme } from './theme'
 
 const route = useRoute()
 const inside = computed(() => !!user.value && !!route.meta.scope)
+// What was pressed before it asked may have closed since.
+watch(needsSignIn, (on) => on || keepFocus())
 </script>
 
 <template>

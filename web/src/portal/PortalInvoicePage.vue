@@ -3,7 +3,7 @@ import { ArrowLeftIcon, DownloadIcon } from '@lucide/vue'
 import { computed, onScopeDispose, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
-import { api, useAction, useLoad, useWatching } from '../api'
+import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import ErrorNote from '../components/ErrorNote.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import { invoiceNumber, money } from '../format'
@@ -39,12 +39,15 @@ const { busy, error: failure, run } = useAction()
 async function pay() {
   if (busy.value) return
   // If a colleague was first, the page is out of date.
-  if (!(await run(async () => location.assign((await api.post<{ url: string }>(path + '/pay')).url)))) await loading.reload()
+  if (await run(async () => location.assign((await api.post<{ url: string }>(path + '/pay')).url))) return
+  await loading.reload()
+  keepFocus() // the button may have gone
 }
 </script>
 
 <template>
   <PortalLayout :title="inv ? `Invoice ${invoiceNumber(inv.number!)}` : 'Invoice'">
+    <h1 v-if="inv" tabindex="-1" class="sr-only">Invoice {{ invoiceNumber(inv.number!) }}</h1>
     <div class="mx-auto mb-3 flex max-w-3xl flex-wrap justify-between gap-2 print:hidden">
       <Button variant="ghost" as-child><RouterLink to="/portal"><ArrowLeftIcon />Back</RouterLink></Button>
       <div v-if="inv" class="flex flex-wrap gap-2">

@@ -184,6 +184,12 @@ func TestProfitPartwayThroughAPeriod(t *testing.T) {
 	priya.call("POST", path, closing("2026-03", 0, 120), 200)
 	w.expect("for hours before March", march(), 1)
 	w.expect("and after February", unsettled("2026-02", "2026-02"), 1)
+	d := desk{person: priya}
+	for _, i := range priya.get("/api/invoices").([]any) {
+		d.issue(str(at(i, "id")), 204)
+		d.mark(str(at(i, "id")), "void", 204)
+	}
+	w.expect("with its invoices voided", []any{march(), unsettled("2026-02", "2026-02")}, []any{1, 1})
 	priya.call("POST", "/api/agreements/"+agreement+"/reopen", nil, 204)
 	waived := closing("2026-03", 0, 120)
 	waived["waiveMinutes"], waived["reason"], waived["amountPence"] = 120, "Our mistake", 200_00

@@ -3183,7 +3183,8 @@ func (q *Queries) ListInvoiceLines(ctx context.Context, invoiceID int64) ([]Invo
 }
 
 const listInvoicePayments = `-- name: ListInvoicePayments :many
-SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE invoice_id = $1 AND (status IN ('processing', 'failed', 'paid') OR problem <> '' AND dealt_with_at IS NULL)
+ORDER BY created_at DESC
 `
 
 func (q *Queries) ListInvoicePayments(ctx context.Context, invoiceID *int64) ([]Payment, error) {

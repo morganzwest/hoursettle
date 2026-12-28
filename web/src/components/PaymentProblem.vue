@@ -25,7 +25,7 @@ const said = computed((): [string, string, string] => {
     case 'mismatch': return [`${a} arrived for`, 'and that is not what was asked for.', 'The invoice is as it was. Look at the payment in Stripe.']
     case 'unknown': return [`${a} arrived in Stripe for`, 'but there is no record of asking for it.', 'This can happen after going back to a backup. Find out in Stripe what it was for, then mark that invoice as paid.']
     case 'slow': return [`${a} for`, 'has been on its way for over two weeks.', `Look at it in Stripe. If it failed, ${then.value}`]
-    case 'unsure': return [`Nobody can tell whether ${a} arrived for`, 'as Hoursettle lost touch with Stripe while somebody had the payment page open.', 'Look in Stripe. If it arrived and the invoice is not marked as paid, mark it. Then say here that it is dealt with.']
+    case 'unsure': return [`Nobody can tell whether ${a} arrived for`, 'as Hoursettle lost touch with Stripe while somebody had the payment page open.', `Look in Stripe. ${found.value} If it is still on its way, leave this until it arrives or fails.`]
     case 'marked': return [`${a} for`, 'did not go through, but it is marked as paid.', 'If nothing else came, mark it as unpaid.']
     case 'failed': return [`${a} for`, 'did not go through.', props.payment.canPay ? 'Nothing was taken. The client can pay again, but only sees this in the portal, so you may want to tell them.' : 'Nothing was taken. Tell the client, and ask them to pay another way.']
   }
@@ -38,8 +38,15 @@ const then = computed(() => {
   if (!owed.value) return 'say so here. Nothing more is owed.'
   return `say so here, and ${props.payment.canPay ? 'the client can pay again' : 'ask the client to pay another way'}.`
 })
+/** What to do if money turns out to have come after all. */
+const found = computed(() => {
+  if (props.payment.invoiceStatus === 'paid') return 'The invoice is marked as paid. If this arrived as well as another payment, send one back.'
+  if (!owed.value) return 'If it arrived, send it back, as nothing is owed.'
+  return 'If it arrived, mark the invoice as paid.'
+})
 const unsure = computed(() => props.payment.problem === 'unsure')
 const sureOf = computed(() => {
+  if (unsure.value && !owed.value) return `${found.value} The invoice stays as it is.`
   if (unsure.value) return `If it arrived, mark the invoice as paid first. ${props.payment.canPay ? 'After this, the client can pay again.' : 'Otherwise it stays as it is.'}`
   const check = 'Check in Stripe first'
   if (props.payment.invoiceStatus === 'paid') return `${check}. The invoice stays marked as paid. If nothing else came, mark it as unpaid.`

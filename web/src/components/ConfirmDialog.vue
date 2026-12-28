@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { watch } from 'vue'
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
@@ -11,6 +12,7 @@ import ErrorNote from './ErrorNote.vue'
 const props = defineProps<{ title: string; description: string; confirm: string; destructive?: boolean; cancel?: string; action: () => Promise<unknown> }>()
 const open = defineModel<boolean>('open', { required: true })
 const { busy, error, run } = useAction()
+watch(open, (on) => on && (error.value = '')) // it is asked afresh
 const go = async () => {
   if ((await run(props.action)) || needsSignIn.value) open.value = false
 }

@@ -341,12 +341,8 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 		agreement int64
 		month     billing.Month
 	}
-	charged := map[key]billing.Pence{}
 	loose, issued := map[key]bool{}, map[int64]billing.Month{} // closed but not invoiced, and fixed prices that are
 	for _, x := range parts {
-		if x.Month != nil {
-			charged[key{x.AgreementID, monthOf(*x.Month)}] = billing.Pence(x.Charged)
-		}
 		switch {
 		case x.Month == nil && x.Status != Draft:
 			issued[x.AgreementID] = billing.DateOf(*x.IssuedOn).In()
@@ -364,6 +360,20 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 	outside, err := a.q.ListWorkedOutside(ctx, store.ListWorkedOutsideParams{FromMonth: p.From.First().Time(), ToMonth: p.To.First().Time()})
 	if err != nil {
 		return err
+	}
+	averaged := []int64{}
+	for _, l := range ledgers {
+		if l.row.Kind != Fixed && l.row.WindowMonths > 1 && l.row.BillOverage {
+			averaged = append(averaged, l.row.ID)
+		}
+	}
+	settlements, err := a.q.ListSettlementsOf(ctx, averaged)
+	if err != nil {
+		return err
+	}
+	settled := map[key]billing.Pence{} // for hours over, less what was waived
+	for _, s := range settlements {
+		settled[key{s.AgreementID, monthOf(s.Month)}] = billing.Pence(s.AmountPence)
 	}
 	for _, l := range ledgers {
 		if l.row.Kind == Fixed {
@@ -384,12 +394,12 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 				row(l.row.ClientID).Months++
 			}
 		}
-		if l.row.WindowMonths == 1 || !l.row.BillOverage {
+		if !slices.Contains(averaged, l.row.ID) {
 			continue
 		}
 		over := func(w billing.Window) bool {
 			if l.closed(w.Last) {
-				return charged[key{l.row.ID, w.Last}] > w.Months[len(w.Months)-1].Fee // some may be waived
+				return settled[key{l.row.ID, w.Last}] > 0
 			}
 			return w.Balance > 0
 		}

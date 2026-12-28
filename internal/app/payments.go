@@ -155,7 +155,7 @@ var (
 var (
 	errNoStripe = conflict("Stripe could not be reached. Try again in a few minutes.")
 	errBadKey   = conflict("Stripe does not accept the key. Copy it again, or make a new one.")
-	errKeyLost  = conflict("The saved key cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter it again.")
+	errKeyLost  = conflict("The saved key cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter the key and the signing secret again.")
 )
 
 // stripeFault turns a problem with Stripe into one that an admin can act on.
@@ -206,10 +206,9 @@ func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 	}
 	next := store.UpdateStripeSettingsParams{
 		Enabled: in.Enabled, ApiKey: old.ApiKey, WebhookSecret: old.WebhookSecret, KeyHint: old.KeyHint, Live: old.Live, HeardAt: old.HeardAt,
-		Problem: old.Problem,
 	}
-	if in.Key != "" || in.Secret != "" || in.Enabled {
-		next.Problem = "" // it is tried now
+	if !in.Enabled && in.Key == "" && shownByAnswer(old.Problem) {
+		next.Problem = old.Problem // nothing is tried now that would show it is over
 	}
 	if in.Secret != "" {
 		next.WebhookSecret, next.HeardAt = a.vault.seal(in.Secret, stripeSignUse), nil
@@ -239,10 +238,10 @@ func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 			if client, err = a.storedStripe(old); err != nil {
 				return errKeyLost
 			}
-			if in.Secret == "" {
-				if _, err := a.vault.open(old.WebhookSecret, stripeSignUse); err != nil {
-					return conflict("The saved signing secret cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter it again.")
-				}
+		}
+		if in.Secret == "" {
+			if _, err := a.vault.open(old.WebhookSecret, stripeSignUse); err != nil {
+				return conflict("The saved signing secret cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter it again.")
 			}
 		}
 		if in.Key != "" || in.Secret != "" || !old.Enabled || old.Problem != "" {
@@ -671,6 +670,15 @@ func (a *App) settlePayment(ctx context.Context, s stripe.Session, failed bool) 
 			p.Problem = "" // so it does know of it
 		}
 		waiting := p.Status == payCreating || p.Status == payOpen
+		if p.Status == payClosed && s.Status == "complete" && !s.Paid() && !failed {
+			// Somebody said that nothing came of it, but it is on its way. If
+			// another has begun since, there is only this one's end to wait for.
+			_, err := q.LockActivePayment(ctx, p.InvoiceID)
+			if waiting = errors.Is(err, pgx.ErrNoRows); !waiting {
+				return err
+			}
+			p.FinishedAt, p.DealtWithAt, p.DealtWithBy = nil, nil, ""
+		}
 		switch {
 		case p.Status == payPaid:
 			return nil

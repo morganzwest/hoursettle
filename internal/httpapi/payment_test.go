@@ -147,6 +147,15 @@ func TestOnlinePaymentIsOffUntilSetUp(t *testing.T) {
 
 	set(204, false, "", "")
 	silent("once it is off again")
+
+	// Both are lost with the server's secret key, so one alone is not enough.
+	if _, err := w.pool.Exec(t.Context(), "UPDATE stripe_settings SET webhook_secret = 'unreadable'"); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("signing secret lost", strings.Contains(set(409, true, fakestripe.LiveKey, ""), "HOURSETTLE_SECRET_KEY has changed"), true)
+	w.expect("still off", at(priya.get("/api/online-payment"), "enabled"), false)
+	set(204, true, fakestripe.LiveKey, fakestripe.Secret)
+	set(204, false, "", "")
 	// It takes a recent sign-in.
 	w.now = w.now.Add(time.Hour)
 	set(403, true, "", "")
@@ -484,11 +493,18 @@ func TestAPageThatCannotBeFollowed(t *testing.T) {
 	w.work()
 	off := obj{"enabled": false, "key": "", "webhookSecret": ""}
 	priya.call("PUT", "/api/online-payment", off, 204)
-	w.expect("known at once", strings.Contains(str(at(priya.get("/api/payment-status"), "unfollowed")), "does not accept the key"), true)
+	unfollowed := func(when string) {
+		t.Helper()
+		w.expect(when, strings.Contains(str(at(priya.get("/api/payment-status"), "unfollowed")), "does not accept the key"), true)
+	}
+	unfollowed("known at once")
+	priya.call("PUT", "/api/online-payment", obj{"enabled": false, "key": "", "webhookSecret": fakestripe.Secret}, 204)
+	unfollowed("a new signing secret shows nothing about the key")
 	w.expect("it could still be paid", priya.problems(), []string{})
 	w.now = w.now.Add(26 * time.Hour)
 	w.work()
 	w.expect("told", priya.problems(), []string{"unsure"})
+	w.expect("on the invoice too", at(priya.get("/api/invoices/"+invoice+"/payments"), 0, "problem"), "unsure")
 	id := at(priya.get("/api/payment-status"), "payments", 0, "id").(string)
 	off["remove"] = true
 	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
@@ -505,6 +521,39 @@ func TestAPageThatCannotBeFollowed(t *testing.T) {
 	w.now = w.now.Add(26 * time.Hour)
 	w.work()
 	w.expect("it closed by itself", priya.problems(), []string{})
+}
+
+// Somebody says that nothing came of a payment, and then it turns out to be on
+// its way.
+func TestASlowPaymentThatWasGivenUp(t *testing.T) {
+	for name, again := range map[string]bool{"nothing since": false, "another begun since": true} {
+		t.Run(name, func(t *testing.T) {
+			w, priya, rhea, _, invoice := owing(t)
+			rhea.pay(invoice)
+			first := w.stripe.Last()
+			w.stripe.Revoke(true)
+			w.now = w.now.Add(26 * time.Hour)
+			w.work()
+			id := at(priya.get("/api/payment-status"), "payments", 0, "id").(string)
+			priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": "unsure"}, 204)
+			w.stripe.Revoke(false)
+			if again {
+				rhea.call("POST", "/api/portal/login", obj{"email": "rhea@example.com", "password": password}, 200)
+				rhea.pay(invoice)
+			}
+			w.stripe.Pay(first, "rhea@example.com", true)
+			w.event(first, "completed")
+			w.expect("on its way", at(priya.get("/api/invoices/"+invoice), "arriving") == true, !again)
+			if !again {
+				rhea.call("POST", "/api/portal/login", obj{"email": "rhea@example.com", "password": password}, 200)
+				rhea.call("POST", "/api/portal/invoices/"+invoice+"/pay", nil, 409)
+			}
+			w.stripe.Set(first, obj{"payment_status": "paid"})
+			w.event(first, "async_payment_succeeded")
+			w.expect("paid", priya.invoiceStatus(invoice), "paid")
+			w.expect("nothing to look at", priya.problems(), []string{})
+		})
+	}
 }
 
 // A slow payment fails after a manager has marked the invoice as paid.

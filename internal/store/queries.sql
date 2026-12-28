@@ -1058,7 +1058,8 @@ SELECT EXISTS (SELECT 1 FROM payments p, stripe_settings s
     WHERE p.status IN ('processing', 'paid') AND greatest(p.processing_at, p.finished_at) > s.heard_at + interval '1 minute' AND greatest(p.processing_at, p.finished_at) < sqlc.arg(before)::timestamptz);
 
 -- name: ListInvoicePayments :many
-SELECT * FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC;
+SELECT * FROM payments WHERE invoice_id = $1 AND (status IN ('processing', 'failed', 'paid') OR problem <> '' AND dealt_with_at IS NULL)
+ORDER BY created_at DESC;
 
 -- What became of the last attempt to pay each invoice, leaving out pages that
 -- nobody used.

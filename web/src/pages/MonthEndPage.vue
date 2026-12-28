@@ -176,7 +176,7 @@ const close = (i: MonthEndItem) =>
                 <Button v-if="waive.on" type="button" variant="outline" @click="waive.on = false">Charge it after all</Button>
                 <Button v-else-if="i.window.billedMinutes && hasChart(i)" type="button" variant="outline" @click="startWaiving(i)">Waive overage</Button>
               </div>
-              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.<template v-if="i.window.settled && i.requests.some((r) => r.status === 'waiting')"> {{ i.agreement.clientName }} can then no longer answer.</template></p>
+              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.<template v-if="i.window.settled && i.requests.some((r) => r.status === 'waiting')">{{ ` ${i.agreement.clientName} can then no longer answer.` }}</template></p>
             </form>
           </div>
         </div>

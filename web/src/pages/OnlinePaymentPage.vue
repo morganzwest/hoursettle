@@ -68,7 +68,7 @@ const status = computed(() => {
       <CircleAlertIcon /><AlertTitle>{{ panel.portalOff ? 'Clients cannot see their invoices' : 'Most clients cannot see their invoices' }}</AlertTitle>
       <AlertDescription>{{ panel.portalOff ? 'They pay in the client portal, which is off.' : 'They pay in the client portal, which does not show invoices unless a client has settings of its own.' }} <RouterLink to="/client-portal">Open portal settings</RouterLink></AlertDescription>
     </Alert>
-    <Alert v-else-if="!panel.enabled && panel.problem && panel.unfinished" class="mb-3"><CircleAlertIcon /><AlertTitle>Payments made before cannot be followed</AlertTitle><AlertDescription>{{ panel.problem }}</AlertDescription></Alert>
+    <Alert v-else-if="!panel.enabled && panel.problem && panel.unfinished" class="mb-3"><CircleAlertIcon /><AlertTitle>Payments made before cannot be followed</AlertTitle><AlertDescription>{{ panel.problem }} {{ panel.unfinished === 1 ? 'One payment is' : `${panel.unfinished} payments are` }} not finished. If that lasts, {{ panel.unfinished === 1 ? 'it is' : 'they are' }} listed under <RouterLink to="/invoices">Invoices</RouterLink>, where a manager can say what became of {{ panel.unfinished === 1 ? 'it' : 'them' }}. The keys can be removed after that.</AlertDescription></Alert>
     <Alert v-if="panel.enabled && panel.missed" class="mb-3"><CircleAlertIcon /><AlertTitle>Stripe has stopped sending messages</AlertTitle><AlertDescription>Something was paid since the last one, and none came about it. Check the address and the signing secret of the webhook in Stripe. Until then, a payment that fails after some days is only noticed after two weeks.</AlertDescription></Alert>
     <div class="grid items-start gap-3 lg:grid-cols-2">
       <Card>
@@ -90,7 +90,7 @@ const status = computed(() => {
           <ol class="space-y-4">
             <li>
               <h3 class="font-medium">1. Make a key</h3>
-              <p class="text-muted-foreground">In Stripe, find API keys and create a restricted key. Give it Write for Checkout Sessions and nothing else.</p>
+              <p class="text-muted-foreground">In Stripe, find API keys and create a restricted key. Give it Write for Checkout Sessions and nothing else. Stripe shows it only once, so keep it somewhere safe until it is saved here.</p>
             </li>
             <li class="space-y-2">
               <div>
