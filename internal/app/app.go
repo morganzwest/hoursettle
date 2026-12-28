@@ -51,6 +51,8 @@ type App struct {
 	webhooks       *http.Client
 	anyAddress     bool   // webhooks can go to this computer, for tests
 	booksAt        string // a stand-in for Xero and QuickBooks, for tests
+	renewing       sync.Mutex
+	importing      chan struct{} // holds one for each file being read
 }
 
 // Options are the settings that come from the server's environment.
@@ -104,7 +106,7 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
 		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1), asked: make(chan struct{}, 1),
 		drawing: make(chan struct{}, 2), connectionsOff: o.ConnectionsOff, connecting: newConnecting(),
-		webhooks: webhooks, anyAddress: o.Webhooks != nil, booksAt: o.BooksAt,
+		webhooks: webhooks, anyAddress: o.Webhooks != nil, booksAt: o.BooksAt, importing: make(chan struct{}, 2),
 	}, nil
 }
 

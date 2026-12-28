@@ -56,30 +56,6 @@ func (a *App) queueBook(ctx context.Context, q *store.Queries, id int64) error {
 // addClient is set, its client is added there if there is no contact with that
 // name.
 func (a *App) SendToBooks(ctx context.Context, id int64, addClient bool) error {
-	return a.sendToBooks(ctx, id, func(_ *store.Queries, p *store.QueueBookInvoiceParams, _ store.Invoice) error {
-		p.AddClient = addClient
-		return nil
-	})
-}
-
-// ChooseBookContact says who an invoice's client is in the accounts, now and
-// from now on. If the invoice is not there yet, it is sent.
-func (a *App) ChooseBookContact(ctx context.Context, id int64, contact books.Contact) error {
-	if err := text(&contact.ID, "a contact", 100); err != nil {
-		return err
-	}
-	if err := text(&contact.Name, "the contact's name", 500); err != nil {
-		return err
-	}
-	return a.sendToBooks(ctx, id, func(q *store.Queries, p *store.QueueBookInvoiceParams, inv store.Invoice) error {
-		if err := q.PutBookContact(ctx, store.PutBookContactParams{BookID: p.BookID, ClientID: inv.ClientID, RemoteID: contact.ID, Name: contact.Name}); err != nil {
-			return err
-		}
-		return a.record(ctx, q, AreaBilling, "Matched the client %s to %s in the accounts", inv.BuyerName, contact.Name)
-	})
-}
-
-func (a *App) sendToBooks(ctx context.Context, id int64, before func(*store.Queries, *store.QueueBookInvoiceParams, store.Invoice) error) error {
 	if a.connectionsOff {
 		return errOffHere
 	}
@@ -104,17 +80,60 @@ func (a *App) sendToBooks(ctx context.Context, id int64, before func(*store.Quer
 		} else if book.Account == "" {
 			return conflict("An admin has to choose where sales go in %s first.", books.Name(r.Provider))
 		}
-		if full, err := a.invoice(ctx, inv); err != nil {
+		if sheet, err := loadSheet(ctx, q, inv); err != nil {
 			return err
-		} else if full.Total <= 0 {
+		} else if sheet.subtotal() == 0 {
 			return conflict("This invoice is for nothing, so it does not need to go to the accounts.")
 		}
-		p := store.QueueBookInvoiceParams{BookID: *r.BookID, InvoiceID: id, NextAt: a.now()}
-		if err := before(q, &p, inv); err != nil {
+		return q.QueueBookInvoice(ctx, store.QueueBookInvoiceParams{BookID: *r.BookID, InvoiceID: id, NextAt: a.now(), AddClient: addClient})
+	})
+}
+
+// ChooseBookContact says who an invoice's client is in the accounts, from now
+// on. Any of theirs that waited for that are sent. The book is the one that the
+// contact is from.
+func (a *App) ChooseBookContact(ctx context.Context, id, book int64, contact books.Contact) error {
+	if a.connectionsOff {
+		return errOffHere
+	}
+	if err := text(&contact.ID, "a contact", 100); err != nil {
+		return err
+	}
+	if err := text(&contact.Name, "the contact's name", 500); err != nil {
+		return err
+	}
+	defer a.connecting.wake()
+	return a.tx(ctx, func(q *store.Queries) error {
+		inv, err := q.LockInvoice(ctx, id)
+		if err != nil {
+			return missing(err, "invoice")
+		}
+		r, err := q.ShareAccounting(ctx)
+		if err != nil {
 			return err
 		}
-		return q.QueueBookInvoice(ctx, p)
+		if r.BookID == nil || *r.BookID != book {
+			return errOtherBooks
+		}
+		client, err := q.GetClient(ctx, inv.ClientID)
+		if err != nil {
+			return err
+		}
+		if err := a.matchContact(ctx, q, book, client.ID, contact); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaBilling, "Matched the client %s to %s in the accounts", client.Name, contact.Name)
 	})
+}
+
+var errOtherBooks = conflict("The connection to Xero or QuickBooks has changed meanwhile. Look again.")
+
+// matchContact remembers who a client is there, and sends what waited for it.
+func (a *App) matchContact(ctx context.Context, q *store.Queries, book, client int64, contact books.Contact) error {
+	if err := q.PutBookContact(ctx, store.PutBookContactParams{BookID: book, ClientID: client, RemoteID: contact.ID, Name: contact.Name}); err != nil {
+		return err
+	}
+	return q.RequeueForContact(ctx, store.RequeueForContactParams{BookID: book, ClientID: client, NextAt: a.now()})
 }
 
 // BookContacts searches the contacts there.
@@ -173,7 +192,7 @@ func (a *App) keepBooks(ctx context.Context) error {
 		var item store.BookInvoice
 		item, err = a.q.ClaimBookInvoice(ctx, store.ClaimBookInvoiceParams{BookID: l.book.ID, Now: a.now(), Until: a.now().Add(bookLease)})
 		if noRows(err) {
-			return l.fine(ctx)
+			return nil
 		} else if err != nil {
 			return err
 		}
@@ -302,7 +321,7 @@ func (l *link) see(ctx context.Context, id int64, there books.Remote, read time.
 		switch {
 		case p.Seen == books.Voided && b.Seen != books.Voided:
 			reason = "Invoice %04d to %s was voided or deleted there. It is not voided here"
-		case p.Seen == books.Unpaid && p.PaidPence > b.PaidPence:
+		case p.Seen == books.Unpaid && p.PaidPence > 0 && (p.PaidPence != b.PaidPence || b.Seen == books.Paid):
 			reason = "Invoice %04d to %s has been paid in part there. Nothing changes here"
 		}
 		if reason == "" {
@@ -330,7 +349,7 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 	move := func(state, problem, remedy string, wait time.Duration) error {
 		_, err := a.q.MoveBookInvoice(ctx, store.MoveBookInvoiceParams{
 			BookID: item.BookID, InvoiceID: item.InvoiceID, Attempts: item.Attempts, State: state, Problem: problem, Remedy: remedy,
-			NextAt: a.now().Add(wait), AskedAt: item.AskedAt,
+			NextAt: a.now().Add(wait), AskedAt: item.AskedAt, AskedContact: item.AskedContact,
 		})
 		return err
 	}
@@ -417,9 +436,9 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 		if r, err := q.ShareAccounting(ctx); err != nil || r.Connection != l.row.Connection {
 			return err
 		}
-		item.AskedAt = new(a.now())
+		item.AskedAt, item.AskedContact = new(a.now()), contact
 		n, err := q.MoveBookInvoice(ctx, store.MoveBookInvoiceParams{
-			BookID: item.BookID, InvoiceID: item.InvoiceID, Attempts: item.Attempts, State: bookSending, NextAt: a.now().Add(time.Minute), AskedAt: item.AskedAt,
+			BookID: item.BookID, InvoiceID: item.InvoiceID, Attempts: item.Attempts, State: bookSending, NextAt: a.now().Add(time.Minute), AskedAt: item.AskedAt, AskedContact: contact,
 		})
 		went = n == 1
 		return err
@@ -429,9 +448,13 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 	}
 	item.State = bookSending
 	there, err := ask(ctx, l, func(s books.Session) (books.Remote, error) { return l.service.Create(ctx, s, want, rand.Text()) })
+	if err != nil && !books.IsReason(err, books.Unclear) && !books.IsReason(err, books.Taken) {
+		// It was certainly not made, so one that turns up later is not ours.
+		item.State, item.AskedAt, item.AskedContact = bookWaiting, nil, ""
+	}
 	switch {
 	case err == nil:
-		return l.arrived(ctx, item, there)
+		return l.arrived(ctx, item, there, full.Total)
 	case books.IsReason(err, books.Refused):
 		return move(bookStopped, err.Error(), "", 0)
 	case books.IsReason(err, books.Taken):
@@ -441,6 +464,7 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 		} else if done {
 			return nil
 		}
+		item.AskedAt, item.AskedContact = nil, ""
 		return move(bookStopped, l.name()+" says that the number "+want.Number+" is used already, perhaps by an invoice that was deleted there. "+numberAdvice, "", 0)
 	case books.IsReason(err, books.Unclear):
 		if e := move(bookSending, err.Error()+" Hoursettle is finding out whether the invoice is there.", "", time.Minute); e != nil {
@@ -448,8 +472,6 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 		}
 		return err
 	}
-	// It never got there.
-	item.State = bookWaiting
 	return later(err)
 }
 
@@ -492,7 +514,7 @@ func (l *link) contact(ctx context.Context, item store.BookInvoice, inv store.In
 		}
 		found = []books.Contact{added}
 	}
-	return found[0].ID, "", a.q.PutBookContact(ctx, store.PutBookContactParams{BookID: item.BookID, ClientID: inv.ClientID, RemoteID: found[0].ID, Name: found[0].Name})
+	return found[0].ID, "", a.tx(ctx, func(q *store.Queries) error { return a.matchContact(ctx, q, item.BookID, inv.ClientID, found[0]) })
 }
 
 // find looks for an invoice by its number. It reports whether that settles it:
@@ -508,12 +530,16 @@ func (l *link) find(ctx context.Context, item store.BookInvoice, want books.Invo
 	if len(found) == 0 {
 		return false, nil
 	}
+	contact := want.Contact
+	if item.AskedAt != nil {
+		contact = item.AskedContact // somebody may have chosen another since
+	}
 	for _, r := range found {
-		same := r.Status != books.Draft && r.Contact.ID == want.Contact && r.Issued == want.Issued && r.Due == want.Due && r.Currency == "GBP"
+		same := r.Status != books.Draft && r.Contact.ID == contact && r.Issued == want.Issued && r.Due == want.Due && r.Currency == "GBP"
 		// One that was asked for from here is this one, even if the service
 		// worked out another total. The page says so.
 		if same && (r.Total == total || item.AskedAt != nil) {
-			return true, l.arrived(ctx, item, r)
+			return true, l.arrived(ctx, item, r, total)
 		}
 	}
 	r := found[0]
@@ -525,7 +551,7 @@ func (l *link) find(ctx context.Context, item store.BookInvoice, want books.Invo
 }
 
 // arrived notes that an invoice is there.
-func (l *link) arrived(ctx context.Context, item store.BookInvoice, there books.Remote) error {
+func (l *link) arrived(ctx context.Context, item store.BookInvoice, there books.Remote, total billing.Pence) error {
 	a := l.app
 	n := int64(0)
 	err := a.tx(ctx, func(q *store.Queries) error {
@@ -534,7 +560,7 @@ func (l *link) arrived(ctx context.Context, item store.BookInvoice, there books.
 			return err
 		}
 		n, err = q.BookInvoiceSent(ctx, store.BookInvoiceSentParams{
-			BookID: item.BookID, InvoiceID: item.InvoiceID, Attempts: item.Attempts, RemoteID: &there.ID, TotalPence: new(int64(there.Total)),
+			BookID: item.BookID, InvoiceID: item.InvoiceID, Attempts: item.Attempts, RemoteID: &there.ID, TotalPence: new(int64(there.Total)), OurPence: new(int64(total)),
 		})
 		if err != nil || n == 0 {
 			return err // somebody else has taken it over, and will find it
@@ -547,10 +573,42 @@ func (l *link) arrived(ctx context.Context, item store.BookInvoice, there books.
 	return l.see(ctx, item.InvoiceID, there, a.now())
 }
 
-// voidInBooks voids an invoice in the accounts, if it is there. Call it with
-// the invoice locked, so that nothing else can happen to it meanwhile, and
-// void it here straight afterwards.
-func (a *App) voidInBooks(ctx context.Context, q *store.Queries, inv store.Invoice) error {
+// voidInBooks voids an invoice in the accounts, if it is there, before it is
+// voided here. It returns its number there. It holds no transaction, so that a
+// slow service does not keep everybody else from the database.
+func (a *App) voidInBooks(ctx context.Context, id int64) (string, error) {
+	inv, err := a.q.GetInvoice(ctx, id)
+	if err != nil {
+		return "", missing(err, "invoice")
+	}
+	if err := mayMark(ctx, a.q, inv, Void); err != nil {
+		return "", err
+	}
+	r, err := a.q.GetAccounting(ctx)
+	if err != nil || r.BookID == nil || a.connectionsOff {
+		return "", err
+	}
+	b, err := a.q.GetBookInvoice(ctx, store.GetBookInvoiceParams{BookID: *r.BookID, InvoiceID: id})
+	if noRows(err) || err == nil && b.State != bookSent {
+		return "", nil // see noteVoided
+	} else if err != nil {
+		return "", err
+	}
+	name := books.Name(r.Provider)
+	if err := a.voidThere(ctx, *r.BookID, *b.RemoteID); isProblem(err) {
+		return "", err
+	} else if p, ok := errors.AsType[*books.Problem](err); ok {
+		a.log.Warn("invoice not voided in the accounts", "invoice", id, "error", p.Cause)
+		return "", conflict("%s Nothing has been voided, here or in %s.", p.Message, name)
+	} else if err != nil {
+		return "", err
+	}
+	return *b.RemoteID, nil
+}
+
+// noteVoided notes that an invoice is void in the accounts, or takes it off
+// the list of those to send. Voided is its number there, from voidInBooks.
+func (a *App) noteVoided(ctx context.Context, q *store.Queries, inv store.Invoice, voided string) error {
 	r, err := q.GetAccounting(ctx)
 	if err != nil {
 		return err
@@ -560,19 +618,12 @@ func (a *App) voidInBooks(ctx context.Context, q *store.Queries, inv store.Invoi
 		if err != nil && !noRows(err) {
 			return err
 		}
-		name := books.Name(r.Provider)
-		switch b.State {
-		case bookSending:
-			return conflict("This invoice is on its way to %s. Try again in a few minutes.", name)
-		case bookSent:
-			if err := a.voidThere(ctx, *b.RemoteID); isProblem(err) {
-				return err
-			} else if p, ok := errors.AsType[*books.Problem](err); ok {
-				a.log.Warn("invoice not voided in the accounts", "invoice", inv.ID, "error", p.Cause)
-				return conflict("%s Nothing has been voided, here or in %s.", p.Message, name)
-			} else if err != nil {
-				return err
-			}
+		switch {
+		case b.State == bookSending:
+			return conflict("This invoice is on its way to %s. Try again in a few minutes.", books.Name(r.Provider))
+		case b.State == bookSent && *b.RemoteID != voided:
+			return conflict("This invoice has just arrived in %s. Try again.", books.Name(r.Provider))
+		case b.State == bookSent:
 			now := a.now()
 			if err := q.SeeBookInvoice(ctx, store.SeeBookInvoiceParams{BookID: b.BookID, InvoiceID: inv.ID, Seen: books.Voided, TotalPence: b.TotalPence, SeenAt: &now}); err != nil {
 				return err
@@ -583,11 +634,15 @@ func (a *App) voidInBooks(ctx context.Context, q *store.Queries, inv store.Invoi
 }
 
 // voidThere returns nil only once the invoice is void there, or gone.
-func (a *App) voidThere(ctx context.Context, id string) error {
+func (a *App) voidThere(ctx context.Context, book int64, id string) error {
 	l, err := a.link(ctx)
 	if err != nil {
 		return err
 	}
+	if l.book.ID != book {
+		return errOtherBooks
+	}
+	var failed error
 	for range 2 {
 		found, err := ask(ctx, l, func(s books.Session) ([]books.Remote, error) { return l.service.Invoices(ctx, s, id) })
 		if err != nil {
@@ -599,13 +654,16 @@ func (a *App) voidThere(ctx context.Context, id string) error {
 		if there := found[0]; there.Paid > 0 {
 			return conflict("%s of this invoice has been paid in %s. Remove the payment there before voiding it.", formatPence(there.Paid), l.name())
 		}
-		_, err = ask(ctx, l, func(s books.Session) (struct{}, error) { return struct{}{}, l.service.Void(ctx, s, found[0]) })
-		if err == nil {
+		_, failed = ask(ctx, l, func(s books.Session) (struct{}, error) { return struct{}{}, l.service.Void(ctx, s, found[0]) })
+		if failed == nil {
 			return nil
-		} else if !books.IsReason(err, books.Unclear) {
-			return err
+		} else if !books.IsReason(failed, books.Unclear) && !books.IsReason(failed, books.Refused) {
+			return failed
 		}
-		// Look again to find out whether it was done.
+		// Look again: it was done after all, or by somebody else.
+	}
+	if books.IsReason(failed, books.Refused) {
+		return failed
 	}
 	return &books.Problem{Reason: books.Unclear, Message: l.name() + " did not say whether it voided the invoice. Try again."}
 }

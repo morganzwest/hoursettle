@@ -89,17 +89,20 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 
 // UpdateClient changes a client's details. Issued invoices keep the old ones.
 func (a *App) UpdateClient(ctx context.Context, c Client) error {
-	return a.changeClient(ctx, c.ID, func(*Client) Client { return c })
+	return a.changeClient(ctx, c.ID, func(*Client) (Client, error) { return c, nil })
 }
 
 // changeClient works out the new details from the ones there are.
-func (a *App) changeClient(ctx context.Context, id int64, change func(old *Client) Client) error {
+func (a *App) changeClient(ctx context.Context, id int64, change func(old *Client) (Client, error)) error {
 	return a.tx(ctx, func(q *store.Queries) error {
 		old, err := q.LockClient(ctx, id)
 		if err != nil {
 			return missing(err, "client")
 		}
-		c := change(new(toClient(old)))
+		c, err := change(new(toClient(old)))
+		if err != nil {
+			return err
+		}
 		if err := c.check(); err != nil {
 			return err
 		}

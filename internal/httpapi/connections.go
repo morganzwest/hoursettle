@@ -324,10 +324,11 @@ func (s *server) sendToBooks(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) chooseBookContact(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		Book int64  `json:"bookId"`
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
 	if id, ok := id(w, r); ok && read(w, r, &in) {
-		s.reply(w, r, nil, s.app.ChooseBookContact(r.Context(), id, books.Contact{ID: in.ID, Name: in.Name}))
+		s.reply(w, r, nil, s.app.ChooseBookContact(r.Context(), id, in.Book, books.Contact{ID: in.ID, Name: in.Name}))
 	}
 }

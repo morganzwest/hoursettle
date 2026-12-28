@@ -118,20 +118,22 @@ type BookContact struct {
 }
 
 type BookInvoice struct {
-	BookID     int64
-	InvoiceID  int64
-	State      string
-	Problem    string
-	Remedy     string
-	AddClient  bool
-	Attempts   int32
-	NextAt     time.Time
-	AskedAt    *time.Time
-	RemoteID   *string
-	Seen       string
-	TotalPence *int64
-	PaidPence  int64
-	SeenAt     *time.Time
+	BookID       int64
+	InvoiceID    int64
+	State        string
+	Problem      string
+	Remedy       string
+	AddClient    bool
+	Attempts     int32
+	NextAt       time.Time
+	AskedAt      *time.Time
+	AskedContact string
+	RemoteID     *string
+	Seen         string
+	TotalPence   *int64
+	OurPence     *int64
+	PaidPence    int64
+	SeenAt       *time.Time
 }
 
 type Client struct {
@@ -271,6 +273,7 @@ type Invoice struct {
 	InPortal            bool
 	Joins               bool
 	Revision            int32
+	VoidedOn            *time.Time
 }
 
 type InvoiceLine struct {

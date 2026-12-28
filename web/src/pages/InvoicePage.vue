@@ -16,7 +16,7 @@ import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoicePortalSwitch from '../components/InvoicePortalSwitch.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { invoiceNumber, listed } from '../format'
+import { invoiceNumber } from '../format'
 import { can, session } from '../session'
 import type { Invoice, InvoiceBook, InvoiceEmails, InvoiceRef, InvoiceStatus as Status } from '../types'
 
@@ -59,7 +59,7 @@ const redraft = () => run(async () => {
   const { id, leftOut } = await api.post<InvoiceRef & { leftOut: string[] }>(path + '/redraft')
   await router.push(`/invoices/${id}`)
   keepFocus()
-  if (leftOut.length) toast.warning(`Without ${listed(leftOut)}, reopened or invoiced since`)
+  if (leftOut.length) toast.warning(`Without ${leftOut.join('; ')}, reopened or invoiced since. Check its added lines and discounts.`)
 })
 const mailed = async () => {
   watchAgain()

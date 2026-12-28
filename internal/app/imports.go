@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -37,6 +38,7 @@ const (
 	mostOtherLines = 2_000
 	mostShown      = 200 // lines of each sort in a preview
 	mostProblems   = 100
+	mostUnused     = 20
 )
 
 // ImportOptions say what to do with a file.
@@ -151,7 +153,8 @@ var importColumns = map[string][]struct {
 		{"project", []string{"Project", "Project name"}, true},
 		{"hours", []string{"Hours", "Time", "Duration", "Duration (h)", "Duration (decimal)", "Time (h)", "Time (decimal)", "Hours worked"}, false},
 		{"minutes", []string{"Minutes", "Mins"}, false},
-		{"description", []string{"Description", "Notes", "Note", "Details", "Task", "What", "Work done"}, true},
+		{"description", []string{"Description", "Notes", "Note", "Details", "What", "Work done"}, false},
+		{"task", []string{"Task", "Task name", "Activity"}, false}, // for lines without a description
 		{"billable", []string{"Billable", "Billable?", "Chargeable"}, false},
 	},
 }
@@ -214,12 +217,25 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 		Kind: kind, File: file, Unused: []string{}, Problems: []ImportProblem{}, Columns: []string{}, Rows: []ImportRow{},
 		WillBill: []ImportBill{}, NewPeople: []string{}, NewClients: []string{}, NewProjects: [][2]string{},
 	}
+	at := map[string]int{}
+	for i, h := range table.Headings {
+		if _, twice := at[plainly(h)]; !twice {
+			at[plainly(h)] = i
+		}
+	}
+	has := func(names ...string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { _, ok := at[name]; return ok })
+	}
+	if kind != ImportTime && has("date") && has("hours", "minutes", "time", "duration") {
+		return nil, nil, invalid("This looks like a file of time, as it has dates and hours. Choose Time first.")
+	} else if kind == ImportClients && has("project", "project name") {
+		return nil, nil, invalid("This looks like a file of projects. Choose Projects first.")
+	}
 	used := map[int]bool{}
 	for _, c := range columns {
 		// The best name first, so that "Name" is only used if nothing fits better.
 		for _, name := range c.names {
-			i := slices.IndexFunc(table.Headings, func(h string) bool { return same(h, name) })
-			if i >= 0 && !used[i] {
+			if i, ok := at[plainly(name)]; ok && !used[i] {
 				r.column[c.key], used[i] = i, true
 				break
 			}
@@ -229,9 +245,14 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 		}
 	}
 	for i, h := range table.Headings {
-		if !used[i] && h != "" {
-			r.out.Unused = append(r.out.Unused, shorten(h, 60))
+		if used[i] || h == "" {
+			continue
 		}
+		if len(r.out.Unused) == mostUnused {
+			r.out.Unused = append(r.out.Unused, "and more")
+			break
+		}
+		r.out.Unused = append(r.out.Unused, shorten(h, 60))
 	}
 	return r, table.Rows, nil
 }
@@ -276,6 +297,7 @@ func (r *reading) show(line int, existing bool, note string, cells ...string) {
 func (r *reading) decide(parts ...any) { fmt.Fprintf(r.check, "%q\n", parts) }
 
 func (r *reading) finish() {
+	slices.SortStableFunc(r.out.Problems, func(a, b ImportProblem) int { return a.lines[0] - b.lines[0] })
 	for i := range r.out.Problems {
 		r.out.Problems[i].Where = csvfile.Lines(r.out.Problems[i].lines)
 	}
@@ -301,6 +323,13 @@ func (a *App) Import(ctx context.Context, u User, raw []byte, o ImportOptions) (
 	}, path.Base(strings.ReplaceAll(o.File, `\`, "/"))), 100)
 	if o.AddPeople && !u.Can(ScopeAdmin) {
 		return ImportPreview{}, &Error{Forbidden, "Only an admin can add people."}
+	}
+	// A large file takes a lot of memory, so there are only so many at once.
+	select {
+	case a.importing <- struct{}{}:
+		defer func() { <-a.importing }()
+	case <-ctx.Done():
+		return ImportPreview{}, ctx.Err()
 	}
 	r, rows, err := read(o.Kind, o.File, raw)
 	if err != nil {
@@ -503,7 +532,7 @@ func (d *directory) person(who string) (store.User, error) {
 	case len(found) > 1:
 		return store.User{}, invalid("There are %d people called %s. Use their email address.", len(found), found[0].Name)
 	case strings.Contains(who, "@"):
-		return store.User{}, invalid("Nobody here has the email address %s. An admin can add them.", shorten(who, 100))
+		return store.User{}, invalid("Nobody here has the email address %s.", shorten(who, 100))
 	}
 	return store.User{}, invalid("Nobody here is called %s. Use their email address.", shorten(who, 100))
 }
@@ -567,6 +596,9 @@ rows:
 			}
 			u, err := d.person(who)
 			if err != nil {
+				if strings.Contains(who, "@") {
+					err = invalid("%s Leave them out, or an admin can invite them first.", err)
+				}
 				r.wrong(row.Line, err)
 				continue rows
 			}
@@ -618,6 +650,7 @@ type lineOfTime struct {
 	day         billing.Date
 	minutes     billing.Minutes
 	description string
+	said        string // in the file, which may be nothing
 	billable    bool
 	nth         int // among lines that say the same
 	note        string
@@ -628,7 +661,7 @@ type lineOfTime struct {
 func (l *lineOfTime) key() []byte {
 	h := sha256.New()
 	for _, part := range []string{
-		"time", formatID(l.user), formatID(l.project.ID), l.day.String(), formatID(int64(l.minutes)), l.description, formatID(int64(l.nth)),
+		"time", formatID(l.user), formatID(l.project.ID), l.day.String(), formatID(int64(l.minutes)), l.said, formatID(int64(l.nth)),
 	} {
 		_ = binary.Write(h, binary.BigEndian, uint32(len(part)))
 		h.Write([]byte(part))
@@ -644,7 +677,7 @@ type contentOfTime struct {
 }
 
 func (l *lineOfTime) content() contentOfTime {
-	return contentOfTime{l.user, l.project.ID, l.day, l.minutes, l.description}
+	return contentOfTime{l.user, l.project.ID, l.day, l.minutes, l.said}
 }
 
 type newPerson struct{ email, name string }
@@ -657,6 +690,9 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 	}
 	if !r.has("person") && !r.has("email") && !r.has("first") {
 		return nil, invalid("There is no column called Person.")
+	}
+	if !r.has("description") && !r.has("task") {
+		return nil, invalid("There is no column called Description.")
 	}
 	if o.Save != "" {
 		// A project cannot move to another agreement meanwhile.
@@ -672,6 +708,7 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 
 	var lines []*lineOfTime
 	var joining []newPerson
+	joins := map[string]int{} // where each is in joining
 	missingClients, missingProjects, missingPeople := map[string]string{}, map[string][2]string{}, map[string]bool{}
 	for _, row := range rows {
 		l, err := a.readTime(r, d, row)
@@ -679,10 +716,18 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 			if who.email != "" {
 				missingPeople[strings.ToLower(who.email)] = true
 			}
-			if err = who.error; o.AddPeople && who.email != "" {
-				i := slices.IndexFunc(joining, func(p newPerson) bool { return strings.EqualFold(p.email, who.email) })
-				if i < 0 {
+			if err = who.error; who.email != "" {
+				help := "An admin can add them while importing."
+				if u.Can(ScopeAdmin) {
+					help = "You can add them below."
+				}
+				err = invalid("%s %s", err, help)
+			}
+			if o.AddPeople && who.email != "" {
+				i, ok := joins[strings.ToLower(who.email)]
+				if !ok {
 					i = len(joining)
+					joins[strings.ToLower(who.email)] = i
 					joining = append(joining, newPerson{who.email, who.name})
 				}
 				l.user, l.person, err = -int64(i)-1, joining[i].name, nil
@@ -756,7 +801,10 @@ type stranger struct {
 }
 
 func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, error) {
-	l := &lineOfTime{line: row.Line, description: r.cell(row, "description")}
+	l := &lineOfTime{line: row.Line, said: r.cell(row, "description")}
+	if l.said == "" {
+		l.said = r.cell(row, "task")
+	}
 	var ok bool
 	if l.day, ok = csvfile.Day(r.cell(row, "date")); !ok {
 		return l, invalid("%s is not a date. Dates are read day first, such as 25/03/2026.", orNothing(r.cell(row, "date")))
@@ -764,18 +812,17 @@ func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, 
 	if l.day.After(a.today()) {
 		return l, invalid("%s is in the future.", formatDate(l.day))
 	}
-	typed, ofMinutes := r.cell(row, "hours"), false
-	if typed == "" && r.has("minutes") {
-		typed, ofMinutes = r.cell(row, "minutes"), true
+	var err error
+	if l.minutes, err = r.length(row); err != nil {
+		return l, err
 	}
-	if l.minutes, ok = csvfile.Minutes(typed, ofMinutes); !ok {
-		return l, invalid("%s is not a length of time. Use 1.5 or 1:30.", orNothing(typed))
-	}
-	in := TimeInput{WorkedOn: l.day, Minutes: l.minutes, Description: l.description}
+	in := TimeInput{WorkedOn: l.day, Minutes: l.minutes, Description: cmp.Or(l.said, "-")}
 	if err := in.check(); err != nil {
 		return l, err
 	}
-	l.description = in.Description
+	if l.said != "" {
+		l.said, l.description = in.Description, in.Description
+	}
 
 	name, email := r.cell(row, "person"), r.cell(row, "email")
 	if name == "" {
@@ -800,6 +847,32 @@ func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, 
 	}
 	l.user, l.person = person.ID, person.Name
 	return l, nil
+}
+
+// length reads how long a line was. Some programs put the hours in one column
+// and the minutes left over in another, and some put the same in both.
+func (r *reading) length(row csvfile.Row) (billing.Minutes, error) {
+	hours, minutes := r.cell(row, "hours"), r.cell(row, "minutes")
+	bad := func(typed string) error {
+		return invalid("%s is not a length of time. Use 1.5 or 1:30.", orNothing(typed))
+	}
+	of, ok := csvfile.Minutes(hours, false)
+	if minutes == "" || hours != "" && !ok {
+		if !ok {
+			return 0, bad(hours)
+		}
+		return of, nil
+	}
+	more, ok := csvfile.Minutes(minutes, true)
+	switch {
+	case !ok:
+		return 0, bad(minutes)
+	case hours == "", more == of, more == 0:
+		return max(of, more), nil
+	case of%60 == 0 && more < 60:
+		return of + more, nil
+	}
+	return 0, invalid("Hours says %s and Minutes says %s, which do not agree. Leave one of them empty.", shorten(hours, 20), shorten(minutes, 20))
 }
 
 func orNothing(s string) string {
@@ -838,6 +911,9 @@ func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTi
 	default:
 		l.project = found[0]
 	}
+	if l.said == "" {
+		l.description, l.note = l.project.Name, "No description, so it is the project's name"
+	}
 	switch yes, ok := csvfile.YesNo(r.cell(row, "billable")); {
 	case r.cell(row, "billable") == "":
 		l.billable = l.project.AgreementID != nil
@@ -874,7 +950,7 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 	for i, l := range lines {
 		c := l.content()
 		if l.nth = nth[c]; l.nth > 0 {
-			l.note = fmt.Sprintf("The same as line %d", first[c])
+			l.note = joinNotes(l.note, fmt.Sprintf("The same as line %d", first[c]))
 		} else {
 			first[c] = l.line
 		}
@@ -917,16 +993,17 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 		if !existing && len(typed[c]) > 0 {
 			keep[typed[c][0]] = keys[i]
 			typed[c], existing = typed[c][1:], true
-			l.note = "Typed in by hand"
+			l.note = joinNotes(l.note, "Typed in by hand")
 		}
 		if !existing && l.billable {
 			var err error
-			ledger := (*ledger)(nil)
+			ledger, note := (*ledger)(nil), "It can no longer be billed"
 			if l.project.AgreementID != nil {
 				ledger = ledgers[*l.project.AgreementID]
 				err = ledger.stillBills(l.day)
 			} else {
-				err = invalid("%s has no agreement, so its time cannot be billed.", l.project.Name)
+				err = invalid("%s is not billed under an agreement. Choose one for it in Projects first, if this time is to be billed.", l.project.Name)
+				note = "The project has no agreement"
 			}
 			switch {
 			case o.BilledTo != nil && !l.day.After(*o.BilledTo):
@@ -937,7 +1014,7 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 					r.wrong(l.line, err)
 					continue
 				}
-				l.billable, l.note = false, joinNotes(l.note, "It can no longer be billed")
+				l.billable, l.note = false, joinNotes(l.note, note)
 			case ledger.row.Kind != Fixed && l.day.In().Before(a.today().In()):
 				b := bills[ledger.row.ID]
 				if b == nil {

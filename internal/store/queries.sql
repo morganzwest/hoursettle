@@ -293,7 +293,7 @@ UPDATE invoices SET status = 'issued', number = $2, issued_on = $3, due_on = $4,
 WHERE id = $1;
 
 -- name: SetInvoiceStatus :exec
-UPDATE invoices SET status = $2, paid_on = $3 WHERE id = $1;
+UPDATE invoices SET status = $2, paid_on = $3, voided_on = $4 WHERE id = $1;
 
 -- name: DeleteInvoice :exec
 DELETE FROM invoices WHERE id = $1;
@@ -361,14 +361,16 @@ DELETE FROM invoice_parts WHERE id = $1;
 UPDATE invoice_parts SET live = false WHERE invoice_id = $1;
 
 -- What is on a void invoice and could be drafted again: a month that is still
--- closed as it was then, or a fixed price, and on no other invoice.
+-- closed as it was then, or a fixed price, and on no other invoice since. Parts
+-- are numbered in the order they were drafted. Invoices are not a guide to that,
+-- as a part can move to an older one.
 -- name: ListFreeParts :many
 SELECT p.* FROM invoice_parts p
 WHERE p.invoice_id = $1 AND NOT p.live AND p.drafted_at IS NOT NULL
   AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
       WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
   AND NOT EXISTS (SELECT 1 FROM invoice_parts o
-      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND (o.live OR o.id > p.id))
 ORDER BY p.position, p.id;
 
 -- The void invoice that a closed month was last on.
@@ -377,25 +379,25 @@ SELECT i.id, i.status, i.number FROM invoice_parts p
 JOIN invoices i ON i.id = p.invoice_id
 JOIN periods x ON x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at
 WHERE p.agreement_id = $1 AND p.month = sqlc.arg(month)::date AND i.status = 'void'
-ORDER BY i.id DESC LIMIT 1;
+ORDER BY p.id DESC LIMIT 1;
 
 -- Every month and fixed price that is on a void invoice and no other, unless
 -- it was opened again since.
 -- name: ListUninvoiced :many
 SELECT DISTINCT ON (p.agreement_id, p.month) p.agreement_id, c.name AS client_name, p.name, p.month, i.id, i.status, i.number
 FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id JOIN clients c ON c.id = i.client_id
-WHERE i.status = 'void' AND i.issued_on > sqlc.arg(after)::date AND p.drafted_at IS NOT NULL
+WHERE i.status = 'void' AND i.voided_on > sqlc.arg(after)::date AND p.drafted_at IS NOT NULL
   AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
       WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
   AND NOT EXISTS (SELECT 1 FROM invoice_parts o
       WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
-ORDER BY p.agreement_id, p.month, i.id DESC;
+ORDER BY p.agreement_id, p.month, p.id DESC;
 
 -- Whether a month or a fixed price was last on an invoice that was hidden.
 -- name: WasHidden :one
 SELECT coalesce((SELECT NOT i.in_portal FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
     WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM sqlc.narg(month)::date AND i.status = 'void'
-    ORDER BY i.id DESC LIMIT 1), false)::boolean;
+    ORDER BY p.id DESC LIMIT 1), false)::boolean;
 
 -- A client's other drafts, or all of them.
 -- name: ListDrafts :many
@@ -1123,6 +1125,12 @@ WHERE status = 'waiting' AND created_at < sqlc.arg(before)::timestamptz AND next
 -- name: DeleteOldWebhookMessages :exec
 DELETE FROM webhook_messages WHERE created_at < $1 AND status <> 'waiting';
 
+-- Tries again now what waits for its next try. Anything that is due within a
+-- minute may be on its way already, so it is left.
+-- name: HurryWebhookMessages :exec
+UPDATE webhook_messages SET next_at = sqlc.arg(now) WHERE webhook_id = $1 AND status = 'waiting' AND next_at > tried_at + interval '2 minutes'
+  AND (sqlc.narg(message)::bigint IS NULL OR id = sqlc.narg(message));
+
 -- name: ListWebhookMessages :many
 SELECT * FROM webhook_messages WHERE webhook_id = $1 AND (sqlc.narg(before)::bigint IS NULL OR id < sqlc.narg(before)) ORDER BY id DESC LIMIT 51;
 
@@ -1165,8 +1173,10 @@ UPDATE accounting SET connection = connection + 1, book_id = NULL, remote_id = '
 -- name: SetTokens :exec
 UPDATE accounting SET access_token = $2, access_until = $3, refresh_token = $4 WHERE connection = $1;
 
+-- Payments are looked for at the next try, which finds out whether the problem
+-- has gone.
 -- name: SetAccountingProblem :exec
-UPDATE accounting SET problem = $2, retry_at = $3, signed_out = $4 WHERE connection = $1;
+UPDATE accounting SET problem = $2, retry_at = $3, signed_out = $4, next_check_at = LEAST(next_check_at, $3) WHERE connection = $1;
 
 -- name: ClaimCheck :execrows
 UPDATE accounting SET next_check_at = sqlc.arg(until)::timestamptz
@@ -1196,6 +1206,11 @@ WHERE book_invoices.state IN ('waiting', 'stopped');
 -- name: RequeueBookInvoices :exec
 UPDATE book_invoices SET state = 'waiting', problem = '', next_at = $2 WHERE book_id = $1 AND state = 'stopped' AND remedy = '';
 
+-- Those of one client that waited for a contact, once there is one.
+-- name: RequeueForContact :exec
+UPDATE book_invoices b SET state = 'waiting', problem = '', remedy = '', next_at = $3 FROM invoices i
+WHERE i.id = b.invoice_id AND b.book_id = $1 AND i.client_id = $2 AND b.state = 'stopped' AND b.remedy = 'contact';
+
 -- name: GetBookInvoice :one
 SELECT * FROM book_invoices WHERE book_id = $1 AND invoice_id = $2;
 
@@ -1215,10 +1230,10 @@ WHERE (book_id, invoice_id) = (
 
 -- "Attempts" says that nobody else has taken it over since it was claimed.
 -- name: MoveBookInvoice :execrows
-UPDATE book_invoices SET state = $4, problem = $5, remedy = $6, next_at = $7, asked_at = $8 WHERE book_id = $1 AND invoice_id = $2 AND attempts = $3;
+UPDATE book_invoices SET state = $4, problem = $5, remedy = $6, next_at = $7, asked_at = $8, asked_contact = $9 WHERE book_id = $1 AND invoice_id = $2 AND attempts = $3;
 
 -- name: BookInvoiceSent :execrows
-UPDATE book_invoices SET state = 'sent', remote_id = $4, problem = '', remedy = '', seen = '', total_pence = $5 WHERE book_id = $1 AND invoice_id = $2 AND attempts = $3;
+UPDATE book_invoices SET state = 'sent', remote_id = $4, problem = '', remedy = '', seen = '', total_pence = $5, our_pence = $6 WHERE book_id = $1 AND invoice_id = $2 AND attempts = $3;
 
 -- name: SeeBookInvoice :exec
 UPDATE book_invoices SET seen = $3, total_pence = $4, paid_pence = $5, seen_at = $6 WHERE book_id = $1 AND invoice_id = $2;
@@ -1231,10 +1246,25 @@ WHERE b.book_id = $1 AND b.state = 'sent' AND i.status IN ('issued', 'paid')
   AND (i.status = 'issued' OR b.seen <> 'paid' OR i.paid_on > sqlc.arg(since)::date)
 ORDER BY b.invoice_id;
 
+-- Those that are not there yet, and those that are not as they should be.
 -- name: ListBookInvoices :many
-SELECT sqlc.embed(b), i.number, i.buyer_name, i.client_id, i.status FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
-WHERE b.book_id = $1 AND i.status <> 'void' AND (b.state <> 'sent' OR b.seen = 'void' OR b.paid_pence > 0 OR b.seen <> i.status OR sqlc.arg(everything)::boolean)
+SELECT sqlc.embed(b), i.number, i.buyer_name FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
+WHERE b.book_id = $1 AND i.status <> 'void' AND (b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence)
 ORDER BY i.number DESC;
+
+-- Invoices that are owed and were never sent, as they were issued before.
+-- name: ListNotInBook :many
+SELECT i.id, i.number, i.buyer_name FROM invoices i
+WHERE i.status = 'issued' AND NOT EXISTS (SELECT 1 FROM book_invoices b WHERE b.invoice_id = i.id AND b.book_id = $1)
+ORDER BY i.number DESC;
+
+-- Whether some of an invoice, but not all, is paid in the accounts, or it is
+-- void there. A reminder would ask for too much.
+-- name: PartPaidInBooks :one
+SELECT EXISTS (
+    SELECT 1 FROM book_invoices b JOIN accounting a ON a.book_id = b.book_id
+    WHERE b.invoice_id = $1 AND b.state = 'sent' AND (b.seen = 'void' OR b.seen <> 'paid' AND b.paid_pence > 0)
+);
 
 -- An invoice in accounts that are no longer connected.
 -- name: ListOldBooks :many

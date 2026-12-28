@@ -30,7 +30,7 @@ const shown = computed(() => props.invoices.slice(0, most.value))
         </TableHeader>
         <TableBody>
           <TableRow v-for="i in shown" :key="i.id" class="cursor-pointer" :class="{ 'text-muted-foreground': i.status === 'void' }" @click="router.push(`${base}/${i.id}`)">
-            <TableCell><RouterLink :to="`${base}/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p><p class="max-w-28 truncate text-xs text-muted-foreground sm:max-w-48 md:hidden">{{ what(i) }}</p></TableCell>
+            <TableCell><RouterLink :to="`${base}/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="max-w-28 truncate text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p><p class="max-w-28 truncate text-xs text-muted-foreground sm:max-w-48 md:hidden">{{ what(i) }}</p></TableCell>
             <TableCell v-if="showClient" class="max-w-56 truncate max-sm:hidden">{{ i.clientName }}</TableCell>
             <TableCell class="max-w-72 truncate max-md:hidden" :title="what(i)">{{ what(i) }}</TableCell>
             <TableCell class="max-w-40 truncate text-muted-foreground max-lg:hidden">{{ i.reference }}</TableCell>

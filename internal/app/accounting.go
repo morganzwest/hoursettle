@@ -24,6 +24,7 @@ const (
 	booksFresh         = 24 * time.Hour // for reminders to rely on
 	accessPurpose      = "accounting access token"
 	refreshPurpose     = "accounting refresh token"
+	signInLasts        = 15 * time.Minute
 	paidLately         = 60 // days in which a payment may still be taken back
 )
 
@@ -205,9 +206,11 @@ func bookFault(err error) error {
 
 // AccountingFlow is what must be remembered while somebody signs in there.
 type AccountingFlow struct {
-	State    string `json:"state"`
-	Provider string `json:"provider"`
-	ClientID string `json:"clientId"`
+	State      string    `json:"state"`
+	Provider   string    `json:"provider"`
+	ClientID   string    `json:"clientId"`
+	Connection int64     `json:"connection"` // the one it replaces
+	Began      time.Time `json:"began"`
 }
 
 // StartAccounting returns where to send the browser to connect.
@@ -229,7 +232,7 @@ func (a *App) StartAccounting(ctx context.Context) (string, AccountingFlow, erro
 	if u, _ := url.Parse(a.url); u.Scheme != "https" && (u.Hostname() != "localhost" || r.Provider == books.QuickBooks && !r.Sandbox) {
 		return "", AccountingFlow{}, conflict("%s only sends people back to an address that starts with https://. Set HOURSETTLE_URL to one.", books.Name(r.Provider))
 	}
-	flow := AccountingFlow{rand.Text(), r.Provider, r.ClientID}
+	flow := AccountingFlow{rand.Text(), r.Provider, r.ClientID, r.Connection, a.now()}
 	return a.bookService(r.Provider).SignIn(c, flow.State), flow, nil
 }
 
@@ -248,12 +251,15 @@ func (a *App) FinishAccounting(ctx context.Context, flow AccountingFlow, answer 
 	} else if answer.Get("code") == "" {
 		return conflict("%s did not let Hoursettle in. Check the app's details and the address in it, then try again.", name)
 	}
+	if a.now().Sub(flow.Began) > signInLasts {
+		return conflict("Signing in to %s took too long, so nothing is connected. Start again.", name)
+	}
 	r, err := a.q.GetAccounting(ctx)
 	if err != nil {
 		return err
 	}
-	if r.Provider != flow.Provider || r.ClientID != flow.ClientID {
-		return conflict("The app's details were changed meanwhile. Start again.")
+	if r.Provider != flow.Provider || r.ClientID != flow.ClientID || r.Connection != flow.Connection {
+		return conflict("Somebody else changed the connection meanwhile, so yours was not finished. Look at how it stands now.")
 	}
 	c, err := a.bookCredentials(r)
 	if err != nil {
@@ -264,19 +270,24 @@ func (a *App) FinishAccounting(ctx context.Context, flow AccountingFlow, answer 
 	if err != nil {
 		return bookFault(err)
 	}
+	forget := func(connection string) {
+		if err := service.Forget(context.WithoutCancel(ctx), c, tokens, connection); err != nil {
+			a.log.Warn("accounting connection not ended there", "error", err)
+		}
+	}
 	org, err := service.Org(ctx, c, tokens, answer.Get("realmId"))
 	if err != nil {
-		if e := service.Forget(context.WithoutCancel(ctx), c, tokens, org.Connection); e != nil {
-			a.log.Warn("accounting connection not ended there", "error", e)
-		}
+		forget(org.Connection)
 		return bookFault(err)
 	}
+	changed := false
 	err = a.tx(ctx, func(q *store.Queries) error {
 		now, err := q.LockAccounting(ctx)
 		if err != nil {
 			return err
 		}
 		if now.Connection != r.Connection || now.Provider != r.Provider || now.ClientID != r.ClientID {
+			changed = true
 			return conflict("Somebody else changed this meanwhile. Look again.")
 		}
 		book, err := q.PutBook(ctx, store.PutBookParams{Provider: r.Provider, OrgID: org.ID, Name: org.Name})
@@ -291,6 +302,9 @@ func (a *App) FinishAccounting(ctx context.Context, flow AccountingFlow, answer 
 		}
 		return a.record(ctx, q, AreaCompany, "Connected %s, for %s", name, org.Name)
 	})
+	if changed {
+		forget(org.Connection)
+	}
 	a.connecting.wake()
 	return err
 }
@@ -391,6 +405,9 @@ func (a *App) link(ctx context.Context) (*link, error) {
 // may no longer work by then.
 func (l *link) renew(ctx context.Context) error {
 	a := l.app
+	// Those here wait without holding on to a connection to the database.
+	a.renewing.Lock()
+	defer a.renewing.Unlock()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*books.Patience)
 	defer cancel()
 	var lost *books.Problem
@@ -470,11 +487,16 @@ type AccountingChoices struct {
 
 // AccountingChoices asks the service what there is.
 func (a *App) AccountingChoices(ctx context.Context) (AccountingChoices, error) {
-	out := AccountingChoices{Used: []string{}}
 	l, err := a.link(ctx)
 	if err != nil {
-		return out, bookFault(err)
+		return AccountingChoices{}, bookFault(err)
 	}
+	return l.choices(ctx)
+}
+
+func (l *link) choices(ctx context.Context) (AccountingChoices, error) {
+	a, out := l.app, AccountingChoices{Used: []string{}}
+	var err error
 	if out.Accounts, err = ask(ctx, l, func(s books.Session) ([]books.Choice, error) { return l.service.Accounts(ctx, s) }); err != nil {
 		return out, bookFault(err)
 	}
@@ -511,7 +533,11 @@ type AccountingSettings struct {
 // UpdateAccountingSettings saves where invoices go. What was waiting for them
 // is sent.
 func (a *App) UpdateAccountingSettings(ctx context.Context, in AccountingSettings) error {
-	choices, err := a.AccountingChoices(ctx)
+	l, err := a.link(ctx)
+	if err != nil {
+		return bookFault(err)
+	}
+	choices, err := l.choices(ctx)
 	if err != nil {
 		return err
 	}
@@ -551,8 +577,8 @@ func (a *App) UpdateAccountingSettings(ctx context.Context, in AccountingSetting
 		if err != nil {
 			return err
 		}
-		if r.BookID == nil {
-			return errNotConnected
+		if r.Connection != l.row.Connection {
+			return errOtherBooks // these are choices from the ones before
 		}
 		if err := q.UpdateBook(ctx, store.UpdateBookParams{
 			ID: *r.BookID, Account: in.Account, AccountName: choices.Accounts[i].Name, Taxes: encoded, Send: in.Send,
@@ -572,8 +598,10 @@ func percent(basisPoints int64) string {
 
 // Books is how the invoices in the accounts stand, for whoever runs billing.
 type Books struct {
+	ID        int64      `json:"id"`      // to choose a contact from
 	Service   string     `json:"service"` // Xero or QuickBooks
 	Name      string     `json:"name"`    // whose they are
+	Off       bool       `json:"off"`     // HOURSETTLE_CONNECTIONS is
 	Ready     bool       `json:"ready"`   // an admin has chosen where sales go
 	SignedOut bool       `json:"signedOut"`
 	Problem   string     `json:"problem"`
@@ -581,6 +609,9 @@ type Books struct {
 	Waiting   int        `json:"waiting"` // to be sent
 	// Items are the invoices that need a person.
 	Items []BookItem `json:"items"`
+	// Unsent are owed, and were issued before this was connected or while
+	// sending was off.
+	Unsent []BookItem `json:"unsent"`
 }
 
 // BookItem is an invoice that needs something done about it.
@@ -604,13 +635,13 @@ func (a *App) Books(ctx context.Context) (*Books, error) {
 		return nil, err
 	}
 	out := &Books{
-		Service: books.Name(r.Provider), Name: book.Name, Ready: book.Account != "", SignedOut: r.SignedOut, Problem: r.Problem,
-		CheckedAt: r.CheckedAt, Items: []BookItem{},
+		ID: book.ID, Service: books.Name(r.Provider), Name: book.Name, Off: a.connectionsOff, Ready: book.Account != "", SignedOut: r.SignedOut, Problem: r.Problem,
+		CheckedAt: r.CheckedAt, Items: []BookItem{}, Unsent: []BookItem{},
 	}
-	if a.connectionsOff {
-		out.Problem = connectionsWait
+	rows, err := a.q.ListBookInvoices(ctx, book.ID)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := a.q.ListBookInvoices(ctx, store.ListBookInvoicesParams{BookID: book.ID})
 	for _, i := range rows {
 		item := BookItem{InvoiceID: i.BookInvoice.InvoiceID, Number: *i.Number, ClientName: i.BuyerName, Problem: i.BookInvoice.Problem, Remedy: i.BookInvoice.Remedy}
 		switch {
@@ -619,19 +650,24 @@ func (a *App) Books(ctx context.Context) (*Books, error) {
 		case i.BookInvoice.State != "sent":
 			out.Waiting++
 		case i.BookInvoice.Seen == books.Voided:
-			item.Sent, item.Problem = true, voidedThere(out.Service)
+			item.Sent, item.Problem = true, "It has been voided or deleted in "+out.Service+", but not here. Void it here too. If it is still owed, choose Draft again after that."
+			out.Items = append(out.Items, item)
+		default:
+			item.Sent, item.Problem = true, fmt.Sprintf("Its total in %s is %s, and here it is %s. Correct it there, or void it here and issue it again.",
+				out.Service, formatPence(billing.Pence(*i.BookInvoice.TotalPence)), formatPence(billing.Pence(*i.BookInvoice.OurPence)))
 			out.Items = append(out.Items, item)
 		}
+	}
+	unsent, err := a.q.ListNotInBook(ctx, book.ID)
+	for _, i := range unsent {
+		out.Unsent = append(out.Unsent, BookItem{InvoiceID: i.ID, Number: *i.Number, ClientName: i.BuyerName})
 	}
 	return out, err
 }
 
-func voidedThere(service string) string {
-	return "It has been voided or deleted in " + service + ", but not here."
-}
-
 // InvoiceBook is one invoice in the accounts.
 type InvoiceBook struct {
+	BookID  int64  `json:"bookId"`
 	Service string `json:"service"` // empty if nothing is connected
 	Name    string `json:"name"`
 	// State is empty if it was never sent, or waiting, sending, stopped or sent.
@@ -680,7 +716,7 @@ func (a *App) InvoiceBook(ctx context.Context, id int64) (InvoiceBook, error) {
 	if err != nil {
 		return out, err
 	}
-	out.Service, out.Name, out.SignedOut = books.Name(r.Provider), book.Name, r.SignedOut
+	out.BookID, out.Service, out.Name, out.SignedOut = book.ID, books.Name(r.Provider), book.Name, r.SignedOut
 	if c, err := a.q.GetBookContact(ctx, store.GetBookContactParams{BookID: book.ID, ClientID: inv.ClientID}); err == nil {
 		out.Contact = c.Name
 	} else if !noRows(err) {

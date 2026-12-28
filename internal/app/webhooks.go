@@ -206,6 +206,13 @@ func (a *App) UpdateWebhook(ctx context.Context, w Webhook) error {
 				return err
 			}
 		}
+		if old.Url != w.URL {
+			// Perhaps it is right now.
+			if err := q.HurryWebhookMessages(ctx, store.HurryWebhookMessagesParams{WebhookID: w.ID, Now: a.now()}); err != nil {
+				return err
+			}
+			defer a.connecting.wake()
+		}
 		var what changes
 		what.add(old.Url != w.URL, "address")
 		what.add(!slices.Equal(old.Events, w.Events), "events")
@@ -278,13 +285,11 @@ func (a *App) TestWebhook(ctx context.Context, id int64) error {
 	})
 }
 
-// ResendWebhook sends a message again, with the same number.
+// ResendWebhook sends a message again, with the same number. One that waits
+// for its next try is tried now.
 func (a *App) ResendWebhook(ctx context.Context, id, message int64) error {
 	return a.tellAgain(ctx, id, func(q *store.Queries) (store.WebhookMessage, error) {
 		m, err := q.GetWebhookMessage(ctx, store.GetWebhookMessageParams{ID: message, WebhookID: id})
-		if err == nil && m.Status == "waiting" {
-			err = conflict("This is waiting to be sent already.")
-		}
 		return m, missing(err, "message")
 	})
 }
@@ -305,6 +310,9 @@ func (a *App) tellAgain(ctx context.Context, id int64, which func(*store.Queries
 		m, err := which(q)
 		if err != nil {
 			return err
+		}
+		if m.Status == "waiting" {
+			return q.HurryWebhookMessages(ctx, store.HurryWebhookMessagesParams{WebhookID: id, Now: a.now(), Message: &m.ID})
 		}
 		return q.AddWebhookMessage(ctx, store.AddWebhookMessageParams{WebhookID: id, MessageID: m.MessageID, Event: m.Event, Body: m.Body, NextAt: a.now()})
 	})

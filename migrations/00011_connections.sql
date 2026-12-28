@@ -121,11 +121,13 @@ CREATE TABLE book_invoices (
     add_client boolean NOT NULL DEFAULT false, -- a manager said to
     attempts   integer NOT NULL DEFAULT 0,
     next_at    timestamptz NOT NULL,
-    asked_at   timestamptz, -- when it was last asked for
+    asked_at   timestamptz, -- when it was last asked for, unless that was refused
+    asked_contact text NOT NULL DEFAULT '', -- and for whom there
     remote_id  text,
     -- How it was there when last read.
     seen       text NOT NULL DEFAULT '' CHECK (seen IN ('', 'unpaid', 'paid', 'void')),
     total_pence bigint,
+    our_pence  bigint, -- its total here
     paid_pence bigint NOT NULL DEFAULT 0,
     seen_at    timestamptz,
     PRIMARY KEY (book_id, invoice_id),

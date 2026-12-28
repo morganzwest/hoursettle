@@ -7,7 +7,7 @@ import { useAction } from '../api'
 import ErrorNote from './ErrorNote.vue'
 
 // Asks before doing something, and stays open if it is refused.
-const props = defineProps<{ title: string; description: string; confirm: string; destructive?: boolean; action: () => Promise<unknown> }>()
+const props = defineProps<{ title: string; description: string; confirm: string; destructive?: boolean; cancel?: string; action: () => Promise<unknown> }>()
 const open = defineModel<boolean>('open', { required: true })
 const { busy, error, run } = useAction()
 const go = async () => {
@@ -24,7 +24,7 @@ const go = async () => {
       </AlertDialogHeader>
       <ErrorNote :message="error" />
       <AlertDialogFooter>
-        <AlertDialogCancel>Cancel</AlertDialogCancel>
+        <AlertDialogCancel>{{ cancel ?? 'Cancel' }}</AlertDialogCancel>
         <Button :variant="destructive ? 'destructive' : 'default'" :disabled="busy" @click="go">{{ confirm }}</Button>
       </AlertDialogFooter>
     </AlertDialogContent>

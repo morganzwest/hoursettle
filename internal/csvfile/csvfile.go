@@ -4,10 +4,8 @@ package csvfile
 
 import (
 	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"regexp"
 	"strconv"
@@ -56,17 +54,13 @@ func Read(raw []byte, most int) (Table, error) {
 		separator = separatorOf(text)
 	}
 
-	r := csv.NewReader(strings.NewReader(text))
-	r.Comma, r.FieldsPerRecord, r.LazyQuotes = separator, -1, true
 	var out Table
-	for {
-		cells, err := r.Read()
-		if err == io.EOF {
-			break
-		} else if err != nil {
-			return Table{}, fmt.Errorf("Line %d could not be read. Check its quotation marks.", lineOf(err)+line)
+	for r := (reader{text: text, separator: separator, line: line + 1}); r.text != ""; {
+		at := r.line
+		cells, err := r.next()
+		if err != nil {
+			return Table{}, err
 		}
-		at, _ := r.FieldPos(0)
 		empty := true
 		for i := range cells {
 			cells[i] = strings.TrimSpace(strings.ReplaceAll(cells[i], "\u00a0", " "))
@@ -83,7 +77,7 @@ func Read(raw []byte, most int) (Table, error) {
 			if len(out.Rows) == most {
 				return Table{}, fmt.Errorf("That file has more than %d lines. Split it into several.", most)
 			}
-			out.Rows = append(out.Rows, Row{at + line, cells})
+			out.Rows = append(out.Rows, Row{at, cells})
 		}
 	}
 	if len(out.Rows) == 0 {
@@ -92,12 +86,65 @@ func Read(raw []byte, most int) (Table, error) {
 	return out, nil
 }
 
-func lineOf(err error) int {
-	var p *csv.ParseError
-	if errors.As(err, &p) {
-		return p.StartLine
+// mostColumns is more than any real file has.
+const mostColumns = 200
+
+// reader takes a file apart. Unlike encoding/csv, it allows quotation marks
+// inside a cell that does not begin with one, as in 5" pipe, but nothing after
+// the one that ends a cell. Otherwise a stray one would swallow the lines that
+// follow without a word.
+type reader struct {
+	text      string
+	separator rune
+	line      int
+}
+
+// next reads one row, which may be several lines of the file.
+func (r *reader) next() ([]string, error) {
+	var cells []string
+	for began := r.line; ; {
+		var cell string
+		if quoted := strings.TrimLeft(r.text, " "); strings.HasPrefix(quoted, `"`) {
+			var ok bool
+			if cell, r.text, ok = unquote(quoted[1:]); !ok || r.text != "" && !strings.HasPrefix(r.text, string(r.separator)) && r.text[0] != '\n' && r.text[0] != '\r' {
+				return nil, fmt.Errorf("The quotation marks on line %d do not match. Put two for each one inside a cell, or take them out.", began)
+			}
+			r.line += strings.Count(cell, "\n")
+		} else {
+			end := strings.IndexFunc(r.text, func(c rune) bool { return c == r.separator || c == '\n' })
+			if end < 0 {
+				end = len(r.text)
+			}
+			cell, r.text = strings.TrimSuffix(r.text[:end], "\r"), r.text[end:]
+		}
+		if cells = append(cells, cell); len(cells) > mostColumns {
+			return nil, fmt.Errorf("That file has more than %d columns. Is it the right one?", mostColumns)
+		}
+		if rest, ok := strings.CutPrefix(r.text, string(r.separator)); ok {
+			r.text = rest
+			continue
+		}
+		r.text = strings.TrimPrefix(strings.TrimPrefix(r.text, "\r"), "\n")
+		r.line++
+		return cells, nil
 	}
-	return 0
+}
+
+// unquote reads up to the quotation mark that ends a cell.
+func unquote(s string) (cell, rest string, ok bool) {
+	var b strings.Builder
+	for {
+		before, after, found := strings.Cut(s, `"`)
+		b.WriteString(before)
+		if !found {
+			return "", "", false
+		}
+		if !strings.HasPrefix(after, `"`) {
+			return strings.ReplaceAll(b.String(), "\r\n", "\n"), strings.TrimLeft(after, " "), true
+		}
+		b.WriteByte('"')
+		s = after[1:]
+	}
 }
 
 func decode(raw []byte) (string, error) {

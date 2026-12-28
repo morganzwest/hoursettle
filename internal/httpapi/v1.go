@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -97,7 +98,26 @@ func (s *server) replyID(w http.ResponseWriter, r *http.Request, id int64, err e
 	s.reply(w, r, map[string]int64{"id": id}, err)
 }
 
+// onlyFilters refuses a filter there is not, as ignoring it would send back
+// more than was meant.
+func onlyFilters(w http.ResponseWriter, r *http.Request, names ...string) bool {
+	for name := range r.URL.Query() {
+		if !slices.Contains(names, name) {
+			message := "This address has no filters."
+			if len(names) > 0 {
+				message = "The filters here are " + strings.Join(names, ", ") + "."
+			}
+			writeError(w, http.StatusBadRequest, message)
+			return false
+		}
+	}
+	return true
+}
+
 func (s *server) v1Clients(w http.ResponseWriter, r *http.Request) {
+	if !onlyFilters(w, r) {
+		return
+	}
 	out, err := s.app.KeyClients(r.Context(), currentKey(r))
 	s.reply(w, r, map[string]any{"clients": out}, err)
 }
@@ -125,6 +145,9 @@ func (s *server) v1ChangeClient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) v1Projects(w http.ResponseWriter, r *http.Request) {
+	if !onlyFilters(w, r) {
+		return
+	}
 	out, err := s.app.KeyProjects(r.Context(), currentKey(r))
 	s.reply(w, r, map[string]any{"projects": out}, err)
 }
@@ -153,11 +176,17 @@ func (s *server) v1ChangeProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) v1People(w http.ResponseWriter, r *http.Request) {
+	if !onlyFilters(w, r) {
+		return
+	}
 	out, err := s.app.KeyPeople(r.Context())
 	s.reply(w, r, map[string]any{"people": out}, err)
 }
 
 func (s *server) v1Time(w http.ResponseWriter, r *http.Request) {
+	if !onlyFilters(w, r, "from", "to", "personId", "projectId", "clientId") {
+		return
+	}
 	from, to, ok := dates(w, r)
 	if !ok {
 		return
@@ -194,11 +223,17 @@ func (s *server) v1DeleteTime(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) v1Agreements(w http.ResponseWriter, r *http.Request) {
+	if !onlyFilters(w, r) {
+		return
+	}
 	out, err := s.app.KeyAgreements(r.Context())
 	s.reply(w, r, map[string]any{"agreements": out}, err)
 }
 
 func (s *server) v1Invoices(w http.ResponseWriter, r *http.Request) {
+	if !onlyFilters(w, r, "clientId", "status") {
+		return
+	}
 	if client, ok := queryNumber(w, r, "clientId"); ok {
 		out, err := s.app.KeyInvoices(r.Context(), client, r.URL.Query().Get("status"))
 		s.reply(w, r, map[string]any{"invoices": out}, err)
