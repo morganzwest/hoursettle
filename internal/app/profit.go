@@ -407,7 +407,7 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 			in := func(m billing.Month) bool { return !m.Before(p.From) && !m.After(p.To) }
 			here := slices.ContainsFunc(bought[l.row.ID], in)
 			for _, b := range l.blocks {
-				if b.invoice != nil && b.invoice.Status == Draft && in(b.From.In()) {
+				if b.invoice != nil && b.invoice.Status == Draft && (in(b.From.In()) || worked[l.row.ID] && b.From.In().Before(p.From)) {
 					row(l.row.ClientID).Prepaid += b.price
 				}
 			}

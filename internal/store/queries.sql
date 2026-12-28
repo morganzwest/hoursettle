@@ -1641,7 +1641,7 @@ SELECT * FROM api_keys WHERE hash = $1;
 LOCK TABLE api_keys IN SHARE ROW EXCLUSIVE MODE;
 
 -- name: LockProject :one
-SELECT * FROM projects WHERE id = $1 FOR UPDATE;
+SELECT * FROM projects WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: CountTheseUsers :one
 SELECT count(*) FROM users WHERE id = ANY(sqlc.arg(ids)::bigint[]);

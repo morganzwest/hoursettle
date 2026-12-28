@@ -50,6 +50,7 @@ type Replay struct {
 	Discounts   billing.Pence `json:"discountsPence"`
 	Suggestions []Suggestion  `json:"suggestions"`
 	Replaced    *Replacement  `json:"replacedBy,omitempty"` // so nothing else can take over
+	Asked       bool          `json:"asked"`                // the client has yet to answer a request for extra hours
 }
 
 // ReplayCharged is what was charged at the time, up to the last period that is
@@ -111,7 +112,7 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 	if !hasMonths(l.row.Kind) {
 		return out, invalid("Only an agreement with monthly terms can be tried under others.")
 	}
-	out.Agreement = l.summary()
+	out.Agreement, out.Asked = l.summary(), l.waiting() != nil
 	if out.Replaced, err = a.replacement(ctx, id); err != nil {
 		return out, err
 	}

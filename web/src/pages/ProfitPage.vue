@@ -52,7 +52,7 @@ const gaps = (r: ProfitRow) =>
     r.unsettled && 'hours over that are charged after these months',
     r.earlier && 'a charge that also covers hours worked before these months',
   ].filter(Boolean)
-const missing = (r: ProfitRow) => [r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`, ...gaps(r)].filter(Boolean).join(', ')
+const missing = (r: ProfitRow) => [r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`, ...gaps(r)].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase())
 const noCost = computed(() => profit.value?.noCost ?? [])
 const uncosted = computed(() => noCost.value.reduce((n, p) => n + p.minutes, 0))
 const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.slice(0, 2).map((p) => p.name), `${noCost.value.length - 2} others`] : noCost.value.map((p) => p.name)))

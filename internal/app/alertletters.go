@@ -232,10 +232,11 @@ func (f *Forecast) sentence() string {
 	case ForecastAgreed:
 		return pace + "about " + formatMinutes(f.Minutes) + " of the " + formatExtra(f.Extra) + " agreed will be used by " + formatDate(*f.Until) + "."
 	case ForecastOver:
-		if f.Already {
-			return pace + "it will be about " + formatMinutes(f.Minutes) + " over in all by " + formatDate(*f.Until) + "."
+		text := pace + "it will be about " + formatMinutes(f.Minutes) + " over"
+		if f.Already && f.Extra == 0 {
+			text += " in all"
 		}
-		text := pace + "it will be about " + formatMinutes(f.Minutes) + " over by " + formatDate(*f.Until)
+		text += " by " + formatDate(*f.Until)
 		if f.Extra > 0 {
 			text += ", besides the " + formatExtra(f.Extra) + " agreed"
 		}

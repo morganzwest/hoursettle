@@ -24,7 +24,7 @@ watchEffect(() => (document.title = props.tab ?? `${props.title}, Hoursettle`))
           <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" :class="{ 'max-sm:hidden': i < trail.length - 1 }" />
         </template>
       </nav>
-      <h1 tabindex="-1" class="min-w-0 truncate font-semibold outline-none sm:min-w-28" :title="title">{{ title }}</h1>
+      <h1 tabindex="-1" class="min-w-0 truncate font-semibold outline-none" :class="{ 'sm:min-w-28': title.length > 14 }" :title="title">{{ title }}</h1>
       <slot name="badges" />
     </div>
     <div v-if="$slots.default" class="flex flex-wrap items-center gap-2"><slot /></div>

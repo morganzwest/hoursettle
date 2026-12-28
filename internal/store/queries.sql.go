@@ -7814,7 +7814,7 @@ func (q *Queries) LockPortalSettings(ctx context.Context) (PortalSetting, error)
 }
 
 const lockProject = `-- name: LockProject :one
-SELECT id, name, client_id, agreement_id, active FROM projects WHERE id = $1 FOR UPDATE
+SELECT id, name, client_id, agreement_id, active FROM projects WHERE id = $1 FOR NO KEY UPDATE
 `
 
 func (q *Queries) LockProject(ctx context.Context, id int64) (Project, error) {

@@ -507,6 +507,8 @@ export interface Replay {
   discountsPence: number
   suggestions: { name: string; terms: OtherTerms }[]
   replacedBy?: Replacement
+  /** The client has yet to answer a request for extra hours. */
+  asked: boolean
 }
 
 export interface ReplaySide {

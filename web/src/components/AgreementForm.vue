@@ -20,7 +20,7 @@ const props = defineProps<{
   /** Terms to begin with. */
   terms?: OtherTerms
   /** The agreement this one takes over from, and the first day it can. */
-  replaces?: { id: number; name: string; from: string; end: string | null }
+  replaces?: { id: number; name: string; from: string; end: string | null; asked: boolean }
 }>()
 const emit = defineEmits<{ saved: [id: number]; cancel: [] }>()
 
@@ -113,7 +113,7 @@ const submit = () =>
     </div>
     <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">
       <template v-if="over">{{ replaces.name }} {{ replaces.end! < today() ? 'ended' : 'ends' }} on {{ longDate(replaces.end!) }}. Its projects move to this one.{{ replaces.end! < lastDay ? ' Work between the two is covered by neither, so it cannot be billable.' : '' }}</template>
-      <template v-else>{{ replaces.name }} ends on {{ longDate(lastDay) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}</template>
+      <template v-else>{{ replaces.name }} ends on {{ longDate(lastDay) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}{{ replaces.asked ? ' If that cuts short the period the client was asked about, the request for extra hours is withdrawn.' : '' }}</template>
     </p>
     <p class="text-xs text-muted-foreground">
       <template v-if="prepaid">{{ parseMoney(form.price) === 0 ? '' : 'This drafts the invoice for the first hours. ' }}You can top up at any time.</template>

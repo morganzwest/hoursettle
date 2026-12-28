@@ -126,6 +126,7 @@ suite('forecast', () => {
     [{ minutes: 120, extraMinutes: 480, until: '2026-06-30' }, 'At this pace, about 2 hours over by the end of June, besides the 8 extra hours agreed.'],
     [{ minutes: 60, until: '2026-06-12' }, 'At this pace, about 1 hour over by 12 June.'],
     [{ minutes: 600, already: true, until: '2026-06-30' }, 'Already over. At this pace, about 10 hours over in all by the end of June.'],
+    [{ minutes: 600, already: true, extraMinutes: 360, until: '2026-06-30' }, 'Already over. At this pace, about 10 hours over by the end of June, besides the 6 extra hours agreed.'],
     [{ state: 'spare', minutes: 120, until: '2026-06-30' }, 'At this pace, about 2 hours to spare by the end of June.'],
     [{ state: 'target', until: '2026-06-30' }, 'At this pace, close to the hours agreed by the end of June.'],
     [{ state: 'early', from: '2026-06-09' }, 'Too early to say. Look again from 9 June.'],

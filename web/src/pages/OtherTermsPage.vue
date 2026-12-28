@@ -216,7 +216,7 @@ const starting = ref(false)
 
     <TermsDialog v-if="tried" v-model:open="changing" :agreement="agreement!" :terms="tried" @saved="router.push(`/agreements/${id}`)" />
     <AppDialog v-model:open="starting" :title="`Start an agreement for ${agreement!.clientName}`" wide>
-      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next, end: agreement!.end }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
+      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next, end: agreement!.end, asked: data!.asked }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
     </AppDialog>
   </div>
 </template>

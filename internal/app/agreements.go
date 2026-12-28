@@ -585,6 +585,19 @@ func (a *App) Ending(ctx context.Context, id int64, on billing.Date) (Ending, er
 	if !hasMonths(l.row.Kind) || on.Before(billing.DateOf(l.row.StartDate)) || on.Year > latestYear {
 		return Ending{}, invalid("It cannot end then.")
 	}
+	last, err := a.q.LastWorkedOn(ctx, &id)
+	if err == nil && billing.DateOf(last).After(on) {
+		return Ending{}, loggedAfter(billing.DateOf(last))
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Ending{}, err
+	}
+	// What was logged late counts in the last month, as endAgreement has it.
+	if late := l.takeLate(on.In()); late > 0 {
+		if l.closed(on.In()) {
+			return Ending{}, lateAfterClosed(on.In(), late)
+		}
+		l.used[on.In()] += late
+	}
 	l.row.EndDate = timePtr(&on)
 	windows, err := l.settle(on.In())
 	if err != nil {
@@ -592,6 +605,29 @@ func (a *App) Ending(ctx context.Context, id int64, on billing.Date) (Ending, er
 	}
 	w := windows[len(windows)-1]
 	return Ending{w.Billed, w.Amount, w.Absorbed, w.Expired + w.CarriedOut}, nil
+}
+
+// takeLate leaves out the time that counts after a month, and returns how much
+// there was.
+func (l *ledger) takeLate(after billing.Month) (late billing.Minutes) {
+	maps.DeleteFunc(l.used, func(m billing.Month, minutes billing.Minutes) bool {
+		if m.After(after) {
+			late += minutes
+			return true
+		}
+		return false
+	})
+	return late
+}
+
+func loggedAfter(last billing.Date) error {
+	return conflict("Time has been logged up to %s. Move it, or choose a later date.", formatDate(last))
+}
+
+// lateAfterClosed is for time that would have to count in a month that has
+// been settled without it.
+func lateAfterClosed(m billing.Month, late billing.Minutes) error {
+	return conflict("%s of work was logged after %s was closed. Reopen it, or choose a later date.", formatMinutes(late), formatMonth(m))
 }
 
 // Replacement is the agreement that took over from another.
@@ -644,9 +680,15 @@ func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end
 		}
 		last, err := q.LastWorkedOn(ctx, &l.row.ID)
 		if err == nil && billing.DateOf(last).After(*end) {
-			return conflict("Time has been logged up to %s. Move it, or choose a later date.", formatDate(billing.DateOf(last)))
+			return loggedAfter(billing.DateOf(last))
 		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if l.closed(end.In()) {
+			then := ledger{used: maps.Clone(l.used)}
+			if late := then.takeLate(end.In()); late > 0 {
+				return lateAfterClosed(end.In(), late)
+			}
 		}
 		for _, b := range l.blocks {
 			if b.counts() && b.From.After(*end) {
@@ -687,7 +729,7 @@ func (l *ledger) keepsClosed(end *billing.Date) (bool, error) {
 	}
 	then := *l
 	then.used = maps.Clone(l.used)
-	maps.DeleteFunc(then.used, func(m billing.Month, _ billing.Minutes) bool { return m.After(*l.lastClosed) })
+	then.takeLate(*l.lastClosed)
 	was, err := then.settle(*l.lastClosed)
 	if err != nil {
 		return false, err

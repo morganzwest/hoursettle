@@ -122,7 +122,7 @@ const close = (i: MonthEndItem) =>
           <span class="lg:whitespace-nowrap">{{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours</span>
           <p class="truncate text-xs text-muted-foreground">{{ span(i) }}</p>
         </div>
-        <p class="truncate max-md:hidden" :title="outcome(i)">{{ outcome(i) }}</p>
+        <p class="max-md:hidden lg:truncate" :title="outcome(i)">{{ outcome(i) }}</p>
         <span class="text-right font-medium max-md:hidden">{{ money(total(i)) }}</span>
         <div class="justify-self-end">
           <template v-if="i.closed">

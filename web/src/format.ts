@@ -203,7 +203,7 @@ export function forecast(f: Forecast, now = today()): string {
     case 'agreed':
       return `At this pace, about ${words(f.minutes)} of the ${extra(f.extraMinutes!)} agreed will be used by ${by}.`
     case 'over':
-      if (f.extraMinutes && !f.already) return `At this pace, about ${words(f.minutes)} over by ${by}, besides the ${extra(f.extraMinutes)} agreed.`
+      if (f.extraMinutes) return `${f.already ? 'Already over. ' : ''}At this pace, about ${words(f.minutes)} over by ${by}, besides the ${extra(f.extraMinutes)} agreed.`
       return f.already ? `Already over. At this pace, about ${words(f.minutes)} over in all by ${by}.` : `At this pace, about ${words(f.minutes)} over by ${by}.`
     case 'spare':
       return `At this pace, about ${words(f.minutes)} to spare by ${by}.`

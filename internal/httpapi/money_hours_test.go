@@ -67,6 +67,7 @@ func TestReplacingWhileAClientIsAsked(t *testing.T) {
 	agreement, _, client, _ := withPortal(priya, nil)
 	path := "/api/agreements/" + agreement
 	priya.add(path+"/extra", asking(8))
+	w.expect("the page knows", at(priya.call("POST", path+"/replay", obj{}, 200), "asked"), true)
 	next := obj{
 		"clientId": json.RawMessage(client), "name": "Support 2", "kind": "monthly", "start": "2026-03-01", "billOverage": true,
 		"terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00}, "replaces": json.RawMessage(agreement),
@@ -92,6 +93,17 @@ func TestReplacingAfterAMonthIsClosed(t *testing.T) {
 	w.expect("which stays as it was", []any{at(priya.get(path), "windows", 0, "amountPence"), at(priya.get(path), "windows", 0, "months", 0, "closed")}, []any{100_00, true})
 	priya.call("DELETE", "/api/agreements/"+added, nil, 204)
 	w.expect("and back", at(priya.get(path), "end"), nil)
+
+	// Not if there is work for that month that it was settled without, which
+	// would then never be billed.
+	priya.add("/api/time", entry(project, "2026-01-10", 300))
+	used := func() any { return at(priya.get(path), "windows", 0, "months", 0, "usedMinutes") }
+	w.expect("logged late, so in February", used(), 300)
+	priya.call("GET", path+"/ending?on=2026-01-31", nil, 409)
+	priya.call("PUT", path+"/end", obj{"end": "2026-01-31"}, 409)
+	priya.call("POST", "/api/agreements", next, 409)
+	w.expect("still in February", used(), 300)
+	w.expect("which it can end with", at(priya.get(path+"/ending?on=2026-02-28"), "expiredMinutes"), 300)
 
 	// Not if the closed month would have settled differently.
 	client := priya.add("/api/clients", obj{"name": "Northfold"})
@@ -120,6 +132,9 @@ func TestPrepaidHoursAndPayments(t *testing.T) {
 	january, february := "/api/profit?from=2026-01&to=2026-01", "/api/profit?from=2026-02&to=2026-02"
 	row := func(path string) any { return at(priya.get(path), "clients", 0) }
 	w.expect("a draft", []any{at(row(january), "prepaidPence"), at(row(january), "openMonths"), at(row(january), "invoicedPence")}, []any{4000_00, 0, 0})
+	later := priya.add("/api/time", entry(project, "2026-02-02", 60))
+	w.expect("a draft from before", at(row(february), "prepaidPence"), 4000_00)
+	priya.call("DELETE", "/api/time/"+later, nil, 204)
 	invoice := str(at(priya.get(page), "prepaid", "blocks", 0, "invoice", "id"))
 	priya.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
 	w.expect("used here, invoiced later", []any{at(row(january), "prepaidPence"), at(row(january), "prepaidElsewhere"), at(row(january), "profitPence")}, []any{0, 1, -500_00})
