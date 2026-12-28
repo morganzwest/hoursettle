@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, useTemplateRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,14 @@ const adding = defineModel<boolean>('adding', { required: true })
 const { data: hooks, error: loadError, reload } = useLoad(() => api.get<Webhook[]>('/webhooks'))
 const openId = ref<number>()
 const opened = computed(() => hooks.value?.find((h) => h.id === openId.value))
+const messages = useTemplateRef<HTMLElement>('messages')
+/** The messages are under the whole list, which may be long. */
+async function toggleOpen(id: number) {
+  openId.value = id === openId.value ? undefined : id
+  await nextTick()
+  messages.value?.scrollIntoView({ block: 'nearest' })
+  messages.value?.focus({ preventScroll: true })
+}
 
 const groups = [
   ['Clients', ['client.added', 'client.changed']],
@@ -32,6 +40,7 @@ const groups = [
   ['Invoices', ['invoice.issued', 'invoice.paid', 'invoice.unpaid', 'invoice.voided']],
 ] as const
 const all = groups.flatMap(([, events]) => events as readonly string[])
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 /** Short, for the list: "Invoices, client added". */
 const about = (h: Webhook) => {
   if (h.events.length === all.length) return 'Everything'
@@ -39,8 +48,7 @@ const about = (h: Webhook) => {
     const some = events.filter((e) => h.events.includes(e))
     return some.length === events.length ? [name.toLowerCase()] : some.map((e) => eventNames[e]!.toLowerCase())
   })
-  const text = listed(parts)
-  return text.charAt(0).toUpperCase() + text.slice(1)
+  return capital(listed(parts))
 }
 
 const editing = ref<Webhook>()
@@ -62,6 +70,7 @@ const toggle = (e: string, on: boolean) => (form.events = all.filter((x) => (x =
 const made = reactive({ open: false, secret: '' })
 const save = () =>
   run(async () => {
+    if (!form.events.length) throw new Error('Choose at least one thing to tell it about.')
     const h = editing.value
     if (h) await api.put(`/webhooks/${h.id}`, form)
     else {
@@ -70,7 +79,7 @@ const save = () =>
       openId.value = id
     }
     dialog.value = false
-    if (h) toast.success('Webhook saved')
+    if (h) toast.success('Address saved')
     await reload()
   })
 watch(() => made.open, (open) => {
@@ -88,7 +97,7 @@ const deleting = ref(false)
 const remove = async () => {
   await api.delete(`/webhooks/${openId.value}`)
   openId.value = undefined
-  toast.success('Webhook deleted')
+  toast.success('Address deleted')
   await reload()
   keepFocus()
 }
@@ -110,16 +119,17 @@ const remove = async () => {
               <Badge v-else-if="h.problem" variant="destructive">Not accepted</Badge>
               <Badge v-else-if="h.lastAt" variant="secondary">Accepted</Badge>
               <span v-else class="text-muted-foreground">Nothing yet</span>
-              <p v-if="h.lastAt" class="text-xs text-muted-foreground">{{ moment(h.lastAt) }}</p>
+              <p v-if="h.lastAt" class="text-xs text-muted-foreground">{{ capital(moment(h.lastAt)) }}</p>
             </TableCell>
-            <TableCell class="text-right align-top"><Button variant="outline" size="sm" :aria-expanded="h.id === openId" :aria-label="`${h.id === openId ? 'Close' : 'Open'} ${h.url}`" @click="openId = h.id === openId ? undefined : h.id">{{ h.id === openId ? 'Close' : 'Open' }}</Button></TableCell>
+            <TableCell class="text-right align-top"><Button variant="outline" size="sm" :aria-expanded="h.id === openId" :aria-label="`${h.id === openId ? 'Close' : 'Open'} ${h.url}`" @click="toggleOpen(h.id)">{{ h.id === openId ? 'Close' : 'Open' }}</Button></TableCell>
           </TableRow>
         </TableBody>
       </Table>
     </CardContent>
   </Card>
 
-  <Card v-if="opened" class="mt-3">
+  <section v-if="opened" ref="messages" tabindex="-1" aria-label="Messages" class="mt-3 scroll-my-3 outline-none">
+  <Card>
     <CardHeader><CardTitle>Messages in the last 30 days</CardTitle><CardDescription class="wrap-anywhere">{{ opened.url }}</CardDescription></CardHeader>
     <CardContent>
       <WebhookMessages :key="opened.id" :hook="opened" @tried="reload">
@@ -129,8 +139,9 @@ const remove = async () => {
       </WebhookMessages>
     </CardContent>
   </Card>
+  </section>
 
-  <AppDialog v-model:open="dialog" :title="editing ? 'Edit webhook' : 'Add an address'">
+  <AppDialog v-model:open="dialog" :title="editing ? 'Edit this address' : 'Add an address'">
     <form class="space-y-4" @submit.prevent="save">
       <TextField v-model="form.url" label="Address" type="url" placeholder="https://example.com/hoursettle" hint="It must start with https:// and be on the public internet." maxlength="500" autocomplete="off" spellcheck="false" required />
       <fieldset class="text-sm">
@@ -146,14 +157,14 @@ const remove = async () => {
       <ErrorNote :message="error" />
       <DialogFooter>
         <Button type="button" variant="outline" @click="dialog = false">Cancel</Button>
-        <Button :disabled="!form.events.length" :aria-disabled="busy">{{ editing ? 'Save changes' : 'Add address' }}</Button>
+        <Button :aria-disabled="busy">{{ editing ? 'Save changes' : 'Add address' }}</Button>
       </DialogFooter>
     </form>
   </AppDialog>
-  <AppDialog v-model:open="made.open" title="Signing secret" description="The receiver needs this to check that a message came from Hoursettle. Copy it now. It is not shown again.">
+  <AppDialog v-model:open="made.open" keep title="Signing secret" description="The receiver needs this to check that a message came from Hoursettle. Copy it now. It is not shown again.">
     <CopyField label="Secret" :value="made.secret" />
     <DialogFooter><Button @click="made.open = false">Done</Button></DialogFooter>
   </AppDialog>
   <ConfirmDialog v-model:open="replacing" title="Make a new secret?" description="Messages are signed with it from now on, so the receiver must have it too." confirm="Make a new secret" :action="replace" />
-  <ConfirmDialog v-model:open="deleting" title="Delete this webhook?" :description="`${opened?.url} is told nothing more, and its list of messages goes too.`" confirm="Delete webhook" destructive :action="remove" />
+  <ConfirmDialog v-model:open="deleting" title="Delete this address?" :description="`${opened?.url} is told nothing more, and its list of messages goes too.`" confirm="Delete address" destructive :action="remove" />
 </template>

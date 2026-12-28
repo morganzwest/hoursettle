@@ -3,13 +3,15 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 
 import type { HTMLAttributes } from 'vue'
 
-defineProps<{ title: string; description?: string; wide?: boolean; class?: HTMLAttributes['class'] }>()
+/** Keep is for something that is shown once: only its own buttons close it. */
+const props = defineProps<{ title: string; description?: string; wide?: boolean; keep?: boolean; class?: HTMLAttributes['class'] }>()
 const open = defineModel<boolean>('open', { required: true })
+const stay = (e: Event) => props.keep && e.preventDefault()
 </script>
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" :class="[wide ? 'sm:max-w-2xl' : 'sm:max-w-md', $props.class]" :aria-describedby="description ? undefined : ''">
+    <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" :class="[wide ? 'sm:max-w-2xl' : 'sm:max-w-md', $props.class]" :aria-describedby="description ? undefined : ''" @interact-outside="stay" @escape-key-down="stay">
       <DialogHeader>
         <DialogTitle>{{ title }}</DialogTitle>
         <DialogDescription v-if="description">{{ description }}</DialogDescription>

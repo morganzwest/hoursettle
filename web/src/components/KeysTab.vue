@@ -50,6 +50,7 @@ watch(adding, (now) => {
 const made = reactive({ open: false, name: '', secret: '' })
 const make = () =>
   run(async () => {
+    if (!permissions.value.length) throw new Error('Choose at least one thing it may see.')
     const { secret } = await api.post<{ secret: string }>('/keys', { name: form.name, permissions: permissions.value, lastDay: form.lastDay || null })
     Object.assign(made, { open: true, name: form.name, secret })
     adding.value = false
@@ -113,11 +114,11 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
       <ErrorNote :message="error" />
       <DialogFooter>
         <Button type="button" variant="outline" @click="adding = false">Cancel</Button>
-        <Button :disabled="!permissions.length" :aria-disabled="busy">Make the key</Button>
+        <Button :aria-disabled="busy">Make the key</Button>
       </DialogFooter>
     </form>
   </AppDialog>
-  <AppDialog v-model:open="made.open" :title="`The key for ${made.name}`" description="Copy it now. It is not shown again.">
+  <AppDialog v-model:open="made.open" keep :title="`The key for ${made.name}`" description="Copy it now. It is not shown again.">
     <CopyField label="Key" :value="made.secret" />
     <DialogFooter><Button @click="made.open = false">Done</Button></DialogFooter>
   </AppDialog>
