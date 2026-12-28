@@ -88,7 +88,7 @@ async function ask() {
         <span class="text-muted-foreground">Only hours still over at the end are charged. {{ quote.showsUsed ? 'They also see the hours used so far.' : 'They do not see the hours used so far.' }}</span>
       </p>
       <ErrorNote :message="error" />
-      <DialogFooter><Button :disabled="busy">Ask {{ client.name }}</Button></DialogFooter>
+      <DialogFooter><Button :aria-disabled="busy">Ask {{ client.name }}</Button></DialogFooter>
     </form>
   </AppDialog>
 </template>

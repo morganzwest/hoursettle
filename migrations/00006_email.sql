@@ -17,6 +17,7 @@ CREATE TABLE email_settings (
     reminder_days  integer[] NOT NULL DEFAULT '{3,10,21}', -- after the due date, in order
     reminder_note  text NOT NULL DEFAULT '',
     reminders_from date, -- those due before this are left out
+    held           boolean NOT NULL DEFAULT false, -- the server was started without email
     -- While the server cannot be used, everything waits until retry_at.
     problem        text NOT NULL DEFAULT '',
     retry_at       timestamptz
@@ -39,6 +40,7 @@ CREATE TABLE emails (
     next_at      timestamptz NOT NULL,
     problem      text NOT NULL DEFAULT '',
     created_at   timestamptz NOT NULL,
+    first_at     timestamptz NOT NULL, -- before created_at if it was sent again while waiting
     sent_at      timestamptz,
     CHECK (secret IS NULL OR status = 'waiting')
 );

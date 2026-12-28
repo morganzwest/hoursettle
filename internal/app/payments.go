@@ -252,7 +252,7 @@ func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 			a.log.Warn("payment page not closed after checking the key", "error", err)
 		}
 	}
-	a.wake()
+	wake(a.paying)
 	return err
 }
 
@@ -448,7 +448,7 @@ func (a *App) payPage(ctx context.Context, c Contact, id int64) (string, error) 
 		return "", err
 	}
 	if !wanted {
-		a.wake()
+		wake(a.paying)
 		return "", errNoPay
 	}
 	return page.URL, a.stripeWorks(ctx, s)

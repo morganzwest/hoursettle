@@ -45,7 +45,7 @@ const pay = () => run(async () => location.assign((await api.post<{ url: string 
       <Button variant="ghost" as-child><RouterLink to="/portal"><ArrowLeftIcon />Back</RouterLink></Button>
       <div v-if="inv" class="flex flex-wrap gap-2">
         <Button :variant="inv.payment?.canPay ? 'outline' : 'default'" as-child><a :href="`/api/portal/invoices/${id}/pdf`" download><DownloadIcon />Download PDF</a></Button>
-        <Button v-if="inv.payment?.canPay && (!checking || long)" :disabled="busy" @click="pay">Pay {{ money(inv.totalPence) }}</Button>
+        <Button v-if="inv.payment?.canPay && (!checking || long)" :aria-disabled="busy" @click="pay">Pay {{ money(inv.totalPence) }}</Button>
       </div>
     </div>
     <ErrorNote :message="error || failure" class="mx-auto mb-3 max-w-3xl" />

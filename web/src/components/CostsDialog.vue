@@ -79,14 +79,14 @@ const remove = (date: string | null) =>
         <TableBody>
           <TableRow v-for="c in history" :key="c.from ?? ''" class="hover:bg-transparent">
             <TableCell class="pl-0">{{ since(c.from) }}</TableCell><TableCell class="text-right">{{ money(c.hourPence) }}</TableCell>
-            <TableCell class="pr-0 text-right"><Button v-if="c.from || history.length === 1" type="button" variant="ghost" size="sm" :disabled="busy" :aria-label="`Remove ${money(c.hourPence)} from ${since(c.from)}`" @click="remove(c.from)">Remove</Button></TableCell>
+            <TableCell class="pr-0 text-right"><Button v-if="c.from || history.length === 1" type="button" variant="ghost" size="sm" :aria-disabled="busy" :aria-label="`Remove ${money(c.hourPence)} from ${since(c.from)}`" @click="remove(c.from)">Remove</Button></TableCell>
           </TableRow>
         </TableBody>
       </Table>
       <ErrorNote :message="error" />
       <DialogFooter>
         <Button type="button" variant="outline" @click="back">Back</Button>
-        <Button :disabled="busy">Save cost</Button>
+        <Button :aria-disabled="busy">Save cost</Button>
       </DialogFooter>
     </form>
     <Table v-else-if="people">

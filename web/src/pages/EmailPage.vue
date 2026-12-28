@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -55,6 +55,7 @@ const { busy, error, run } = useAction()
 /** The button is at the top and the form is long, so an error may be out of sight. */
 const attempt = async (action: () => Promise<unknown>) => {
   if (!busy.value && !(await run(action))) toast.error(error.value)
+  keepFocus()
 }
 const save = () =>
   attempt(async () => {

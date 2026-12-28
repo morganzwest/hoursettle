@@ -97,6 +97,13 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("check HOURSETTLE_URL and HOURSETTLE_SECRET_KEY: %w", err)
 	}
+	if pretend != nil {
+		pretend.Send = func(body []byte, signature string) {
+			if err := hoursettle.StripeEvent(ctx, body, signature); err != nil {
+				log.Warn("pretend payment not taken", "error", err)
+			}
+		}
+	}
 	switch args := os.Args[1:]; {
 	case len(args) == 0:
 	case len(args) <= 2 && args[0] == "demo":
@@ -128,11 +135,6 @@ func run(log *slog.Logger) error {
 		App: hoursettle, Sessions: sessions, Log: log, Web: web.Files, HTTPS: https, BehindProxy: proxy,
 	})
 	if pretend != nil {
-		pretend.Send = func(body []byte, signature string) {
-			if err := hoursettle.StripeEvent(ctx, body, signature); err != nil {
-				log.Warn("pretend payment not taken", "error", err)
-			}
-		}
 		mux := http.NewServeMux()
 		mux.Handle("/pretend-stripe/", pretend)
 		mux.Handle("/", handler)

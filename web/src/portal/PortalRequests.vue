@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Button } from '@/components/ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { DialogFooter } from '@/components/ui/dialog'
 import { api, keepFocus, useAction } from '../api'
 import AppDialog from '../components/AppDialog.vue'
@@ -42,10 +42,6 @@ async function answer() {
     <CardHeader>
       <CardTitle class="text-base">{{ company }} asks for {{ extra(r.minutes) }}</CardTitle>
       <CardDescription>{{ r.agreementName }}, {{ period(r.first, r.last) }}. Asked by {{ r.askedBy }}, {{ longDate(r.askedAt.slice(0, 10)) }}.</CardDescription>
-      <CardAction class="flex gap-2 max-sm:hidden">
-        <Button variant="outline" :disabled="preview" @click="choose(r, false)">Decline</Button>
-        <Button :disabled="preview" @click="choose(r, true)">Agree</Button>
-      </CardAction>
     </CardHeader>
     <CardContent class="space-y-2">
       <p class="max-w-prose whitespace-pre-line wrap-anywhere">{{ r.message }}</p>
@@ -53,7 +49,7 @@ async function answer() {
       <p class="max-w-prose text-muted-foreground">
         <template v-if="r.usedMinutes">{{ words(r.usedMinutes) }} used so far. </template>You pay only for hours that are still over at the end of {{ monthName(r.last) }}. Any beyond these are charged as your agreement says.
       </p>
-      <div class="grid grid-cols-2 gap-2 sm:hidden">
+      <div class="flex gap-2 pt-1 max-sm:grid max-sm:grid-cols-2">
         <Button variant="outline" :disabled="preview" @click="choose(r, false)">Decline</Button>
         <Button :disabled="preview" @click="choose(r, true)">Agree</Button>
       </div>
@@ -73,7 +69,7 @@ async function answer() {
       <ErrorNote :message="error" />
       <DialogFooter>
         <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-        <Button :disabled="busy">{{ agreeing ? `Agree to ${words(chosen.minutes)}` : 'Decline' }}</Button>
+        <Button :aria-disabled="busy">{{ agreeing ? `Agree to ${words(chosen.minutes)}` : 'Decline' }}</Button>
       </DialogFooter>
     </form>
   </AppDialog>

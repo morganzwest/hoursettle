@@ -40,6 +40,8 @@ type App struct {
 	stripeOff  bool
 	pretend    bool          // stripeHTTP leads to a pretend Stripe
 	woken      chan struct{} // see Run
+	asked      chan struct{} // for somebody who asked for a link
+	paying     chan struct{} // for a payment to check
 
 	mu     sync.Mutex
 	cached cachedProvider
@@ -95,8 +97,8 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	}
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
-		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1),
-		drawing: make(chan struct{}, 2), stripeHTTP: stripe, stripeOff: o.StripeOff, pretend: o.Stripe != nil,
+		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1), asked: make(chan struct{}, 1),
+		paying: make(chan struct{}, 1), drawing: make(chan struct{}, 2), stripeHTTP: stripe, stripeOff: o.StripeOff, pretend: o.Stripe != nil,
 	}, nil
 }
 

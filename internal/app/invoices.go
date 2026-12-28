@@ -333,7 +333,7 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 
 // MarkInvoice moves an issued invoice to paid or void, or a paid one back.
 func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
-	defer a.wake() // to close its payment page
+	defer wake(a.paying) // to close its payment page
 	return a.tx(ctx, func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, id)
 		if err != nil {

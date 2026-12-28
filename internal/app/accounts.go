@@ -224,6 +224,13 @@ func (a *App) ResetPassword(ctx context.Context, userID int64, send bool) (strin
 	if err != nil {
 		return "", err
 	}
+	signIn, err := a.q.GetAuth(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !signIn.PasswordOn {
+		return "", conflict("Passwords are turned off, so there is none to choose. %s signs in another way.", user.Name)
+	}
 	return a.createLink(ctx, store.CreateLinkParams{
 		Email: user.Email, Role: user.Role, UserID: &user.ID, ExpiresAt: a.now().Add(resetLasts),
 	}, "Made a password reset link for "+user.Name, mailIf(send, mailReset))
@@ -350,6 +357,10 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 
 	var user User
 	err = a.tx(ctx, func(q *store.Queries) error {
+		// First, as whoever turns an account off does, and then deletes its links.
+		if err := q.LockUsers(ctx); err != nil {
+			return err
+		}
 		row, err := q.TakeLink(ctx, store.TakeLinkParams{TokenHash: hashSecret(secret), ExpiresAt: a.now()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errLink
@@ -414,6 +425,12 @@ func (a *App) UpdateAccess(ctx context.Context, id int64, role string, active bo
 		}
 		if old.Role != role {
 			if err := a.record(ctx, q, AreaPeople, "Made %s %s instead of %s", old.Name, roleName(role), roleName(old.Role)); err != nil {
+				return err
+			}
+		}
+		if old.Active && !active {
+			// Turning it back on later must not bring an old link back.
+			if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: old.Email, UserID: &id}); err != nil {
 				return err
 			}
 		}

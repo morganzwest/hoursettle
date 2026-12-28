@@ -35,7 +35,7 @@ const settle = () => run(async () => { await api.post(`/payments/${props.payment
         <p><span class="font-medium">{{ said[0] }}</span> {{ said[1] }}</p>
         <p class="text-xs wrap-anywhere text-muted-foreground"><template v-if="payment.reference">Stripe reference {{ payment.reference }}</template><template v-if="payment.reference && payment.payerEmail">, </template>{{ payment.payerEmail ? `paid by ${payment.payerEmail}` : '' }}</p>
       </div>
-      <Button variant="outline" size="sm" :disabled="busy" @click="settle">{{ missing ? 'It did not arrive' : 'Dealt with' }}</Button>
+      <Button variant="outline" size="sm" :aria-disabled="busy" @click="settle">{{ missing ? 'It did not arrive' : 'Dealt with' }}</Button>
     </div>
     <ErrorNote :message="error" class="mt-2" />
   </div>

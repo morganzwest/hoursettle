@@ -160,6 +160,9 @@ func (s *Server) answer(r *http.Request, body string) (int, any) {
 			return 400, problem(invalid, "Only Checkout Sessions with a status in [\"open\"] can be expired.")
 		}
 		x.fields["status"], x.fields["url"] = "expired", nil
+		if s.Send != nil {
+			go func() { s.Send(s.Event(id, "expired")) }()
+		}
 	default:
 		return 404, problem(invalid, "Unrecognized request URL.")
 	}

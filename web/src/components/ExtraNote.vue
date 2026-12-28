@@ -22,12 +22,14 @@ const said = computed((): [string, string] => {
 
 <template>
   <div class="rounded-lg border bg-muted/50 px-3 py-2 text-sm" :class="{ 'text-muted-foreground': request.status === 'withdrawn' || request.status === 'closed' }">
-    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-      <p class="min-w-0 wrap-anywhere"><span class="font-medium">{{ said[0] }}</span>{{ said[1] }}</p>
+    <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+      <div class="min-w-0 flex-1 basis-56">
+        <p class="wrap-anywhere"><span class="font-medium">{{ said[0] }}</span>{{ said[1] }}</p>
+        <p v-if="request.status === 'waiting'" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.message }}”</p>
+        <p v-else-if="request.note" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.note }}”</p>
+      </div>
       <slot><p v-if="request.status === 'agreed' || request.status === 'waiting'" class="text-muted-foreground">{{ money(request.ratePence) }} an hour, up to {{ money(request.costPence) }}</p></slot>
     </div>
-    <p v-if="request.status === 'waiting'" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.message }}”</p>
-    <p v-else-if="request.note" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.note }}”</p>
     <p v-if="answered && request.answeredByEmail" class="text-xs wrap-anywhere text-muted-foreground">Signed in as {{ request.answeredByEmail }}. Asked by {{ request.askedBy }}: “{{ request.message }}”</p>
   </div>
 </template>
