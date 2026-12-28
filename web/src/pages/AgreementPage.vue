@@ -106,6 +106,10 @@ const ask = (w: Window) => {
   askFor.value = w.first
   asking.value = true
 }
+const asked = async () => {
+  await reload()
+  keepFocus()
+}
 const withdrawing = ref(false)
 const withdrawn = ref<ExtraRequest | null>(null)
 const withdraw = async () => {
@@ -159,7 +163,7 @@ const remove = async () => {
         <CardHeader>
           <CardTitle>{{ period(w.first, w.last) }}</CardTitle>
           <CardDescription v-if="measured || w.billedMinutes">{{ result(w) }}</CardDescription>
-          <CardAction v-if="w.canAsk && can('billing')"><Button variant="outline" size="sm" @click="ask(w)">Ask for extra hours</Button></CardAction>
+          <CardAction v-if="w.canAsk && can('billing')"><Button variant="outline" size="sm" :aria-label="`Ask for extra hours in ${period(w.first, w.last)}`" @click="ask(w)">Ask for extra hours</Button></CardAction>
         </CardHeader>
         <CardContent class="grid items-start gap-x-10 gap-y-6" :class="{ 'md:grid-cols-2': measured }">
           <SettlementChart v-if="measured" :window="w" />
@@ -225,7 +229,7 @@ const remove = async () => {
       </Card>
     </div>
 
-    <ExtraDialog v-model:open="asking" :agreement="a.id" :client="{ id: a.clientId, name: a.clientName }" :month="askFor" @asked="reload" />
+    <ExtraDialog v-model:open="asking" :agreement="a.id" :client="{ id: a.clientId, name: a.clientName }" :month="askFor" @asked="asked" />
     <ConfirmDialog v-model:open="withdrawing" title="Withdraw this request?" :description="`${a.clientName} can no longer answer it. They still see that you asked.`" confirm="Withdraw request" :action="withdraw" />
     <AppDialog v-model:open="terms" title="Change terms" description="Months already closed keep their old terms. A change partway through a month is shared out by day.">
       <form class="space-y-4" @submit.prevent="saveTerms">

@@ -277,6 +277,7 @@ SELECT i.id, i.status, i.number, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp
     ARRAY(SELECT coalesce(p.month, '0001-01-01') FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::date[] AS months,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i
+WHERE sqlc.narg(client)::bigint IS NULL OR i.client_id = sqlc.narg(client)
 ORDER BY i.number DESC NULLS FIRST, i.id DESC;
 
 -- name: GetInvoice :one
@@ -292,7 +293,7 @@ UPDATE invoices SET status = 'issued', number = $2, issued_on = $3, due_on = $4,
 WHERE id = $1;
 
 -- name: SetInvoiceStatus :exec
-UPDATE invoices SET status = $2, paid_on = $3 WHERE id = $1;
+UPDATE invoices SET status = $2, paid_on = $3, voided_on = $4 WHERE id = $1;
 
 -- name: DeleteInvoice :exec
 DELETE FROM invoices WHERE id = $1;
@@ -312,7 +313,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 -- name: SetLineAmount :exec
 UPDATE invoice_lines SET amount_pence = $2 WHERE id = $1;
 
--- Turns a percentage into the amount it came to.
+-- Makes a discount the amount that it came to.
 -- name: FixDiscount :exec
 UPDATE invoice_lines SET percent_bp = NULL, discount_pence = -amount_pence, description = $2 WHERE id = $1;
 
@@ -360,14 +361,16 @@ DELETE FROM invoice_parts WHERE id = $1;
 UPDATE invoice_parts SET live = false WHERE invoice_id = $1;
 
 -- What is on a void invoice and could be drafted again: a month that is still
--- closed as it was then, or a fixed price, and on no other invoice.
+-- closed as it was then, or a fixed price, and on no other invoice since. Parts
+-- are numbered in the order they were drafted. Invoices are not a guide to that,
+-- as a part can move to an older one.
 -- name: ListFreeParts :many
 SELECT p.* FROM invoice_parts p
 WHERE p.invoice_id = $1 AND NOT p.live AND p.drafted_at IS NOT NULL
   AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
       WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
   AND NOT EXISTS (SELECT 1 FROM invoice_parts o
-      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND (o.live OR o.id > p.id))
 ORDER BY p.position, p.id;
 
 -- The void invoice that a closed month was last on.
@@ -376,39 +379,43 @@ SELECT i.id, i.status, i.number FROM invoice_parts p
 JOIN invoices i ON i.id = p.invoice_id
 JOIN periods x ON x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at
 WHERE p.agreement_id = $1 AND p.month = sqlc.arg(month)::date AND i.status = 'void'
-ORDER BY i.id DESC LIMIT 1;
+ORDER BY p.id DESC LIMIT 1;
+
+-- Every month and fixed price that is on a void invoice and no other, unless
+-- it was opened again since.
+-- name: ListUninvoiced :many
+SELECT DISTINCT ON (p.agreement_id, p.month) p.agreement_id, c.name AS client_name, p.name, p.month, i.id, i.status, i.number
+FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id JOIN clients c ON c.id = i.client_id
+WHERE i.status = 'void' AND i.voided_on > sqlc.arg(after)::date AND p.drafted_at IS NOT NULL
+  AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
+      WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
+  AND NOT EXISTS (SELECT 1 FROM invoice_parts o
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+ORDER BY p.agreement_id, p.month, p.id DESC;
+
+-- Whether a month or a fixed price was last on an invoice that was hidden.
+-- name: WasHidden :one
+SELECT coalesce((SELECT NOT i.in_portal FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
+    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM sqlc.narg(month)::date AND i.status = 'void'
+    ORDER BY p.id DESC LIMIT 1), false)::boolean;
 
 -- A client's other drafts, or all of them.
 -- name: ListDrafts :many
 SELECT * FROM invoices WHERE client_id = $1 AND status = 'draft' AND id <> sqlc.arg(leave_out)::bigint ORDER BY id;
 
--- The draft that new charges join. One with a percentage off something whose
--- charges are not known yet has to wait.
--- name: GetWaitingDraft :one
-SELECT i.id FROM invoices i
-WHERE i.client_id = $1 AND i.status = 'draft' AND i.joins AND i.in_portal
-  AND NOT (EXISTS (SELECT 1 FROM invoice_parts p WHERE p.invoice_id = i.id AND p.drafted_at IS NULL)
-      AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.percent_bp IS NOT NULL))
-ORDER BY i.id LIMIT 1;
+-- The drafts that new charges could join, oldest first.
+-- name: ListJoinable :many
+SELECT id FROM invoices WHERE client_id = $1 AND status = 'draft' AND joins AND in_portal ORDER BY id;
 
 -- name: ChangeDraft :exec
 UPDATE invoices SET note = $2, in_portal = $3, joins = $4, revision = revision + 1 WHERE id = $1;
 
+-- Whoever issues a draft has to have seen how they are set.
 -- name: SetInvoiceOptions :exec
-UPDATE invoices SET in_portal = $2, joins = $3 WHERE id = $1;
+UPDATE invoices SET in_portal = $2, joins = $3, revision = revision + (status = 'draft')::integer WHERE id = $1;
 
 -- name: DeleteAgreement :exec
 DELETE FROM agreements WHERE id = $1;
-
--- name: ListClientInvoices :many
-SELECT i.id, i.status, i.number, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
-    i.buyer_name, i.buyer_reference, i.client_id, i.in_portal,
-    ARRAY(SELECT p.name FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::text[] AS names,
-    ARRAY(SELECT coalesce(p.month, '0001-01-01') FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::date[] AS months,
-    coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
-FROM invoices i
-WHERE i.client_id = $1
-ORDER BY i.number DESC NULLS FIRST, i.id DESC;
 
 -- Teams
 
@@ -976,6 +983,9 @@ WHERE id = $1 AND status = 'waiting';
 -- name: CancelRequestEmails :exec
 UPDATE emails SET status = 'cancelled' WHERE request_id = $1 AND status = 'waiting';
 
+-- name: IsClientsRequest :one
+SELECT EXISTS (SELECT 1 FROM extra_requests r JOIN agreements a ON a.id = r.agreement_id WHERE r.id = $1 AND a.client_id = $2);
+
 -- For the dashboard: what is waiting, and what was answered lately.
 -- name: ListRecentRequests :many
 SELECT r.*, a.name AS agreement_name, c.id AS client_id, c.name AS client_name
@@ -1030,12 +1040,11 @@ WHERE id = $1;
 -- name: ListInvoicePayments :many
 SELECT * FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC;
 
--- Invoices with a payment on its way.
--- name: ListArriving :many
-SELECT invoice_id::bigint AS invoice_id FROM payments WHERE status = 'processing' AND invoice_id = ANY(sqlc.arg(invoice_ids)::bigint[]);
-
--- name: LatestPaymentStatus :one
-SELECT coalesce((SELECT status FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC LIMIT 1), '')::text AS status;
+-- What became of the last attempt to pay each invoice, leaving out pages that
+-- nobody used.
+-- name: ListLatestPayments :many
+SELECT DISTINCT ON (invoice_id) invoice_id::bigint AS invoice_id, status FROM payments
+WHERE status <> 'closed' AND invoice_id = ANY(sqlc.arg(invoice_ids)::bigint[]) ORDER BY invoice_id, created_at DESC;
 
 -- name: ListPaymentsToCheck :many
 SELECT * FROM payments WHERE status IN ('creating', 'open', 'processing') AND next_check_at <= $1 ORDER BY next_check_at LIMIT 10;
@@ -1050,7 +1059,11 @@ WHERE status = 'open' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id = sq
 
 -- name: ListPaymentProblems :many
 SELECT p.*, i.number, coalesce(i.buyer_name, '') AS buyer_name FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
-WHERE p.problem <> '' AND p.dealt_with_at IS NULL ORDER BY p.created_at;
+WHERE p.problem <> '' AND p.dealt_with_at IS NULL
+  -- One that failed matters until the invoice is settled, or somebody tries again.
+  AND (p.problem <> 'failed' OR i.status = 'issued' AND NOT EXISTS (
+      SELECT 1 FROM payments n WHERE n.invoice_id = p.invoice_id AND n.created_at > p.created_at AND n.status IN ('processing', 'failed', 'paid')))
+ORDER BY p.created_at;
 
 -- What people cost. Only for admins.
 
@@ -1073,6 +1086,11 @@ SELECT p.client_id, t.agreement_id, t.user_id, t.worked_on, sum(t.minutes)::bigi
 FROM time_entries t JOIN projects p ON p.id = t.project_id
 WHERE t.counts_in BETWEEN sqlc.arg(from_month) AND sqlc.arg(to_month)
 GROUP BY 1, 2, 3, 4;
+
+-- Agreements with time that counts in other months.
+-- name: ListWorkedOutside :many
+SELECT DISTINCT agreement_id::bigint AS agreement_id FROM time_entries
+WHERE agreement_id IS NOT NULL AND counts_in NOT BETWEEN sqlc.arg(from_month) AND sqlc.arg(to_month);
 
 -- What each part of an invoice charged, with what the invoice has besides:
 -- added lines, less discounts. Void ones are left out.

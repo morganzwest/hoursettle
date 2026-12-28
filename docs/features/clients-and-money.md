@@ -20,19 +20,19 @@ It works if:
 2. It needs an agreement with a set number of hours that charges for hours over. Other kinds have nothing to agree to.
 3. Extra hours come after the hours the whole period includes, with anything carried in. A second request comes after the first: 8 hours, then 5, makes 13.
 4. The request fixes the rate and shows what those hours cost. The rate is the one that applies on the last day of the period. It says that the agreement still charges for any hours beyond them.
-5. It goes to everyone at the client who can sign in to the portal, and any one of them can answer. If nobody can, it says why. The company can email them as well, if email is set up. That is chosen each time.
+5. It goes to everyone at the client who can sign in to the portal, and any one of them can answer. If nobody can, it says why, also later if that happens while a request waits. The company can email them as well, if email is set up. That is chosen each time.
 6. Only one request can wait for each agreement. A manager can withdraw it while it waits. An answered one stays as it is.
 7. The client agrees or declines, and can add a note. If two people answer, the first counts and the other is told who did.
 8. Declining asks the company not to do the hours. It says that hours already over can still be charged under the agreement, because they can.
 9. A request always shows its hours and price. It shows how many hours have been used only to a client whose portal shows that.
 10. Whoever asked gets an email with the answer, if email is set up. It has no amounts in it. The dashboard shows managers what is waiting, and the answers of the last week.
 11. The record keeps the hours, rate, period, message and answer, and the name and email address of the person who answered, with the date and time. It stays if that person is later removed. It cannot be edited or deleted. Both sides can see it, with the ones that were withdrawn or came too late.
-12. Closing the last month of the period closes a request that is still waiting. Ending the agreement before the period does withdraws it.
+12. Closing the last month of the period closes a request that is still waiting. Ending the agreement before the period does, so that the period is cut short, withdraws it.
 
 ### What an agreed request does to the bill
 
 13. **It does not add to the hours included, and is not a charge by itself.** At the end of the period the balance is worked out as before, and only hours that are over are billed. If a quiet month cancels them out, nothing is charged.
-14. **It fixes the price.** Hours over are taken to be the agreed ones first, oldest request first. They cost the rate the client agreed to, or the agreement's rate if that is lower by then. Any beyond them are charged as the agreement says.
+14. **It fixes the price.** Hours over are taken to be the agreed ones first, oldest request first. The invoice calls the rest "over, besides those you agreed to". They cost the rate the client agreed to, or the agreement's rate if that is lower by then. Any beyond them are charged as the agreement says.
 15. An hour counts as agreed only if it is beyond what the period included when the client was asked. If the period turns out to include fewer hours, because the agreement ended early or a manager lowered them, the hours in between are ordinary hours over.
 16. Agreed hours have a line of their own on the invoice. Waived hours come off the ones nobody agreed to first.
 17. The month end review shows what was agreed, declined or not answered, and how many of the hours over were not agreed. Nothing stops a manager billing those: the agreement already allows it.
@@ -43,15 +43,15 @@ It works if:
 
 20. Off until an admin sets it up with the company's own Stripe account. Until then the portal has no sign of it.
 21. An admin pastes a Stripe key and the signing secret of a webhook. The page gives the address and the events to choose in Stripe. Both secrets are encrypted with `HOURSETTLE_SECRET_KEY` and never shown again. Changing any of it needs a recent sign-in.
-22. Turning it on checks the key by opening a payment page in Stripe and closing it again, and says in plain words what is wrong. Stripe sends a message about that, so the page can also say whether the webhook works. A restricted key that can only use Checkout is enough, and is what the page recommends.
+22. Turning it on checks the key by opening a payment page in Stripe and closing it again, and says in plain words what is wrong. If Stripe refuses or cannot be reached later, managers are told that clients cannot pay. That goes away by itself once Stripe answers, and an admin can check again at once. Stripe sends a message about that, so the page can also say whether the webhook works. A restricted key that can only use Checkout is enough, and is what the page recommends.
 23. A test key can be used to try the connection, but offers nothing in the portal and never touches an invoice. A live key needs Hoursettle to have an HTTPS address.
 24. An unpaid invoice in the portal then has "Pay". It opens Stripe's own page for the whole amount, in pounds. Card details never reach Hoursettle.
-25. The company chooses the ways to pay in Stripe. Some, such as Direct Debit, take days. Until the money arrives the invoice says that a payment is on its way, cannot be paid again, is not called overdue, and gets no reminders. If it fails, the client is told that nothing was taken and can pay again, and reminders wait a day.
+25. The company chooses the ways to pay in Stripe. Some, such as Direct Debit, take days. Until the money arrives the invoice says that a payment is on its way, cannot be paid again, is not called overdue, and gets no reminders. If it fails, the client sees in the portal that nothing was taken and can pay again, and reminders wait a day. No email goes to the client about it, so managers are told, until somebody pays again or dismisses it.
 26. An invoice has one payment page open at a time, however many people press the button. It works for an hour, and pressing "Pay" after that makes a new one, once Stripe has said that the old one was not used.
 27. An invoice is marked as paid only when Stripe says so, never because somebody came back from the payment page. The message has to be signed by Stripe within the last five minutes, and has to name this installation, a payment that was asked for, and the same amount and currency. If money comes that does not match, nothing is marked and managers are told.
 28. Messages from Stripe can come twice, late or in the wrong order without doing any harm. If one never comes, Hoursettle asks Stripe itself. A payment that has been on its way for 14 days is shown to managers, who can say that it did not arrive.
-29. Voiding an invoice, marking it as paid by hand, hiding it from the portal, or turning online payment off closes its payment page. If somebody pays a void or paid invoice in that moment, or a slow payment was already on its way, the invoice stays as it is and managers see that there is money to send back. A hidden invoice cannot be paid online, but money already on its way still pays it.
-30. Turning online payment off stops new payments, and follows the ones already made to their end. A key from another Stripe account is refused until they have.
+29. Voiding an invoice, marking it as paid by hand, hiding it from the portal, or turning online payment off closes its payment page. If somebody pays a void or paid invoice in that moment, or a slow payment was already on its way, the invoice stays as it is and managers see that there may be money to send back. A hidden invoice cannot be paid online, but money already on its way still pays it.
+30. Turning online payment off stops new payments, and follows the ones already made to their end. A key from another Stripe account is refused until they have. The page says when clients could not see an invoice to pay, because the portal is off or does not show invoices.
 31. An invoice shows managers how it was paid online: who opened the payment page, the email address given to Stripe, when, how much, and the reference in Stripe.
 32. Refunds are made in Stripe. A manager then marks the invoice as unpaid, and voids it if it is no longer owed. A late message from Stripe does not mark it as paid again.
 33. An invoice under 30p or from £1,000,000 cannot be paid online, because Stripe does not take it.
@@ -62,9 +62,9 @@ It works if:
 35. Only admins can see any of it, or know that costs exist. What a person costs is pay information. It is in no report, export, saved report or search that others can open, and the activity log says that a cost changed but never the figure.
 36. An admin sets what an hour of each person's time costs the company. A new figure starts on a date, so a pay rise does not rewrite last year. The first one covers all their time. Nothing is a different answer from £0.
 37. For each client, over whole months: hours, invoiced, cost, profit and margin. The total includes internal work, which costs money and earns none.
-38. Invoiced is what was issued for those months, before tax. A fixed price counts in the month its invoice was issued. Drafts and void invoices do not count. On an invoice for several months, added lines and discounts are shared among them in proportion to what each was charged.
+38. Invoiced is what was issued for those months, before tax. A fixed price counts in the month its invoice was issued, and the work on it in the months it was done. Drafts and void invoices do not count. On an invoice for several months, added lines and discounts are shared among them in proportion to what each was charged.
 39. Cost is all the time that counts in those months, whether or not it was billable, at what each person cost on the day they worked. Time added late counts in the same month as it does on the invoice.
-40. It says when a figure is not the full story: months not invoiced yet, a fixed price not invoiced yet, and time by people with no cost set. A client with any of the last has no margin, and comes below those that are complete.
+40. It says when a figure is not the full story: months not invoiced yet, a fixed price not invoiced yet, a fixed price whose work and invoice are in different months, and time by people with no cost set. The total says so too. A client with time that has no cost has no margin, and comes below those that are complete.
 
 ## Left out
 
@@ -86,7 +86,7 @@ It works if:
 
 **Paying.** "Pay £2,160.00" is the main button on an unpaid invoice in the portal, and "Download PDF" stands beside it. Coming back from Stripe, the page says "Thank you. Invoice 0012 is paid." If Stripe has not confirmed it yet, it says so and keeps looking for a while. Emails about the invoice say "View and pay".
 
-**When money comes that should not.** A line at the top of Invoices for managers: "£2,160.00 arrived for invoice 0012 after it was voided. Send it back in Stripe." It stays until somebody marks it as dealt with.
+**When money comes that should not.** A line at the top of Invoices for managers: "£2,160.00 arrived for invoice 0012 after it was voided. Send it back in Stripe." It stays until somebody marks it as dealt with. Saying that a payment did not arrive asks once more, because the client can then pay again.
 
 **Profit** (Billing, Profit). The total at the top, then a table with the most profitable client first. A loss is in the warning colour, with a minus sign. "Costs per hour" opens a list of people with one figure each. With nobody's cost set, the page explains what the figure means and starts there.
 
@@ -102,4 +102,4 @@ It works if:
 | Set up Stripe | | | | | Yes |
 | Costs and profit | | | | | Yes |
 
-Staff who check what a client sees can look at a request and "Pay", but not press them.
+Staff who check what a client sees can look at a request, but not answer it. They see no "Pay".

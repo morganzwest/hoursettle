@@ -46,6 +46,7 @@ type ExtraRequest struct {
 	AskedAt    time.Time       `json:"askedAt"`
 	AnsweredBy string          `json:"answeredBy,omitempty"`
 	Email      string          `json:"answeredByEmail,omitempty"`
+	Blocked    string          `json:"blocked,omitempty"` // why nobody can answer it now
 	Note       string          `json:"note,omitempty"`
 	EndedAt    *time.Time      `json:"endedAt"` // answered, withdrawn or closed
 }
@@ -164,6 +165,26 @@ func (a *App) answerers(ctx context.Context, q *store.Queries, client store.Clie
 		return p, nil, portalInvited, nil
 	}
 	return p, joined, "", nil
+}
+
+// toExtraRequests turns requests into what staff see, and says so if one is
+// waiting for an answer that nobody can give.
+func (a *App) toExtraRequests(ctx context.Context, clientID int64, rows []store.ExtraRequest) ([]ExtraRequest, error) {
+	out := []ExtraRequest{}
+	for _, r := range rows {
+		x := toExtraRequest(r)
+		if r.Status == ExtraWaiting {
+			client, err := a.q.GetClient(ctx, clientID)
+			if err != nil {
+				return nil, err
+			}
+			if _, _, x.Blocked, err = a.answerers(ctx, a.q, client); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, x)
+	}
+	return out, nil
 }
 
 // ExtraQuote is what asking for extra hours in a period would mean.
@@ -382,10 +403,13 @@ func (a *App) AnswerExtra(ctx context.Context, c Contact, id int64, agree bool, 
 	} else if !printable(note) {
 		return errUnprintable
 	}
+	// Before anything is locked, so that they cannot hold up another client's.
+	if mine, err := a.q.IsClientsRequest(ctx, store.IsClientsRequestParams{ID: id, ClientID: c.ClientID}); err != nil {
+		return err
+	} else if !mine {
+		return errNoRequest
+	}
 	err := a.changeRequest(ctx, id, func(q *store.Queries, l *ledger, r store.ExtraRequest) error {
-		if l.row.ClientID != c.ClientID {
-			return errNoRequest
-		}
 		if r.Status != ExtraWaiting {
 			return alreadyEnded(r)
 		}
@@ -393,11 +417,18 @@ func (a *App) AnswerExtra(ctx context.Context, c Contact, id int64, agree bool, 
 		if agree {
 			p.Status, verb = ExtraAgreed, "Agreed to"
 		}
+		// Settings are locked before emails, as when email is turned off.
+		_, off := a.mustSend(ctx, q)
+		if off != nil && !errors.Is(off, errEmailOff) {
+			return off
+		}
 		if err := a.endRequest(ctx, q, r, p); err != nil {
 			return err
 		}
-		if err := a.mailAnswer(ctx, q, r); err != nil {
-			return err
+		if off == nil {
+			if err := a.mailAnswer(ctx, q, r); err != nil {
+				return err
+			}
 		}
 		return a.record(ctx, q, AreaBilling, "%s %s on %s, %s, at %s an hour", verb, formatExtra(billing.Minutes(r.Minutes)),
 			l.row.Name, formatPeriod(monthOf(r.FirstMonth), monthOf(r.LastMonth)), formatPence(billing.Pence(r.RatePence)))
@@ -408,15 +439,14 @@ func (a *App) AnswerExtra(ctx context.Context, c Contact, id int64, agree bool, 
 	return err
 }
 
-// mailAnswer tells whoever asked, if email is on.
+// mailAnswer tells whoever asked, if they still run billing.
 func (a *App) mailAnswer(ctx context.Context, q *store.Queries, r store.ExtraRequest) error {
-	if _, err := a.mustSend(ctx, q); errors.Is(err, errEmailOff) {
-		return nil
-	} else if err != nil {
+	row, err := q.GetUser(ctx, r.AskedBy)
+	if err != nil {
 		return err
 	}
-	asker, err := q.GetUser(ctx, r.AskedBy)
-	if err != nil || !asker.Active {
+	asker, err := a.user(ctx, q, row)
+	if err != nil || !asker.Active || !asker.Can(ScopeBilling) {
 		return err
 	}
 	return q.AddEmail(ctx, store.AddEmailParams{Kind: mailExtraReply, Recipient: asker.Email, RequestID: &r.ID, NextAt: a.now()})
@@ -435,7 +465,7 @@ func (a *App) closeRequest(ctx context.Context, q *store.Queries, l *ledger, w b
 func (l *ledger) overLines(w billing.Window, waived billing.Minutes) []InvoiceLine {
 	var lines []InvoiceLine
 	parts := w.Split(waived)
-	agreed := l.agreedExtra(w) > 0
+	agreed := slices.ContainsFunc(parts, func(p billing.Part) bool { return p.Agreed && p.Amount > 0 })
 	for _, p := range parts {
 		if p.Amount == 0 {
 			continue
@@ -447,7 +477,7 @@ func (l *ledger) overLines(w billing.Window, waived billing.Minutes) []InvoiceLi
 		case p.Agreed:
 			what = formatExtra(p.Minutes) + ", as you agreed"
 		case agreed:
-			what = formatMinutes(p.Minutes) + " over the " + formatMinutes(w.Included()) + " included"
+			what = formatMinutes(p.Minutes) + " over, besides those you agreed to"
 		}
 		lines = append(lines, InvoiceLine{Description: what + ", at " + formatPence(p.Rate) + " an hour", Amount: p.Amount})
 	}
@@ -475,18 +505,25 @@ type ClientRequest struct {
 // the last week.
 func (a *App) RecentRequests(ctx context.Context) ([]ClientRequest, error) {
 	rows, err := a.q.ListRecentRequests(ctx, a.now().Add(-recentAnswers))
+	if err != nil {
+		return nil, err
+	}
 	out := []ClientRequest{}
 	for _, r := range rows {
+		list, err := a.toExtraRequests(ctx, r.ClientID, []store.ExtraRequest{{
+			ID: r.ID, FirstMonth: r.FirstMonth, LastMonth: r.LastMonth, Minutes: r.Minutes, IncludedMinutes: r.IncludedMinutes,
+			RatePence: r.RatePence, Message: r.Message, Status: r.Status, AskedByName: r.AskedByName, AskedAt: r.AskedAt,
+			AnsweredByName: r.AnsweredByName, AnsweredByEmail: r.AnsweredByEmail, Note: r.Note, EndedAt: r.EndedAt,
+		}})
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, ClientRequest{
-			ExtraRequest: toExtraRequest(store.ExtraRequest{
-				ID: r.ID, FirstMonth: r.FirstMonth, LastMonth: r.LastMonth, Minutes: r.Minutes, IncludedMinutes: r.IncludedMinutes,
-				RatePence: r.RatePence, Message: r.Message, Status: r.Status, AskedByName: r.AskedByName, AskedAt: r.AskedAt,
-				AnsweredByName: r.AnsweredByName, AnsweredByEmail: r.AnsweredByEmail, Note: r.Note, EndedAt: r.EndedAt,
-			}),
-			AgreementID: r.AgreementID, AgreementName: r.AgreementName, ClientID: r.ClientID, ClientName: r.ClientName,
+			ExtraRequest: list[0],
+			AgreementID:  r.AgreementID, AgreementName: r.AgreementName, ClientID: r.ClientID, ClientName: r.ClientName,
 		})
 	}
-	return out, err
+	return out, nil
 }
 
 // PortalRequest is a request as the client sees it.
@@ -500,6 +537,17 @@ type PortalRequest struct {
 	Used *billing.Minutes `json:"usedMinutes,omitempty"`
 }
 
+// agreedBefore adds up what was agreed for the same period before a request.
+func agreedBefore(all []store.ExtraRequest, r store.ExtraRequest) billing.Minutes {
+	var total billing.Minutes
+	for _, x := range all {
+		if x.ID < r.ID && x.Status == ExtraAgreed && x.FirstMonth.Equal(r.FirstMonth) {
+			total += billing.Minutes(x.Minutes)
+		}
+	}
+	return total
+}
+
 // portalRequests lists what a client has been asked, newest first.
 func (a *App) portalRequests(ctx context.Context, clientID int64, view PortalView) ([]PortalRequest, error) {
 	ledgers, err := a.ledgers(ctx, []int64{clientID})
@@ -508,14 +556,10 @@ func (a *App) portalRequests(ctx context.Context, clientID int64, view PortalVie
 	}
 	var out []PortalRequest
 	for _, l := range ledgers {
-		for i, r := range l.requests {
+		for _, r := range l.requests {
 			p := PortalRequest{ExtraRequest: toExtraRequest(r), AgreementName: l.row.Name}
 			p.Email = "" // of somebody who may have left
-			for _, earlier := range l.requests[:i] {
-				if earlier.Status == ExtraAgreed && earlier.FirstMonth.Equal(r.FirstMonth) {
-					p.Before += billing.Minutes(earlier.Minutes)
-				}
-			}
+			p.Before = agreedBefore(l.requests, r)
 			if r.Status == ExtraWaiting && showsUsed(view) {
 				w, ok, err := l.wholeWindow(p.First)
 				if err != nil {
@@ -565,10 +609,21 @@ func (a *App) composeExtra(ctx context.Context, e store.Email, company string) (
 	if tax != "" {
 		total += ", plus " + tax
 	}
+	all, err := a.q.ListExtraRequests(ctx, []int64{r.AgreementID})
+	if err != nil {
+		return letter{}, err
+	}
+	after := formatMinutes(billing.Minutes(r.IncludedMinutes)) + " included"
+	if n := agreedBefore(all, r); n > 0 {
+		after += " and the " + formatExtra(n) + " agreed already"
+	}
 	return letter{
 		Subject: company + " asks for " + hours, Heading: company + " asks for " + hours, Paragraphs: paragraphs(r.Message),
-		Facts:  append(facts, fact{"Price", formatPence(billing.Pence(r.RatePence)) + " an hour"}, fact{"In all", total}),
-		After:  []string{"You can agree or decline in your client portal. You pay only for hours that are still over when the period ends."},
+		Facts: append(facts, fact{"Price", formatPence(billing.Pence(r.RatePence)) + " an hour"}, fact{"At most", total}),
+		After: []string{
+			"These come after the " + after + ". You pay only for hours that are still over when the period ends. Any beyond these are charged as your agreement says.",
+			"You can agree or decline in your client portal.",
+		},
 		Button: "See the request", Link: a.url + "/portal", Foot: "Asked by " + r.AskedByName + ".",
 	}, nil
 }
@@ -580,7 +635,11 @@ func (a *App) requestFits(ctx context.Context, e store.Email) (bool, error) {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
-		return u.Active, err
+		if err != nil {
+			return false, err
+		}
+		asker, err := a.user(ctx, a.q, u)
+		return asker.Active && asker.Can(ScopeBilling), err
 	}
 	r, err := a.q.GetExtraRequest(ctx, *e.RequestID)
 	if err != nil || r.Status != ExtraWaiting {

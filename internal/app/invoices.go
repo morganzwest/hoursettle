@@ -94,7 +94,8 @@ type InvoiceSummary struct {
 	DueOn         *billing.Date  `json:"dueOn"`
 	PaidOn        *billing.Date  `json:"paidOn"`
 	Overdue       bool           `json:"overdue"`
-	Arriving      bool           `json:"arriving,omitempty"` // an online payment is on its way
+	Arriving      bool           `json:"arriving,omitempty"`      // an online payment is on its way
+	Failed        bool           `json:"paymentFailed,omitempty"` // the last one did not go through
 	Reference     string         `json:"reference"`
 	Subtotal      billing.Pence  `json:"subtotalPence"`
 	TaxRate       int32          `json:"taxRateBasisPoints"`
@@ -210,7 +211,7 @@ func (a *App) overdue(status string, due *billing.Date) bool {
 
 // Invoices lists every invoice, drafts first and then newest first.
 func (a *App) Invoices(ctx context.Context) ([]InvoiceSummary, error) {
-	rows, err := a.q.ListInvoices(ctx)
+	rows, err := a.q.ListInvoices(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 	for _, r := range rows {
 		ids = append(ids, r.ID)
 	}
-	arriving, err := a.arriving(ctx, a.q, ids...)
+	attempts, err := a.attempts(ctx, a.q, ids...)
 	if err != nil {
 		return nil, err
 	}
@@ -245,9 +246,11 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 			IssuedOn: datePtr(r.IssuedOn), DueOn: due, PaidOn: datePtr(r.PaidOn), Overdue: a.overdue(r.Status, due),
 			Reference: r.BuyerReference, Subtotal: subtotal, TaxRate: rate, Tax: tax, Total: subtotal + tax,
 		})
-		if arriving[r.ID] && r.Status == Issued {
-			s := &out[len(out)-1]
-			s.Arriving, s.Overdue = true, false
+		if s := &out[len(out)-1]; r.Status == Issued {
+			s.Failed = attempts[r.ID] == payFailed
+			if s.Arriving = attempts[r.ID] == payProcessing; s.Arriving {
+				s.Overdue = false
+			}
 		}
 	}
 	return out, nil
@@ -314,9 +317,9 @@ func (a *App) invoice(ctx context.Context, r store.Invoice) (Invoice, error) {
 		BuyerName: r.BuyerName, BuyerContact: r.BuyerContact, BuyerAddress: r.BuyerAddress,
 		TaxLabel: r.TaxLabel, TaxRate: r.TaxRateBp, Lines: []InvoiceLine{},
 	}
-	if arriving, err := a.arriving(ctx, a.q, r.ID); err != nil {
+	if attempts, err := a.attempts(ctx, a.q, r.ID); err != nil {
 		return inv, err
-	} else if arriving[r.ID] && r.Status == Issued {
+	} else if attempts[r.ID] == payProcessing && r.Status == Issued {
 		inv.Arriving, inv.Overdue = true, false
 	}
 	if r.Status == Draft {
@@ -453,7 +456,8 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 			today := a.today().Time()
 			p.PaidOn, summary = &today, "Marked invoice %04d to %s as paid"
 		case Void:
-			summary = "Voided invoice %04d to %s"
+			today := a.today().Time()
+			p.VoidedOn, summary = &today, "Voided invoice %04d to %s"
 		}
 		if err := q.SetInvoiceStatus(ctx, p); err != nil {
 			return err

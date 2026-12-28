@@ -299,6 +299,9 @@ export interface Part {
 }
 
 /** Hours beyond those a period includes, that a client was asked to agree to. */
+/** The portal is off, for everybody or this client, or nobody there can sign in. */
+export type NoAnswer = 'company' | 'client' | 'nobody' | 'invited'
+
 export interface ExtraRequest {
   id: number
   first: string
@@ -312,6 +315,8 @@ export interface ExtraRequest {
   status: 'waiting' | 'agreed' | 'declined' | 'withdrawn' | 'closed'
   askedBy: string
   askedAt: string
+  /** Why nobody can answer it now. */
+  blocked?: NoAnswer
   answeredBy?: string
   answeredByEmail?: string
   note?: string
@@ -343,7 +348,7 @@ export interface ExtraQuote {
   /** Who can answer. */
   to: string[]
   /** Why nobody can. */
-  blocked?: 'company' | 'client' | 'nobody' | 'invited'
+  blocked?: NoAnswer
   /** The client sees how many hours are used. */
   showsUsed: boolean
   email: boolean
@@ -390,6 +395,8 @@ export interface MonthEndItem {
 export interface MonthEnd {
   month: string
   items: MonthEndItem[]
+  /** Whatever else was on an invoice that was voided, and is on no other. */
+  uninvoiced: { agreementId: number; clientName: string; name: string; invoice: InvoiceRef }[]
 }
 
 export interface InvoiceSummary extends InvoiceRef {
@@ -407,6 +414,8 @@ export interface InvoiceSummary extends InvoiceRef {
   overdue: boolean
   /** An online payment is on its way. */
   arriving?: boolean
+  /** The last online payment did not go through. */
+  paymentFailed?: boolean
   reference: string
   subtotalPence: number
   taxRateBasisPoints: number
@@ -457,6 +466,7 @@ export interface OtherDraft {
   name: string
   subtotalPence: number
   percent?: boolean
+  hidden?: boolean
 }
 
 export interface Invoice extends InvoiceRef {
@@ -515,7 +525,7 @@ export interface Payment {
   payerEmail: string
   reference: string
   at: string
-  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost'
+  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed'
   invoiceId: number | null
   number: number | null
   clientName: string
@@ -541,6 +551,9 @@ export interface StripePanel {
   /** Why it cannot be turned on. */
   blocked?: string
   unfinished: number
+  portalOff: boolean
+  /** For every client, unless one has its own settings. */
+  invoicesHidden: boolean
 }
 
 /** What an hour of somebody's time costs. */
@@ -563,7 +576,12 @@ export interface ProfitRow {
   /** By people with no cost. */
   uncostedMinutes: number
   openMonths: number
+  /** Worked on, but not invoiced yet. */
   fixedPence: number
+  /** Worked on in these months, and invoiced in others. */
+  fixedElsewherePence: number
+  /** Invoiced in these months, and worked on in others as well. */
+  fixedOverlapPence: number
 }
 
 export interface Profit {
@@ -724,6 +742,8 @@ export interface PortalHome {
   months?: { month: string; minutes: number }[]
   invoices?: InvoiceSummary[]
   unpaidPence: number
+  /** Being paid online, and not part of what is to pay. */
+  arrivingPence?: number
   requests?: PortalRequest[]
   taxLabel?: string
   companyName?: string

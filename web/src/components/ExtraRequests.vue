@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { api, useLoad } from '../api'
-import { extra, moment } from '../format'
+import { extra, moment, noAnswer } from '../format'
 import type { ClientRequest } from '../types'
 
 // On the dashboard: clients who have not answered yet, or have just done so.
@@ -18,6 +18,7 @@ const status = (r: ClientRequest) =>
         <li v-for="r in requests" :key="r.id">
           <p class="flex justify-between gap-3"><RouterLink :to="`/agreements/${r.agreementId}`" class="min-w-0 truncate font-medium hover:underline">{{ r.clientName }}, {{ r.agreementName }}</RouterLink><span class="whitespace-nowrap">{{ extra(r.minutes) }}</span></p>
           <p class="text-xs text-muted-foreground" :class="{ 'text-over-text': r.status === 'declined' }">{{ status(r) }}</p>
+          <p v-if="r.status === 'waiting' && r.blocked" class="text-xs text-over-text">{{ noAnswer(r.clientName, r.blocked) }}</p>
         </li>
       </ul>
     </CardContent>

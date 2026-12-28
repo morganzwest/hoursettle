@@ -71,12 +71,13 @@ function outcome(i: MonthEndItem): string {
 }
 
 const { busy, error, run } = useAction()
-const done = ref<{ text: string; invoice: (InvoiceRef & { joined?: boolean }) | null } | null>(null)
+type Drafted = InvoiceRef & { joined?: boolean; fixed?: boolean; hidden?: boolean }
+const done = ref<{ text: string; invoice: Drafted | null } | null>(null)
 
 const close = (i: MonthEndItem) =>
   run(async () => {
     const { invoice } = await api
-      .post<{ invoice: (InvoiceRef & { joined?: boolean }) | null }>(`/agreements/${i.agreement.id}/close`, {
+      .post<{ invoice: Drafted | null }>(`/agreements/${i.agreement.id}/close`, {
         month: i.month,
         usedMinutes: i.line.usedMinutes,
         balanceMinutes: i.window.balanceMinutes,
@@ -88,7 +89,7 @@ const close = (i: MonthEndItem) =>
         await reload()
         throw e
       })
-    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.`, invoice }
+    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.${invoice?.fixed ? ' The percentage discount there does not cover it.' : ''}${invoice?.hidden ? ' It is hidden from the portal, as the one before it was.' : ''}`, invoice }
     open.value = null
     reset()
     await reload()
@@ -106,14 +107,14 @@ const close = (i: MonthEndItem) =>
     <template v-else>There was nothing to charge.</template>
   </p>
 
-  <EmptyState v-if="data && !data.items.length" title="Nothing to close" description="Months appear here once they have finished.">
+  <EmptyState v-if="data && !data.items.length && !data.uninvoiced.length" title="Nothing to close" description="Months appear here once they have finished.">
     <Button as-child><RouterLink to="/clients">Go to clients</RouterLink></Button>
   </EmptyState>
-  <Card v-else-if="data" class="gap-0 divide-y py-0">
+  <Card v-else-if="data?.items.length" class="gap-0 divide-y py-0">
     <section v-for="i in data.items" :key="i.agreement.id">
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2 text-sm md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem_5.5rem] md:py-1.5" :class="{ 'text-muted-foreground': i.closed }">
         <div class="2xl:flex 2xl:items-baseline 2xl:gap-2">
-          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium whitespace-nowrap hover:underline">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
+          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline md:whitespace-nowrap">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
           <p class="truncate text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
         <div class="max-md:hidden 2xl:flex 2xl:items-baseline 2xl:gap-2">
@@ -149,13 +150,12 @@ const close = (i: MonthEndItem) =>
                   <TableCell class="pr-0 text-right">{{ money(i.line.feePence) }}</TableCell>
                 </TableRow>
                 <TableRow v-if="i.window.billedMinutes" class="hover:bg-transparent">
-                  <TableCell class="pl-0 align-top whitespace-normal">
-                    <p v-for="(p, n) in charged(i)" :key="n">{{ words(p.minutes) }}{{ hasChart(i) ? ' over' : '' }}{{ p.agreed ? ', agreed' : answered(i) ? ', not agreed' : '' }}, at {{ money(p.ratePence) }}</p>
-                    <template v-if="!charged(i).length">Nothing charged for extra hours</template>
+                  <TableCell class="px-0 whitespace-normal" colspan="2">
+                    <p v-for="(p, n) in charged(i)" :key="n" class="flex justify-between gap-4"><span>{{ words(p.minutes) }}{{ hasChart(i) ? ' over' : '' }}{{ p.agreed ? ', agreed' : answered(i) ? ', not agreed' : '' }}, at {{ money(p.ratePence) }}</span><span class="shrink-0">{{ money(p.amountPence) }}</span></p>
+                    <p v-if="!charged(i).length" class="flex justify-between gap-4"><span>Nothing charged for extra hours</span><span class="shrink-0">{{ money(0) }}</span></p>
                     <p v-if="hasChart(i)" class="text-xs text-muted-foreground">{{ short(used(i)) }} used, {{ short(allowed(i)) }} allowed</p>
                     <p v-if="waived" class="text-xs text-muted-foreground">{{ words(waived) }} waived</p>
                   </TableCell>
-                  <TableCell class="pr-0 text-right align-top"><p v-for="(p, n) in charged(i)" :key="n">{{ money(p.amountPence) }}</p><template v-if="!charged(i).length">{{ money(0) }}</template></TableCell>
                 </TableRow>
                 <TableRow v-if="total(i)" class="border-t-foreground text-base font-semibold hover:bg-transparent">
                   <TableCell class="pl-0">Total before tax</TableCell>
@@ -204,4 +204,13 @@ const close = (i: MonthEndItem) =>
       </div>
     </section>
   </Card>
+  <template v-if="data?.uninvoiced.length">
+    <h2 class="mt-5 mb-2 font-medium">Voided, and not invoiced again</h2>
+    <Card class="gap-0 divide-y py-0">
+      <div v-for="u in data.uninvoiced" :key="`${u.agreementId} ${u.name}`" class="flex items-center justify-between gap-4 px-3.5 py-1.5 text-sm">
+        <RouterLink :to="`/agreements/${u.agreementId}`" class="min-w-0 font-medium wrap-anywhere hover:underline">{{ u.clientName }}, {{ u.name }}</RouterLink>
+        <Button variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${u.invoice.id}`">{{ invoiceNumber(u.invoice.number!) }}</RouterLink></Button>
+      </div>
+    </Card>
+  </template>
 </template>

@@ -386,8 +386,8 @@ func (a *App) EndAgreement(ctx context.Context, id int64, end *billing.Date) err
 		if err := q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: id, EndDate: timePtr(end)}); err != nil {
 			return err
 		}
-		// Its period would be cut short, so it asks for the wrong thing now.
-		if r := l.waiting(); r != nil && end != nil && end.Before(monthOf(r.LastMonth).Last()) {
+		// If its period is cut short, a request asks for the wrong thing now.
+		if r := l.waiting(); r != nil && end != nil && end.Before(monthOf(r.LastMonth).Last()) && (l.row.EndDate == nil || end.Before(billing.DateOf(*l.row.EndDate))) {
 			if err := a.withdraw(ctx, q, l, *r); err != nil {
 				return err
 			}
@@ -544,9 +544,10 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 		AgreementSummary: l.summary(), FirstOpen: l.firstOpen(), CanReopen: l.lastClosed != nil,
 		Overrides: l.overrides, Windows: []WindowView{}, Requests: []ExtraRequest{},
 	}
-	for _, r := range slices.Backward(l.requests) {
-		d.Requests = append(d.Requests, toExtraRequest(r))
+	if d.Requests, err = a.toExtraRequests(ctx, l.row.ClientID, l.requests); err != nil {
+		return d, err
 	}
+	slices.Reverse(d.Requests)
 	for _, m := range l.used {
 		d.Used += m
 	}

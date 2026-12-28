@@ -212,7 +212,7 @@ func (a *App) queueReminders(ctx context.Context, s store.EmailSetting) error {
 			if err != nil || inv.Status != Issued || inv.RemindersStopped {
 				return err
 			}
-			if arriving, err := a.arriving(ctx, q, inv.ID); err != nil || arriving[inv.ID] {
+			if attempts, err := a.attempts(ctx, q, inv.ID); err != nil || attempts[inv.ID] == payProcessing {
 				return err
 			}
 			s, err := q.ShareEmailSettings(ctx)

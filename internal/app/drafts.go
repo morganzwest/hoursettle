@@ -80,12 +80,23 @@ func (s sheet) names() string {
 
 func (s sheet) String() string { return s.row.BuyerName + ", " + s.names() }
 
+// plus adds up charges, and stops just past the most there can be, so that no
+// price is large enough to wrap round.
+func plus(sum, more billing.Pence) billing.Pence {
+	const past = billing.MostCharged + 1
+	return min(sum+min(more, past), past)
+}
+
+func errTooMuch() error {
+	return invalid("An invoice can come to %s at most.", formatPence(billing.MostCharged))
+}
+
 // charges is everything on it before discounts.
 func (s sheet) charges() billing.Pence {
 	var sum billing.Pence
 	for _, l := range s.lines {
 		if l.Kind != LineDiscount {
-			sum += billing.Pence(l.AmountPence)
+			sum = plus(sum, billing.Pence(l.AmountPence))
 		}
 	}
 	return sum
@@ -154,6 +165,18 @@ func (s sheet) problem() string {
 	return ""
 }
 
+// unsettled says why nothing can join a draft yet, or is nil. What its
+// discounts take off has to be known, so that it does not change.
+func (s sheet) unsettled() error {
+	if month := s.waiting(); month != "" && len(s.discounts()) > 0 {
+		return conflict("%s is open again, so what the discounts on its draft come to is not known yet. Close it, or take it off its draft.", month)
+	}
+	if _, fit := s.takeOff(); !fit {
+		return conflict("The discounts on the draft for %s come to more than it charges. Make them smaller first.", s.names())
+	}
+	return nil
+}
+
 func errTooMuchOff(charges billing.Pence) error {
 	return invalid("The discounts come to more than the %s charged. Make them smaller.", formatPence(charges))
 }
@@ -181,16 +204,17 @@ func (a *App) changed(ctx context.Context, q *store.Queries, row store.Invoice) 
 	return s, q.ChangeDraft(ctx, store.ChangeDraftParams{ID: row.ID, Note: row.Note, InPortal: row.InPortal, Joins: row.Joins})
 }
 
-// fixDiscounts turns percentages into the amounts they came to, because more
-// charges are about to join.
+// fixDiscounts makes each discount the amount it came to, because more charges
+// are about to join.
 func fixDiscounts(ctx context.Context, q *store.Queries, s sheet) error {
-	for _, l := range s.lines {
-		if l.PercentBp == nil {
-			continue
-		}
-		what := l.Description + ", " + formatPercent(*l.PercentBp)
-		if on := what + " on " + s.names(); utf8.RuneCountInString(on) <= mostLine {
-			what = on
+	for _, l := range s.discounts() {
+		what := l.Description
+		if l.PercentBp != nil {
+			of := ", " + formatPercent(*l.PercentBp) + " of " + formatPence(s.charges())
+			if room := mostLine - utf8.RuneCountInString(of); utf8.RuneCountInString(what) > room {
+				what = strings.TrimSpace(string([]rune(what)[:room-1])) + "…"
+			}
+			what += of
 		}
 		if err := q.FixDiscount(ctx, store.FixDiscountParams{ID: l.ID, Description: what}); err != nil {
 			return err
@@ -203,6 +227,8 @@ func fixDiscounts(ctx context.Context, q *store.Queries, s sheet) error {
 type Drafted struct {
 	InvoiceRef
 	Joined bool `json:"joined,omitempty"` // it was there already
+	Fixed  bool `json:"fixed,omitempty"`  // and had a percentage discount, which does not cover them
+	Hidden bool `json:"hidden,omitempty"` // from the portal, as the void invoice before it was
 }
 
 // draftCharges puts what an agreement came to on a draft: where its place was
@@ -219,7 +245,7 @@ func (a *App) draftCharges(ctx context.Context, q *store.Queries, l *ledger, m *
 	}
 	place, err := q.GetLivePart(ctx, livePart(l.row.ID, m))
 	if err == nil {
-		return a.fillPlace(ctx, q, place, lines, statement)
+		return a.fillPlace(ctx, q, client, place, lines, statement)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -227,23 +253,24 @@ func (a *App) draftCharges(ctx context.Context, q *store.Queries, l *ledger, m *
 		return nil, nil
 	}
 
-	var draft *store.Invoice
-	if client.CombineInvoices {
-		if draft, err = waitingDraft(ctx, q, client.ID); err != nil {
+	// What was kept from the client stays so, when it is put right.
+	hidden, err := q.WasHidden(ctx, store.WasHiddenParams(livePart(l.row.ID, m)))
+	if err != nil {
+		return nil, err
+	}
+	var draft *sheet
+	if client.CombineInvoices && !hidden {
+		if draft, err = joinable(ctx, q, client.ID, lines); err != nil {
 			return nil, err
 		}
 	}
-	out := &Drafted{InvoiceRef: InvoiceRef{Status: Draft}, Joined: draft != nil}
+	out := &Drafted{InvoiceRef: InvoiceRef{Status: Draft}, Joined: draft != nil, Hidden: hidden}
 	if draft != nil {
-		out.ID = draft.ID
-		sheet, err := loadSheet(ctx, q, *draft)
-		if err != nil {
+		out.ID, out.Fixed = draft.row.ID, draft.hasPercent()
+		if err := fixDiscounts(ctx, q, *draft); err != nil {
 			return nil, err
 		}
-		if err := fixDiscounts(ctx, q, sheet); err != nil {
-			return nil, err
-		}
-	} else if out.ID, err = newInvoice(ctx, q, client.ID, "", true, true); err != nil {
+	} else if out.ID, err = newInvoice(ctx, q, client.ID, "", !hidden, true); err != nil {
 		return nil, err
 	}
 	p := store.CreatePartParams{InvoiceID: out.ID, AgreementID: l.row.ID, Name: l.row.Name, Statement: statement, Month: livePart(l.row.ID, m).Month}
@@ -254,29 +281,44 @@ func (a *App) draftCharges(ctx context.Context, q *store.Queries, l *ledger, m *
 	if err := addCharges(ctx, q, out.ID, part, lines); err != nil {
 		return nil, err
 	}
-	if draft != nil {
-		_, err = a.changed(ctx, q, *draft)
+	if draft == nil {
+		return out, nil
 	}
-	return out, err
-}
-
-// waitingDraft locks the draft that a client's new charges join, if any.
-func waitingDraft(ctx context.Context, q *store.Queries, clientID int64) (*store.Invoice, error) {
-	id, err := q.GetWaitingDraft(ctx, clientID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
+	if _, err := a.changed(ctx, q, draft.row); err != nil {
 		return nil, err
 	}
-	row, err := q.LockInvoice(ctx, id)
+	return out, a.record(ctx, q, AreaBilling, "Added %s to a draft invoice for %s", partLabel(l.row.Name, m), client.Name)
+}
+
+// joinable locks the oldest of a client's drafts that new charges can join, if
+// there is one.
+func joinable(ctx context.Context, q *store.Queries, clientID int64, lines []InvoiceLine) (*sheet, error) {
+	ids, err := q.ListJoinable(ctx, clientID)
 	if err != nil {
 		return nil, err
 	}
-	// It may have been issued or hidden while this waited for the lock.
-	if row.Status != Draft || !row.InPortal || !row.Joins {
-		return nil, nil
+	for _, id := range ids {
+		row, err := q.LockInvoice(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		s, err := loadSheet(ctx, q, row)
+		if err != nil {
+			return nil, err
+		}
+		// It may have been changed, issued or hidden while this waited for it.
+		if row.Status != Draft || !row.InPortal || !row.Joins || s.unsettled() != nil {
+			continue
+		}
+		sum := s.charges()
+		for _, l := range lines {
+			sum = plus(sum, l.Amount)
+		}
+		if sum <= billing.MostCharged {
+			return &s, nil
+		}
 	}
-	return &row, nil
+	return nil, nil
 }
 
 func addCharges(ctx context.Context, q *store.Queries, invoice, part int64, lines []InvoiceLine) error {
@@ -291,7 +333,7 @@ func addCharges(ctx context.Context, q *store.Queries, invoice, part int64, line
 }
 
 // fillPlace puts a month's charges back on the draft that kept a place for it.
-func (a *App) fillPlace(ctx context.Context, q *store.Queries, place store.GetLivePartRow, lines []InvoiceLine, statement []byte) (*Drafted, error) {
+func (a *App) fillPlace(ctx context.Context, q *store.Queries, client store.Client, place store.GetLivePartRow, lines []InvoiceLine, statement []byte) (*Drafted, error) {
 	row, err := q.LockInvoice(ctx, place.ID)
 	if err != nil {
 		return nil, err
@@ -304,19 +346,30 @@ func (a *App) fillPlace(ctx context.Context, q *store.Queries, place store.GetLi
 	case place.DraftedAt != nil:
 		return nil, conflict("This month is already on an invoice.")
 	case len(lines) == 0 && len(s.parts) > 1:
-		err = q.DeletePart(ctx, place.PartID)
+		// Nothing to charge, so it is no longer on there.
+		if err := q.DeletePart(ctx, place.PartID); err != nil {
+			return nil, err
+		}
+		_, err := a.changed(ctx, q, row)
+		return nil, err
 	case len(lines) == 0 && !s.added():
 		return nil, q.DeleteInvoice(ctx, row.ID)
-	default:
-		if err = q.FillPart(ctx, store.FillPartParams{ID: place.PartID, Statement: statement}); err == nil {
-			err = addCharges(ctx, q, row.ID, place.PartID, lines)
-		}
 	}
-	if err != nil {
+	if err := q.FillPart(ctx, store.FillPartParams{ID: place.PartID, Statement: statement}); err != nil {
 		return nil, err
 	}
-	_, err = a.changed(ctx, q, row)
-	return &Drafted{InvoiceRef: InvoiceRef{ID: row.ID, Status: Draft}, Joined: true}, err
+	if err := addCharges(ctx, q, row.ID, place.PartID, lines); err != nil {
+		return nil, err
+	}
+	if s, err = a.changed(ctx, q, row); err != nil {
+		return nil, err
+	}
+	if len(s.parts) > 1 && s.charges() > billing.MostCharged {
+		return nil, errTooMuch()
+	}
+	i := slices.IndexFunc(s.parts, func(p store.InvoicePart) bool { return p.ID == place.PartID })
+	return &Drafted{InvoiceRef: InvoiceRef{ID: row.ID, Status: Draft}, Joined: true},
+		a.record(ctx, q, AreaBilling, "Added %s to a draft invoice for %s", partLabel(s.parts[i].Name, monthPtr(s.parts[i].Month)), client.Name)
 }
 
 // takeCharges takes a month off its draft, because it is being opened again.
@@ -469,7 +522,7 @@ func (a *App) ChangeDraft(ctx context.Context, id int64, in DraftInput) error {
 			return err
 		}
 		if s.charges() > billing.MostCharged {
-			return invalid("An invoice can come to %s at most.", formatPence(billing.MostCharged))
+			return errTooMuch()
 		}
 		// While a month is open there is no telling what there is to take from.
 		if _, fit := s.takeOff(); !fit && s.waiting() == "" {
@@ -513,8 +566,8 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 			if s.row.ClientID != client.ID {
 				return invalid("Those drafts are for different clients.")
 			}
-			if month := s.waiting(); month != "" && s.hasPercent() {
-				return conflict("%s is open again, so its percentage discount is not known yet. Close it, or take it off its draft.", month)
+			if err := s.unsettled(); err != nil {
+				return err
 			}
 			if err := fixDiscounts(ctx, q, s); err != nil {
 				return err
@@ -573,7 +626,7 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 			return err
 		}
 		if s.charges() > billing.MostCharged {
-			return invalid("An invoice can come to %s at most.", formatPence(billing.MostCharged))
+			return errTooMuch()
 		}
 		return a.record(ctx, q, AreaBilling, "Combined %d draft invoices for %s: %s", len(all), client.Name, joinWords(what))
 	})
@@ -799,6 +852,7 @@ type OtherDraft struct {
 	Name     string        `json:"name"`
 	Subtotal billing.Pence `json:"subtotalPence"`
 	Percent  bool          `json:"percent,omitempty"` // has a percentage discount
+	Hidden   bool          `json:"hidden,omitempty"`  // from the portal
 }
 
 func (a *App) desk(ctx context.Context, row store.Invoice) (*InvoiceDesk, error) {
@@ -838,7 +892,7 @@ func (a *App) desk(ctx context.Context, row store.Invoice) (*InvoiceDesk, error)
 		for _, p := range other.parts {
 			labels = append(labels, partLabel(p.Name, monthPtr(p.Month)))
 		}
-		d.Others = append(d.Others, OtherDraft{o.ID, o.Revision, strings.Join(labels, "; "), other.subtotal(), other.hasPercent()})
+		d.Others = append(d.Others, OtherDraft{o.ID, o.Revision, strings.Join(labels, "; "), other.subtotal(), other.hasPercent(), !o.InPortal})
 	}
 	if !client.CombineInvoices {
 		return d, nil

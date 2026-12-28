@@ -301,8 +301,8 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	if e.Kind != mailReminder {
 		return inv.Status == Issued || inv.Status == Paid, nil
 	}
-	arriving, err := a.arriving(ctx, a.q, inv.ID)
-	if err != nil || arriving[inv.ID] {
+	attempts, err := a.attempts(ctx, a.q, inv.ID)
+	if err != nil || attempts[inv.ID] == payProcessing {
 		return false, err
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)

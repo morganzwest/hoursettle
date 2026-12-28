@@ -45,6 +45,8 @@ type App struct {
 
 	mu     sync.Mutex
 	cached cachedProvider
+	// When to find out again whether Stripe can be reached.
+	stripeRetry time.Time
 
 	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo

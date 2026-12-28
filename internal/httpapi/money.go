@@ -25,6 +25,11 @@ func (s *server) stripeWebhook(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, app.ErrStripeSignature) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	} else if errors.Is(err, app.ErrStripeUnready) {
+		// Anybody could have sent it, so say no more. Stripe tries again later.
+		s.log.Warn("webhook", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "Not at the moment.")
+		return
 	}
 	s.reply(w, r, nil, err)
 }
@@ -95,7 +100,12 @@ func (s *server) paymentStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) dealWithPayment(w http.ResponseWriter, r *http.Request) {
-	s.reply(w, r, nil, s.app.DealWithPayment(r.Context(), currentUser(r), chi.URLParam(r, "payment")))
+	var in struct {
+		Problem string `json:"problem"`
+	}
+	if read(w, r, &in) {
+		s.reply(w, r, nil, s.app.DealWithPayment(r.Context(), currentUser(r), chi.URLParam(r, "payment"), in.Problem))
+	}
 }
 
 // For admins.

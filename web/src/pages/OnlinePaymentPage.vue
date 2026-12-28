@@ -23,15 +23,18 @@ const fill = () => Object.assign(form, { enabled: panel.value!.enabled, key: '',
 void reload().then(() => panel.value && fill())
 
 const changed = computed(() => !!panel.value && (form.enabled !== panel.value.enabled || !!form.key || !!form.webhookSecret))
+/** Saving tries the key, so it can also be used to see whether something is mended. */
+const again = computed(() => !changed.value && !!panel.value?.enabled && !!panel.value.problem)
 const { busy, error, run } = useAction()
 const save = async () => {
+  const checked = again.value
   const saved = await run(async () => {
     await api.put('/online-payment', form)
     watchAgain()
     await reload()
     fill()
   })
-  if (saved) toast.success('Online payment settings saved')
+  if (saved) toast.success(checked ? 'The key works' : 'Online payment settings saved')
 }
 const status = computed(() => {
   const p = panel.value!
@@ -43,12 +46,16 @@ const status = computed(() => {
 
 <template>
   <PageHeader title="Online payment" description="Lets clients pay an invoice from the portal, through your own Stripe account.">
-    <Button v-if="panel" form="payment" :disabled="busy || !changed">Save changes</Button>
+    <Button v-if="panel" form="payment" :disabled="busy || !(changed || again)">{{ again ? 'Check again' : 'Save changes' }}</Button>
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mb-3" />
   <template v-if="panel">
     <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>{{ panel.enabled ? 'Online payment is stopped' : 'Online payment cannot be turned on yet' }}</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
     <Alert v-else-if="panel.enabled && panel.problem" variant="destructive" class="mb-3"><CircleAlertIcon /><AlertTitle>Clients cannot pay at the moment</AlertTitle><AlertDescription>{{ panel.problem }}</AlertDescription></Alert>
+    <Alert v-else-if="panel.enabled && panel.live && (panel.portalOff || panel.invoicesHidden)" class="mb-3">
+      <CircleAlertIcon /><AlertTitle>{{ panel.portalOff ? 'Clients cannot see their invoices' : 'Most clients cannot see their invoices' }}</AlertTitle>
+      <AlertDescription>{{ panel.portalOff ? 'They pay in the client portal, which is off.' : 'They pay in the client portal, which does not show invoices unless a client has settings of its own.' }} <RouterLink to="/client-portal">Open portal settings</RouterLink></AlertDescription>
+    </Alert>
     <div class="grid items-start gap-3 lg:grid-cols-2">
       <Card>
         <CardHeader><CardTitle>Stripe</CardTitle><CardDescription>Card details go to Stripe and never reach Hoursettle.</CardDescription></CardHeader>

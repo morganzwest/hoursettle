@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +17,17 @@ import (
 type MonthEnd struct {
 	Month billing.Month  `json:"month"` // the latest month to have finished
 	Items []MonthEndItem `json:"items"`
+	// Uninvoiced is whatever else was on an invoice that was voided in the
+	// last year or so, and is on no other.
+	Uninvoiced []Uninvoiced `json:"uninvoiced"`
+}
+
+// Uninvoiced is a closed month or a fixed price whose invoice was voided.
+type Uninvoiced struct {
+	AgreementID int64      `json:"agreementId"`
+	ClientName  string     `json:"clientName"`
+	Name        string     `json:"name"`
+	Invoice     InvoiceRef `json:"invoice"`
 }
 
 // MonthEndItem is one agreement's month: ready to close, or already closed.
@@ -67,7 +79,7 @@ func (l *ledger) month(m billing.Month) (billing.Window, billing.MonthLine, erro
 // MonthEnd lists every agreement with a finished month to close, then those
 // whose latest month is closed.
 func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
-	out := MonthEnd{Month: a.today().In().Add(-1), Items: []MonthEndItem{}}
+	out := MonthEnd{Month: a.today().In().Add(-1), Items: []MonthEndItem{}, Uninvoiced: []Uninvoiced{}}
 	ledgers, err := a.ledgers(ctx, nil)
 	if err != nil {
 		return out, err
@@ -92,21 +104,33 @@ func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 		}
 	}
 	out.Items = append(out.Items, closed...)
-	return out, nil
+	rows, err := a.q.ListUninvoiced(ctx, a.today().AddDays(-400).Time())
+	for _, r := range rows {
+		month := monthPtr(r.Month)
+		shown := slices.ContainsFunc(out.Items, func(i MonthEndItem) bool {
+			return i.Agreement.ID == r.AgreementID && month != nil && i.Month == *month
+		})
+		if !shown {
+			out.Uninvoiced = append(out.Uninvoiced, Uninvoiced{r.AgreementID, r.ClientName, partLabel(r.Name, month), InvoiceRef{r.ID, r.Status, r.Number}})
+		}
+	}
+	return out, err
 }
 
 func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (MonthEndItem, error) {
-	item := MonthEndItem{Agreement: l.summary(), Month: m, Closed: l.closed(m), Time: []MonthTime{}, Requests: []ExtraRequest{}}
+	item := MonthEndItem{Agreement: l.summary(), Month: m, Closed: l.closed(m), Time: []MonthTime{}}
 	w, _, err := l.month(m)
 	if err != nil {
 		return item, err
 	}
 	item.Window = l.view(w)
 	item.Line = item.Window.Months[len(item.Window.Months)-1]
-	for _, r := range l.requests {
-		if first := monthOf(r.FirstMonth); !first.Before(w.First) && !first.After(w.Last) {
-			item.Requests = append(item.Requests, toExtraRequest(r))
-		}
+	here := slices.DeleteFunc(slices.Clone(l.requests), func(r store.ExtraRequest) bool {
+		first := monthOf(r.FirstMonth)
+		return first.Before(w.First) || first.After(w.Last)
+	})
+	if item.Requests, err = a.toExtraRequests(ctx, l.row.ClientID, here); err != nil {
+		return item, err
 	}
 	if item.Closed {
 		settlements, err := a.q.ListSettlements(ctx, l.row.ID)
@@ -182,7 +206,7 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 			return conflict("The hours have changed since you opened this. Check the new figures, then close it.")
 		}
 		if in.Amount != nil && w.Amount != *in.Amount {
-			return conflict("%s has answered a request for extra hours since you opened this. Check the new figures, then close it.", l.clientName)
+			return conflict("The charge has changed since you opened this. Check the new figures, then close it.")
 		}
 		if in.Waive < 0 || in.Waive > w.Billed {
 			return invalid("You can waive up to %s.", formatMinutes(w.Billed))
@@ -220,9 +244,6 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 			lines = append(lines, InvoiceLine{Description: "Monthly fee, " + formatMonth(in.Month), Amount: line.Fee})
 		}
 		lines = append(lines, l.overLines(w, in.Waive)...)
-		if err := a.closeRequest(ctx, q, l, w); err != nil {
-			return err
-		}
 		summary := fmt.Sprintf("Closed %s for %s", formatMonth(in.Month), l)
 		if in.Waive > 0 {
 			summary += fmt.Sprintf(", waiving %s: %s", formatMinutes(in.Waive), in.Reason)
@@ -230,8 +251,10 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 		if err := a.record(ctx, q, AreaBilling, "%s", summary); err != nil {
 			return err
 		}
-		ref, err = a.draftCharges(ctx, q, l, &in.Month, lines, l.statement(w, in.Waive))
-		return err
+		if ref, err = a.draftCharges(ctx, q, l, &in.Month, lines, l.statement(w, in.Waive)); err != nil {
+			return err
+		}
+		return a.closeRequest(ctx, q, l, w) // last, as it changes emails
 	})
 	return ref, err
 }

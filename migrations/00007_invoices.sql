@@ -21,7 +21,9 @@ CREATE INDEX invoice_parts_invoice_idx ON invoice_parts (invoice_id);
 CREATE INDEX invoice_parts_agreement_idx ON invoice_parts (agreement_id, month);
 
 INSERT INTO invoice_parts (invoice_id, position, agreement_id, name, month, statement, drafted_at, live)
-SELECT i.id, 0, i.agreement_id, a.name, i.month, i.statement, i.created_at, i.status <> 'void'
+SELECT i.id, 0, i.agreement_id, a.name, i.month, i.statement,
+    coalesce((SELECT x.closed_at FROM periods x WHERE x.agreement_id = i.agreement_id AND x.month = i.month AND i.status <> 'void'), i.created_at),
+    i.status <> 'void'
 FROM invoices i JOIN agreements a ON a.id = i.agreement_id ORDER BY i.id;
 
 -- Each is on one invoice at a time.
@@ -37,7 +39,9 @@ ALTER TABLE invoices
     -- Whether new charges can join this draft, for a client with one invoice
     -- for everything.
     ADD COLUMN joins     boolean NOT NULL DEFAULT true,
-    ADD COLUMN revision  integer NOT NULL DEFAULT 0; -- raised by each change to a draft
+    ADD COLUMN revision  integer NOT NULL DEFAULT 0, -- raised by each change to a draft
+    ADD COLUMN voided_on date;
+UPDATE invoices SET voided_on = issued_on WHERE status = 'void'; -- as near as is known
 
 ALTER TABLE invoice_lines
     ADD COLUMN part_id        bigint, -- null for what a manager added
@@ -64,11 +68,18 @@ ALTER TABLE clients ADD COLUMN combine_invoices boolean NOT NULL DEFAULT false; 
 
 -- +goose Down
 
--- An invoice for several agreements does not fit the old tables.
+-- An invoice for several agreements does not fit the old tables, nor does a
+-- draft for a month that is open again. One that is hidden would show.
 -- +goose StatementBegin
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM invoice_parts GROUP BY invoice_id HAVING count(*) > 1) THEN
         RAISE EXCEPTION 'some invoices are for several agreements, so this cannot be undone';
+    END IF;
+    IF EXISTS (SELECT 1 FROM invoice_parts WHERE drafted_at IS NULL) THEN
+        RAISE EXCEPTION 'a draft invoice is waiting for a month to be closed, so this cannot be undone';
+    END IF;
+    IF EXISTS (SELECT 1 FROM invoices WHERE NOT in_portal AND status <> 'void') THEN
+        RAISE EXCEPTION 'an invoice is hidden from the portal, so this cannot be undone';
     END IF;
 END $$;
 -- +goose StatementEnd
@@ -83,7 +94,7 @@ DROP INDEX invoice_lines_invoice_idx;
 ALTER TABLE invoice_lines DROP COLUMN id, DROP COLUMN part_id, DROP COLUMN kind, DROP COLUMN percent_bp, DROP COLUMN discount_pence;
 ALTER TABLE invoice_lines ADD PRIMARY KEY (invoice_id, position);
 ALTER TABLE invoices
-    DROP COLUMN note, DROP COLUMN in_portal, DROP COLUMN joins, DROP COLUMN revision,
+    DROP COLUMN note, DROP COLUMN in_portal, DROP COLUMN joins, DROP COLUMN revision, DROP COLUMN voided_on,
     ADD COLUMN agreement_id bigint REFERENCES agreements,
     ADD COLUMN month date,
     ADD COLUMN statement jsonb;

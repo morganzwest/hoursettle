@@ -78,7 +78,13 @@ func TestFixedPricesInProfit(t *testing.T) {
 	priya.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 204)
 	w.expect("not any more", at(priya.get(january), "clients", 0, "fixedPence"), 0)
 	w.expect("not in January", at(priya.get(january), "clients", 0, "invoicedPence"), 0)
-	w.expect("in March", at(priya.get("/api/profit?from=2026-03&to=2026-03"), "clients", 0, "invoicedPence"), 3500_00)
+	w.expect("but it says so", at(priya.get(january), "clients", 0, "fixedElsewherePence"), 3500_00)
+	march := priya.get("/api/profit?from=2026-03&to=2026-03")
+	w.expect("in March", at(march, "clients", 0, "invoicedPence"), 3500_00)
+	w.expect("for work before", at(march, "clients", 0, "fixedOverlapPence"), 3500_00)
+	quarter := priya.get("/api/profit?from=2026-01&to=2026-03")
+	w.expect("all of it", at(quarter, "total", "fixedElsewherePence"), 0)
+	w.expect("all of it", at(quarter, "total", "fixedOverlapPence"), 0)
 }
 
 // What people cost is pay information.

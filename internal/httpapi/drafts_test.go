@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // desk is a client with a few agreements to invoice.
@@ -226,7 +228,7 @@ func TestCombiningDrafts(t *testing.T) {
 	inv := d.invoice(first)
 	w.expect("subtotal", at(inv, "subtotalPence"), 3234_00)
 	w.expect("lines", amounts(inv), "Monthly fee, January 2026 100000, Site, fixed price 30000, Monthly fee, January 2026 200000, "+
-		"Books 1000, Travel 4000, Loyalty, 10% on Support -10100, Goodwill -1500")
+		"Books 1000, Travel 4000, Loyalty, 10% of £1,010.00 -10100, Goodwill -1500")
 	w.expect("parts", partNames(inv), "Support, Site, Advice")
 	w.expect("part of a line", at(inv, "lines", 2, "part"), 2)
 	w.expect("came to", at(inv, "parts", 2, "amountPence"), 2000_00)
@@ -368,10 +370,10 @@ func TestOneInvoiceForEverything(t *testing.T) {
 	w.expect("still to close", at(d.invoice(id), "unclosed"), []string{"Advice, January 2026"})
 	d.edit(id, 204, "", percentOff("Loyalty", 1000))
 	out := d.call("POST", "/api/agreements/"+advice+"/close", closing("2026-01", 0, 0), 200)
-	w.expect("joined", at(out, "invoice"), obj{"id": json.RawMessage(id), "status": "draft", "number": nil, "joined": true})
+	w.expect("joined", at(out, "invoice"), obj{"id": json.RawMessage(id), "status": "draft", "number": nil, "joined": true, "fixed": true})
 	d.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 1}, 409) // seen without Advice
 	inv := d.invoice(id)
-	w.expect("lines", amounts(inv), "Monthly fee, January 2026 100000, Monthly fee, January 2026 20000, Loyalty, 10% on Support -10000")
+	w.expect("lines", amounts(inv), "Monthly fee, January 2026 100000, Monthly fee, January 2026 20000, Loyalty, 10% of £1,000.00 -10000")
 	w.expect("closed", at(inv, "unclosed"), nil)
 
 	// Hidden, or told not to, it takes no more.
@@ -563,4 +565,170 @@ func TestDraftsUnderPressure(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.expect("wrong", wrong, 0)
+}
+
+// Whatever a discount could not take off its own draft, it never takes off
+// what is combined with it.
+func TestCombiningNeverChangesTheTotal(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	d := w.admin().desk(nil)
+	support, advice := d.retainer("Support", 1000_00), d.retainer("Advice", 200_00)
+	id := d.close(support, "2026-01")
+	d.combine(id, 204, d.close(advice, "2026-01"))
+	d.edit(id, 204, "", off("Goodwill", 500_00))
+	d.moveOut(id, 0, 200) // Support, so £200 is left to take £500 from
+	site := d.bill(d.fixed("Site", 3000_00))
+	w.expect("left", at(d.invoice(id), "subtotalPence"), 0)
+	d.combine(site, 409, id)
+	d.combine(id, 409, site)
+
+	// Nor does it join by itself.
+	d.call("PUT", "/api/clients/"+d.client, obj{"name": "Harbour", "combineInvoices": true}, 204)
+	extra := d.bill(d.fixed("Extra", 40_00))
+	w.expect("joined another", extra, site)
+	w.expect("untouched", amounts(d.invoice(id)), "Monthly fee, January 2026 20000, Goodwill -20000")
+
+	// Rounding leaves the last of these a penny short, and it stays so.
+	d.call("PUT", "/api/clients/"+d.client, obj{"name": "Harbour", "combineInvoices": false}, 204)
+	pennies := d.bill(d.fixed("Pennies", 1_50))
+	long := strings.Repeat("é", 200)
+	d.edit(pennies, 204, "", percentOff(long, 3300), percentOff("B", 3300), off("C", 51))
+	ten := d.bill(d.fixed("Ten", 10_00))
+	d.combine(ten, 204, pennies)
+	inv := d.invoice(ten)
+	w.expect("total", at(inv, "subtotalPence"), 10_00)
+	w.contains("first", at(inv, "lines", 2, "description"), "é…, 33% of £1.50")
+	// Its wording was made to fit, so the draft can still be saved.
+	list := []obj{}
+	for _, l := range at(inv, "lines").([]any)[2:] {
+		list = append(list, obj{"kind": "discount", "description": at(l, "description"), "amountPence": json.RawMessage(strings.TrimPrefix(str(at(l, "amountPence")), "-"))})
+	}
+	d.edit(ten, 204, "Thank you", list...)
+
+	// No price is large enough to wrap round.
+	d.combine(d.bill(d.fixed("Huge", 9_000_000_000_000_000_000)), 422, d.bill(d.fixed("Vast", 9_000_000_000_000_000_000)))
+}
+
+// A percentage that is saved while other charges are on their way to the draft
+// is not fixed before what it is of is known.
+func TestADiscountWhileAMonthIsClosing(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	d := w.admin().desk(obj{"combineInvoices": true})
+	support, advice, care := d.retainer("Support", 1000_00), d.retainer("Advice", 200_00), d.retainer("Care", 50_00)
+	id := d.close(support, "2026-01")
+	d.close(advice, "2026-01")
+	d.call("POST", "/api/agreements/"+support+"/reopen", nil, 204)
+	tx, err := w.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM invoices WHERE id = $1 FOR UPDATE`, id); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan string)
+	go func() { closed <- d.close(care, "2026-01") }()
+	for range 200 {
+		var waiting bool
+		if err := w.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		} else if waiting {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := tx.Exec(t.Context(), `INSERT INTO invoice_lines (invoice_id, position, kind, description, amount_pence, percent_bp)
+		VALUES ($1, 0, 'discount', 'Loyalty', -2000, 1000)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("on another draft", <-closed != id, true)
+	d.close(support, "2026-01")
+	w.expect("a tenth of both", at(d.invoice(id), "subtotalPence"), 1080_00)
+}
+
+// An invoice that was voided is on Month end until it is billed again, however
+// many months were closed since.
+func TestVoidedAndForgotten(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	d := w.admin().desk(nil)
+	support := d.retainer("Support", 1000_00)
+	id, site := d.close(support, "2026-01"), d.bill(d.fixed("Site", 300_00))
+	d.combine(id, 204, site)
+
+	// Whoever issues it has to know that it is hidden, or no longer is.
+	seen := d.revised(id, nil)
+	d.call("PUT", "/api/invoices/"+id+"/options", obj{"inPortal": false}, 204)
+	d.call("POST", "/api/invoices/"+id+"/issue", seen, 409)
+
+	// Two people at once issue it once.
+	body, err := json.Marshal(d.revised(id, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var worked atomic.Int32
+	for range 4 {
+		wg.Go(func() {
+			res, err := d.http.Post(address+"/api/invoices/"+id+"/issue", "application/json", bytes.NewReader(body))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer res.Body.Close()
+			if res.StatusCode == http.StatusNoContent {
+				worked.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	w.expect("issued", int(worked.Load()), 1)
+	d.mark(id, "void", 204)
+
+	names := func() string {
+		out := []string{}
+		for _, u := range at(d.get("/api/month-end"), "uninvoiced").([]any) {
+			out = append(out, at(u, "name").(string))
+		}
+		return strings.Join(out, "; ")
+	}
+	w.expect("January is in the list itself", names(), "Site")
+	w.travel("2026-03-02")
+	w.expect("once February is ready", names(), "Support, January 2026; Site")
+	d.close(support, "2026-02")
+	w.expect("once February is closed", names(), "Support, January 2026; Site")
+
+	// What was kept from the client stays so on the next invoice for it.
+	w.expect("hidden", at(d.invoice(d.bill(str(at(d.invoice(id), "parts", 1, "agreementId")))), "inPortal"), false)
+	w.expect("without what is on a draft", names(), "Support, January 2026")
+	d.call("POST", "/api/invoices/"+id+"/redraft", nil, 200)
+	w.expect("all of it", names(), "")
+}
+
+// Combining can move a charge to an invoice that was made before the one it
+// was on. What counts is the one it was on last.
+func TestTheLastInvoiceIsNotTheNewest(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	d := w.admin().desk(nil)
+	audit, brand := d.fixed("Audit", 100_00), d.fixed("Brand", 200_00)
+	old := d.bill(audit)
+	first := d.bill(brand)
+	d.edit(first, 204, "", off("Goodwill", 50_00))
+	d.issue(first, 204)
+	d.mark(first, "void", 204)
+	again := str(at(d.call("POST", "/api/invoices/"+first+"/redraft", nil, 200), "id"))
+	d.call("PUT", "/api/invoices/"+old+"/options", obj{"inPortal": false}, 204)
+	d.combine(old, 204, again)
+	d.issue(old, 204)
+	d.mark(old, "void", 204)
+	for _, u := range at(d.get("/api/month-end"), "uninvoiced").([]any) {
+		w.expect("leads to", str(at(u, "invoice", "id")), old)
+	}
+	// The first would give the discount a second time.
+	w.expect("first", at(d.invoice(first), "canRedraft"), nil)
+	d.call("POST", "/api/invoices/"+first+"/redraft", nil, 409)
+	w.expect("still hidden", at(d.invoice(d.bill(brand)), "inPortal"), false)
 }

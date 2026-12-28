@@ -8,7 +8,9 @@ import PaymentProblem from './PaymentProblem.vue'
 const props = defineProps<{ invoice: Invoice; payments: Payment[] }>()
 defineEmits<{ changed: [] }>()
 const shown = computed(() => props.payments.filter((p) => ['processing', 'paid', 'failed'].includes(p.status) && !needsLook(p)).slice(0, 3))
-const needsLook = (p: Payment) => !!p.problem && !p.dealtWithBy
+// One that failed no longer matters once the invoice is settled, or somebody tries again.
+const needsLook = (p: Payment) => !!p.problem && !p.dealtWithBy && (p.problem !== 'failed' || (props.invoice.status === 'issued' && p.id === tried.value?.id))
+const tried = computed(() => props.payments.find((p) => ['processing', 'paid', 'failed'].includes(p.status)))
 const problems = computed(() => props.payments.filter(needsLook))
 /** Paid, and then marked as unpaid by hand. */
 const undone = computed(() => props.invoice.status === 'issued' && props.payments.some((p) => p.status === 'paid' && !p.problem))
@@ -23,7 +25,7 @@ const said = (p: Payment) => {
 
 <template>
   <div v-if="shown.length || problems.length" class="mx-auto mb-3 max-w-3xl space-y-2 text-sm print:hidden">
-    <PaymentProblem v-for="p in problems" :key="p.id" :payment="{ ...p, number: invoice.number }" @changed="$emit('changed')" />
+    <PaymentProblem here v-for="p in problems" :key="p.id" :payment="{ ...p, number: invoice.number }" @changed="$emit('changed')" />
     <div v-if="shown.length" class="space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2">
       <div v-for="p in shown" :key="p.id">
         <p>{{ said(p) }}</p>

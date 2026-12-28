@@ -278,9 +278,10 @@ type PortalHome struct {
 	Months     []PortalMonth    `json:"months,omitempty"`
 	Invoices   []InvoiceSummary `json:"invoices,omitempty"`
 	Unpaid     billing.Pence    `json:"unpaidPence"`
-	Requests   []PortalRequest  `json:"requests,omitempty"`    // for extra hours
-	TaxLabel   string           `json:"taxLabel,omitempty"`    // for the price of those
-	Company    string           `json:"companyName,omitempty"` // that asks for them
+	Arriving   billing.Pence    `json:"arrivingPence,omitempty"` // being paid online
+	Requests   []PortalRequest  `json:"requests,omitempty"`      // for extra hours
+	TaxLabel   string           `json:"taxLabel,omitempty"`      // for the price of those
+	Company    string           `json:"companyName,omitempty"`   // that asks for them
 }
 
 // PortalHours is how an agreement stands.
@@ -341,7 +342,9 @@ func (a *App) PortalHome(ctx context.Context, clientID int64) (PortalHome, error
 			return out, err
 		}
 		for _, i := range out.Invoices {
-			if i.Status == Issued {
+			if i.Arriving {
+				out.Arriving += i.Total
+			} else if i.Status == Issued {
 				out.Unpaid += i.Total
 			}
 		}
@@ -391,17 +394,13 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 }
 
 func (a *App) portalInvoices(ctx context.Context, clientID int64) ([]InvoiceSummary, error) {
-	rows, err := a.q.ListClientInvoices(ctx, clientID)
+	rows, err := a.q.ListInvoices(ctx, &clientID)
 	if err != nil {
 		return nil, err
 	}
-	list := []store.ListInvoicesRow{}
-	for _, r := range rows {
-		if r.InPortal && (r.Status == Issued || r.Status == Paid) {
-			list = append(list, store.ListInvoicesRow(r))
-		}
-	}
-	return a.invoiceSummaries(ctx, list)
+	return a.invoiceSummaries(ctx, slices.DeleteFunc(rows, func(r store.ListInvoicesRow) bool {
+		return !r.InPortal || (r.Status != Issued && r.Status != Paid)
+	}))
 }
 
 // PortalEntry is one piece of work, with only what the client may see.

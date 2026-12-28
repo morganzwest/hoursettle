@@ -1,4 +1,4 @@
-import type { Agreement, Kind, Part, SentEmail } from './types'
+import type { Agreement, Kind, NoAnswer, Part, SentEmail } from './types'
 
 const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' })
 
@@ -208,3 +208,12 @@ export const initials = (name: string) =>
     .filter((_, i, all) => i === 0 || i === all.length - 1)
     .join('')
     .toUpperCase()
+
+/** Why a client cannot answer a request for extra hours. */
+export const noAnswer = (client: string, why: NoAnswer) =>
+  ({
+    company: 'The client portal is off',
+    client: `The client portal is off for ${client}`,
+    nobody: `Nobody at ${client} is invited to the client portal`,
+    invited: `Nobody at ${client} has accepted their invite to the client portal`,
+  })[why] + ', so nobody can answer.'

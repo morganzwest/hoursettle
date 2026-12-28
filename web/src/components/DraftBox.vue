@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { api, useAction } from '../api'
-import { listed, longMonth, money } from '../format'
+import { longMonth, money } from '../format'
 import { partLabel } from '../invoices'
 import type { Invoice, InvoicePart, InvoiceRef } from '../types'
 import CombineDialog from './CombineDialog.vue'
@@ -26,24 +26,28 @@ const others = computed(() => props.invoice.others ?? [])
 const several = computed(() => props.invoice.parts.length > 1)
 const before = computed(() => (props.invoice.taxRateBasisPoints ? ` before ${props.invoice.taxLabel}` : ''))
 const combining = ref(false)
-/** On a phone, what is on it is folded away. */
-const unfolded = ref(false)
+/** On a phone, what is on it is folded away, unless something there needs doing. */
+const unfolded = ref(props.invoice.parts.some((p) => p.waiting))
+const stays = computed(() => !!props.invoice.note || props.invoice.lines.some((l) => l.kind))
 
 const taking = ref<InvoicePart>()
 const asking = computed({ get: () => !!taking.value, set: (on) => { if (!on) taking.value = undefined } })
 async function moveOut(part: InvoicePart) {
-  const { invoice } = await api.post<{ invoice: InvoiceRef | null }>(`/invoices/${props.invoice.id}/move-out`, { revision: props.invoice.revision, part: part.id })
+  const { invoice } = await api.post<{ invoice: InvoiceRef | null }>(`/invoices/${props.invoice.id}/move-out`, { revision: props.invoice.revision, part: part.id }).catch((e) => {
+    emit('changed') // so that it can be looked at again
+    throw e
+  })
   if (!invoice) return void (await router.push('/invoices'))
+  if (invoice.id !== props.invoice.id) toast.success(`${partLabel(part)} is on a draft of its own${stays.value ? '. Added lines, discounts and the note stayed here' : ''}`, { action: { label: 'Open', onClick: () => router.push(`/invoices/${invoice.id}`) } })
   emit('changed')
-  if (invoice.id !== props.invoice.id) toast.success(`${partLabel(part)} is on a draft of its own`, { action: { label: 'Open', onClick: () => router.push(`/invoices/${invoice.id}`) } })
 }
-const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${props.invoice.id}/options`, { joins: on }); emit('changed') })
+const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${props.invoice.id}/options`, { joins: on }) }).then(() => emit('changed'))
 </script>
 
 <template>
   <div class="mx-auto mb-3 max-w-3xl space-y-2 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden">
-    <p v-if="invoice.problem" class="text-destructive">{{ invoice.problem }}</p>
-    <p v-if="invoice.unclosed?.length">{{ listed(invoice.unclosed) }} {{ invoice.unclosed.length === 1 ? 'is' : 'are' }} not closed yet. <RouterLink to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
+    <p v-if="invoice.problem" class="text-destructive">{{ invoice.problem }} <RouterLink v-if="invoice.parts.some((p) => p.waiting)" to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
+    <p v-if="invoice.unclosed?.length">{{ invoice.unclosed.join('; ') }} {{ invoice.unclosed.length === 1 ? 'is' : 'are' }} not closed yet. <RouterLink to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
     <div v-if="others.length" class="flex items-center justify-between gap-4">
       <p>{{ invoice.buyerName }} has {{ others.length === 1 ? 'another draft' : `${others.length} other drafts` }}, for {{ money(others.reduce((n, o) => n + o.subtotalPence, 0)) }}{{ before }}.</p>
       <Button variant="outline" size="sm" @click="combining = true">Combine</Button>
@@ -54,8 +58,8 @@ const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${prop
       <ul class="space-y-1.5" :class="{ 'max-sm:hidden': !unfolded }">
         <li v-for="p in invoice.parts" :key="p.id" class="flex items-center justify-between gap-4">
           <p><RouterLink :to="`/agreements/${p.agreementId}`" class="underline underline-offset-4">{{ p.name }}</RouterLink>{{ p.month ? `, ${longMonth(p.month)}` : ', fixed price' }} <span class="text-muted-foreground">{{ p.waiting ? 'open again' : money(p.amountPence) }}</span></p>
-          <Button v-if="p.waiting" variant="outline" size="sm" :disabled="busy" @click="taking = p">Take off</Button>
-          <Button v-else-if="several" variant="outline" size="sm" :disabled="busy" @click="run(() => moveOut(p))">Move out</Button>
+          <Button v-if="p.waiting" variant="outline" size="sm" :aria-label="`Take off ${partLabel(p)}`" @click="taking = p">Take off</Button>
+          <Button v-else-if="several" variant="outline" size="sm" :aria-label="`Move out ${partLabel(p)}`" :aria-disabled="busy" @click="run(() => moveOut(p))">Move out</Button>
         </li>
       </ul>
     </template>
@@ -63,8 +67,8 @@ const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${prop
     <p v-else-if="invoice.parts[0]?.month && !invoice.parts[0].waiting" class="text-muted-foreground">To change the hours, <RouterLink :to="`/agreements/${invoice.parts[0].agreementId}`" class="underline underline-offset-4">reopen the month</RouterLink>.</p>
 
     <div v-if="invoice.joins !== undefined" class="flex items-center justify-between gap-4">
-      <p><Label :for="id" class="mr-1.5 inline">Add new charges</Label><span class="text-muted-foreground">{{ !invoice.joins ? 'They start another draft.' : invoice.inPortal ? 'They join this draft until it is issued.' : 'They start another draft, because this one is hidden.' }}</span></p>
-      <Switch :id="id" :model-value="invoice.joins" :disabled="busy" @update:model-value="joins" />
+      <p><Label :for="id" class="mr-1.5 inline">Add new charges</Label><span :id="`${id}-hint`" class="text-muted-foreground">{{ !invoice.joins ? 'They start another draft.' : invoice.inPortal ? 'They join this draft until it is issued.' : 'They start another draft, because this one is hidden.' }}</span></p>
+      <Switch :id="id" :aria-describedby="`${id}-hint`" :model-value="invoice.joins" :aria-disabled="busy" @update:model-value="joins" />
     </div>
     <InvoicePortalSwitch :invoice="invoice" @changed="emit('changed')" />
     <ErrorNote :message="error" />

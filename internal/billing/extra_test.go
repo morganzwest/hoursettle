@@ -45,6 +45,7 @@ func TestAgreedHoursFixThePrice(t *testing.T) {
 		"two at one rate are one":      {used: 25, extras: []Extra{extra(10, 8, 100_00), extra(10, 5, 100_00)}, want: []Part{agreed(13, 100_00), other(2)}},
 		"fewer hours included now":     {used: 12, included: &eight, extras: []Extra{extra(10, 8, 100_00)}, want: []Part{agreed(2, 100_00), other(2)}},
 		"all below what was included":  {used: 10, included: &eight, extras: []Extra{extra(10, 8, 100_00)}, want: []Part{other(2)}},
+		"fewer when they agreed again": {used: 14, included: &eight, extras: []Extra{extra(10, 4, 100_00), extra(8, 1, 110_00)}, want: []Part{agreed(4, 100_00), agreed(1, 110_00), other(1)}},
 		"more hours included now":      {used: 21, included: &twelve, extras: []Extra{extra(10, 8, 100_00)}, want: []Part{agreed(8, 100_00), other(1)}},
 		"waived hours were not agreed": {used: 20, waived: 1, extras: []Extra{extra(10, 8, 100_00)}, want: []Part{agreed(8, 100_00), other(1)}},
 		"then the last agreed":         {used: 25, waived: 4, extras: []Extra{extra(10, 8, 100_00), extra(10, 5, 110_00)}, want: []Part{agreed(8, 100_00), agreed(3, 110_00)}},

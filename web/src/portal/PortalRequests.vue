@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { DialogFooter } from '@/components/ui/dialog'
@@ -31,7 +32,10 @@ function choose(r: PortalRequest, agree: boolean) {
 }
 async function answer() {
   // If a colleague was first, the message says so, and the page behind it is out of date.
-  if (await run(() => api.post(`/portal/extra/${chosen.value!.id}`, { agree: agreeing.value, note: note.value }))) open.value = false
+  if (await run(() => api.post(`/portal/extra/${chosen.value!.id}`, { agree: agreeing.value, note: note.value }))) {
+    open.value = false
+    toast.success(`You ${agreeing.value ? 'agreed to' : 'declined'} ${extra(chosen.value!.minutes)}. ${props.home.companyName || 'The people you work with'} can see it.`)
+  }
   emit('changed')
   if (!open.value) keepFocus()
 }

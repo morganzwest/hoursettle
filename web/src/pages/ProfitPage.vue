@@ -33,17 +33,21 @@ const { data: profit, error, reload } = useLoad(() => {
   const [from, to] = spans[span.value].months
   return api.get<Profit>(`/profit?from=${from}&to=${to}`)
 })
+/** The figures on the page are still those of the months chosen before. */
+const old = computed(() => !!profit.value && [profit.value.from, profit.value.to].some((d, i) => d.slice(0, 7) !== spans[span.value].months[i]))
 watch(span, reload)
 
 const costing = ref(false)
 const minus = (pence: number, format: (pence: number) => string) => format(pence).replace('-', '−')
 const margin = (r: ProfitRow) => (r.uncostedMinutes || r.invoicedPence <= 0 ? '' : `${Math.round((r.profitPence / r.invoicedPence) * 100)}%`.replace('-', '−'))
-const missing = (r: ProfitRow) =>
+const gaps = (r: ProfitRow) =>
   [
-    r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`,
     r.openMonths && `${r.openMonths} ${r.openMonths === 1 ? 'month' : 'months'} not invoiced yet`,
     r.fixedPence && `${money(r.fixedPence)} fixed price not invoiced yet`,
-  ].filter(Boolean).join(', ')
+    r.fixedElsewherePence && `${money(r.fixedElsewherePence)} fixed price invoiced in other months`,
+    r.fixedOverlapPence && `${money(r.fixedOverlapPence)} fixed price also worked on in other months`,
+  ].filter(Boolean)
+const missing = (r: ProfitRow) => [r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`, ...gaps(r)].filter(Boolean).join(', ')
 const noCost = computed(() => profit.value?.noCost ?? [])
 const uncosted = computed(() => noCost.value.reduce((n, p) => n + p.minutes, 0))
 const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.slice(0, 2).map((p) => p.name), `${noCost.value.length - 2} others`] : noCost.value.map((p) => p.name)))
@@ -61,8 +65,9 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
   <div v-else-if="profit" class="space-y-3">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
       <AppSelect v-model="span" :options="options" class="w-44" aria-label="Months" />
-      <p class="text-muted-foreground">{{ period(profit.from, profit.to) }}</p>
+      <p v-if="!old" class="text-muted-foreground">{{ period(profit.from, profit.to) }}</p>
     </div>
+    <div v-if="!error" class="space-y-3 transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
     <StatStrip>
       <StatTile label="Invoiced" :value="roughMoney(profit.total.invoicedPence)" note="before tax" />
       <StatTile label="Cost of time" :value="roughMoney(profit.total.costPence)" />
@@ -70,6 +75,7 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
       <StatTile label="Margin" :value="margin(profit.total) || 'Not known'" />
       <StatTile label="Hours" :value="short(profit.total.minutes)" />
     </StatStrip>
+    <p v-if="gaps(profit.total).length" class="px-0.5 text-sm text-muted-foreground">These months are not complete: {{ listed(gaps(profit.total) as string[]) }}.</p>
     <div v-if="uncosted" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border bg-muted/50 py-1.5 pr-1.5 pl-3.5 text-sm">
       <p>{{ words(uncosted) }} by {{ names }} {{ uncosted === 60 || uncosted === 1 ? 'has' : 'have' }} no cost, so profit looks higher than it is.</p>
       <Button size="sm" @click="costing = true">Set the cost</Button>
@@ -109,6 +115,7 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
       </CardContent>
     </Card>
     <EmptyState v-else title="Nothing in these months" />
+    </div>
   </div>
   <CostsDialog v-model:open="costing" @changed="reload" />
 </template>

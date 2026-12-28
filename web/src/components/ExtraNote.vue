@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { exactly, extra, money } from '../format'
+import { exactly, extra, money, noAnswer } from '../format'
 import type { ExtraRequest } from '../types'
 
 // What became of a request for extra hours, as the company sees it.
@@ -26,9 +26,13 @@ const said = computed((): [string, string] => {
       <div class="min-w-0 flex-1 basis-56">
         <p class="wrap-anywhere"><span class="font-medium">{{ said[0] }}</span>{{ said[1] }}</p>
         <p v-if="request.status === 'waiting'" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.message }}”</p>
-        <p v-else-if="request.note" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.note }}”</p>
+        <p v-if="request.status === 'waiting' && request.blocked" class="mt-1 text-over-text">{{ noAnswer(client, request.blocked) }}</p>
+        <p v-if="request.status !== 'waiting' && request.note" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.note }}”</p>
       </div>
-      <slot><p v-if="request.status === 'agreed' || request.status === 'waiting'" class="text-muted-foreground">{{ money(request.ratePence) }} an hour, up to {{ money(request.costPence) }}</p></slot>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <p v-if="request.status === 'agreed' || request.status === 'waiting'" class="text-muted-foreground">{{ money(request.ratePence) }} an hour, up to {{ money(request.costPence) }}</p>
+        <slot />
+      </div>
     </div>
     <p v-if="answered && request.answeredByEmail" class="text-xs wrap-anywhere text-muted-foreground">Signed in as {{ request.answeredByEmail }}. Asked by {{ request.askedBy }}: “{{ request.message }}”</p>
   </div>

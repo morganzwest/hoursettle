@@ -32,12 +32,16 @@ func (w Window) Included() Minutes {
 // that is lower. Whatever nobody agreed to is last, and is waived first.
 //
 // An hour is agreed only if it is beyond what the window included when the
-// client was asked, as well as what it includes now.
+// client was asked, as well as what it includes now. If fewer were included when
+// they agreed to more, what they agreed to before comes straight after those too.
 func (w Window) Split(waived Minutes) []Part {
 	from, used := w.Included(), w.Included()+w.Billed
 	other := w.Billed
 	var parts []Part
-	for _, e := range w.extras {
+	for i, e := range w.extras {
+		for _, later := range w.extras[i+1:] {
+			e.Included = min(e.Included, later.Included)
+		}
 		from = max(from, e.Included)
 		n := min(e.Minutes, used-from)
 		if n <= 0 {

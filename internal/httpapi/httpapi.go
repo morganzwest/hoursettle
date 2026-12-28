@@ -76,7 +76,7 @@ func New(c Config) http.Handler {
 		r.Get("/sso/saml/metadata", s.samlMetadata)
 		r.Get("/logo", s.logo)
 		r.Get("/portal/session", s.portalSession)
-		r.Post("/stripe/webhook", s.stripeWebhook) // signed by Stripe
+		r.With(slowDown(600)).Post("/stripe/webhook", s.stripeWebhook) // signed by Stripe
 		r.Group(func(r chi.Router) {
 			r.Use(slowDown(20)) // for anyone guessing
 			r.Post("/setup", s.setup)
@@ -107,7 +107,7 @@ func New(c Config) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireContact)
 			r.Post("/portal/password", s.portalPassword)
-			r.Post("/portal/extra/{id}", s.answerExtra)
+			r.With(s.slowDownEach(20)).Post("/portal/extra/{id}", s.answerExtra)
 			r.With(s.slowDownEach(20)).Post("/portal/invoices/{invoice}/pay", s.payInvoice)
 			r.Route("/portal", func(r chi.Router) { s.portalRoutes(r, ownClient) })
 		})

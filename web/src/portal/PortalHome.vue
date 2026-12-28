@@ -69,7 +69,9 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
     <section v-if="home.invoices" aria-labelledby="portal-invoices">
       <div class="mt-5 mb-2 flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="portal-invoices" class="text-base font-semibold">Invoices</h2>
-        <p v-if="home.unpaidPence" class="text-muted-foreground"><span class="font-medium text-foreground">{{ money(home.unpaidPence) }}</span> to pay</p>
+        <p v-if="home.unpaidPence || home.arrivingPence" class="text-muted-foreground">
+          <template v-if="home.unpaidPence"><span class="font-medium text-foreground">{{ money(home.unpaidPence) }}</span> to pay</template>{{ home.unpaidPence && home.arrivingPence ? ', ' : '' }}<template v-if="home.arrivingPence"><span class="font-medium text-foreground">{{ money(home.arrivingPence) }}</span> on its way</template>
+        </p>
       </div>
       <InvoiceTable :invoices="home.invoices" :base="invoices" portal />
     </section>

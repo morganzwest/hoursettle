@@ -67,7 +67,7 @@ CREATE TABLE payments (
     currency        text NOT NULL DEFAULT '',
     reference       text NOT NULL DEFAULT '',
     payer_email     text NOT NULL DEFAULT '',
-    -- Why a manager should look at it: void, twice, mismatch, unknown, slow or lost.
+    -- Why a manager should look at it: void, twice, mismatch, unknown, slow, lost or failed.
     problem         text NOT NULL DEFAULT '',
     dealt_with_at   timestamptz,
     dealt_with_by   text NOT NULL DEFAULT ''

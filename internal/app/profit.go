@@ -177,6 +177,10 @@ type ProfitRow struct {
 	Uncosted billing.Minutes `json:"uncostedMinutes"` // time that costs nothing here because nobody has said
 	Months   int             `json:"openMonths"`      // not invoiced yet
 	Fixed    billing.Pence   `json:"fixedPence"`      // fixed prices worked on but not invoiced yet
+	// Fixed prices whose work and invoice are not in the same months: worked on
+	// here and invoiced in others, or invoiced here with work in others as well.
+	Elsewhere billing.Pence `json:"fixedElsewherePence"`
+	Overlap   billing.Pence `json:"fixedOverlapPence"`
 }
 
 // MissingCost is time by a person with no cost.
@@ -300,6 +304,8 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 		out.Total.Uncosted += r.Uncosted
 		out.Total.Months += r.Months
 		out.Total.Fixed += r.Fixed
+		out.Total.Elsewhere += r.Elsewhere
+		out.Total.Overlap += r.Overlap
 		out.Clients = append(out.Clients, *r)
 	}
 	slices.SortFunc(out.Clients, func(a, b ProfitRow) int {
@@ -318,7 +324,8 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 }
 
 // notInvoiced notes what is still to come: months without an issued invoice,
-// and fixed prices for work that has begun.
+// fixed prices for work that has begun, and those that are in other months than
+// the work.
 func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, parts []store.ListChargedRow, row func(int64) *ProfitRow) error {
 	ledgers, err := a.ledgers(ctx, nil)
 	if err != nil {
@@ -328,12 +335,12 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 		agreement int64
 		month     billing.Month
 	}
-	loose, issued := map[key]bool{}, map[int64]bool{} // closed but not invoiced, and fixed prices that are
+	loose, issued := map[key]bool{}, map[int64]billing.Month{} // closed but not invoiced, and fixed prices that are
 	for _, x := range parts {
 		switch {
-		case x.Month == nil:
-			issued[x.AgreementID] = x.Status != Draft
-		case x.Status == Draft && !x.Waiting:
+		case x.Month == nil && x.Status != Draft:
+			issued[x.AgreementID] = billing.DateOf(*x.IssuedOn).In()
+		case x.Month != nil && x.Status == Draft && !x.Waiting:
 			loose[key{x.AgreementID, monthOf(*x.Month)}] = true
 		}
 	}
@@ -344,10 +351,21 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 	for _, x := range released {
 		loose[key{x.AgreementID, monthOf(x.Month)}] = true
 	}
+	outside, err := a.q.ListWorkedOutside(ctx, store.ListWorkedOutsideParams{FromMonth: p.From.First().Time(), ToMonth: p.To.First().Time()})
+	if err != nil {
+		return err
+	}
 	for _, l := range ledgers {
 		if l.row.Kind == Fixed {
-			if worked[l.row.ID] && !issued[l.row.ID] {
-				row(l.row.ClientID).Fixed += billing.Pence(*l.row.FixedFeePence)
+			month, sent := issued[l.row.ID]
+			here, price := sent && !month.Before(p.From) && !month.After(p.To), billing.Pence(*l.row.FixedFeePence)
+			switch {
+			case worked[l.row.ID] && !sent:
+				row(l.row.ClientID).Fixed += price
+			case worked[l.row.ID] && !here:
+				row(l.row.ClientID).Elsewhere += price
+			case here && slices.Contains(outside, l.row.ID):
+				row(l.row.ClientID).Overlap += price
 			}
 			continue
 		}

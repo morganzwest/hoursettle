@@ -215,6 +215,7 @@ type Invoice struct {
 	InPortal            bool
 	Joins               bool
 	Revision            int32
+	VoidedOn            *time.Time
 }
 
 type InvoiceLine struct {

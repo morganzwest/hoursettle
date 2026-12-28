@@ -16,7 +16,7 @@ import InvoicePortalSwitch from '../components/InvoicePortalSwitch.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PaymentNote from '../components/PaymentNote.vue'
-import { invoiceNumber, listed } from '../format'
+import { invoiceNumber } from '../format'
 import { can, session } from '../session'
 import type { Invoice, InvoiceEmails, InvoiceRef, InvoiceStatus as Status, Payment } from '../types'
 
@@ -56,10 +56,16 @@ const issue = async () => {
 const redraft = () => run(async () => {
   const { id, leftOut } = await api.post<InvoiceRef & { leftOut: string[] }>(path + '/redraft')
   await router.push(`/invoices/${id}`)
-  if (leftOut.length) toast.warning(`Without ${listed(leftOut)}, reopened or invoiced since`)
+  keepFocus()
+  if (leftOut.length) toast.warning(`Without ${leftOut.join('; ')}, reopened or invoiced since. Check its added lines and discounts.`)
 })
 const mailed = async () => {
   watchAgain()
+  await reload()
+  keepFocus()
+}
+/** Something was changed on the page, and maybe the button that did it has gone. */
+const redrawn = async () => {
   await reload()
   keepFocus()
 }
@@ -107,16 +113,16 @@ const actions = computed<[string, () => unknown][]>(() => {
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mx-auto mb-3 max-w-3xl print:hidden" />
   <template v-if="inv">
-    <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" @changed="reload" />
+    <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" @changed="redrawn" />
     <InvoiceMailNote v-else-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload">
       <InvoicePortalSwitch :invoice="inv" :emails="emails" @changed="reload" />
     </InvoiceMailNote>
     <p v-else-if="inv.inPortal === false && inv.status !== 'void'" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">Not shown in the client portal.</p>
-    <PaymentNote v-if="data!.payments.length" :invoice="inv" :payments="data!.payments" @changed="reload" />
+    <PaymentNote v-if="data!.payments.length" :invoice="inv" :payments="data!.payments" @changed="redrawn" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
     <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" @stale="reload" />
     <DraftDialog v-if="inv.status === 'draft'" v-model:open="editing" :invoice="inv" @saved="reload" @stale="reload" />
     <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="`This cannot be undone, and the number stays used. ${inv.parts.length > 1 ? 'Everything on it' : 'What it was for'} can then be invoiced again. To correct it, choose Draft again next.${inv.arriving ? ' A payment is on its way, and you will have to send it back in Stripe.' : ''}`" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
-    <ConfirmDialog v-model:open="paying" title="Mark it as paid?" description="A payment is already on its way in Stripe. If this was paid in another way as well, you will have to send one of them back." confirm="Mark as paid" :action="async () => { await change('paid'); keepFocus() }" />
+    <ConfirmDialog v-model:open="paying" title="Mark it as paid?" description="A payment is on its way in Stripe, and will mark this as paid by itself when it arrives. Mark it now only if it was paid in another way. One of the two then has to be sent back." confirm="Mark as paid" :action="async () => { await change('paid'); keepFocus() }" />
   </template>
 </template>

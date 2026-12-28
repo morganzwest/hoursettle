@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, useAction, useLoad } from '../api'
 import { mediumDate, money, monthRange, parseMoney, today } from '../format'
@@ -23,22 +24,23 @@ watch(open, (on) => {
 })
 const person = computed(() => people.value?.find((p) => p.userId === chosen.value))
 const history = computed(() => [...(person.value?.costs ?? [])].reverse())
-const listed = computed(() => people.value?.filter((p) => p.active || p.costs.length) ?? [])
 const since = (from: string | null) => (from ? mediumDate(from) : 'The start')
 
 const amount = ref('')
 const from = ref('')
 const { busy, error, run } = useAction()
-function choose(p: PersonCost) {
+async function choose(p: PersonCost) {
   chosen.value = p.userId
   amount.value = error.value = ''
   from.value = p.costs.length ? monthRange(today())[0] : ''
+  await nextTick()
+  document.querySelector<HTMLElement>('[data-amount]')?.focus()
 }
 async function back() {
-  const name = person.value?.name
+  const id = chosen.value
   chosen.value = null
   await nextTick()
-  document.querySelector<HTMLElement>(`[data-cost="${name}"]`)?.focus()
+  document.querySelector<HTMLElement>(`[data-cost="${id}"]`)?.focus()
 }
 const changed = async () => {
   await reload()
@@ -70,7 +72,7 @@ const remove = (date: string | null) =>
     <ErrorNote :message="loadError" />
     <form v-if="person" class="space-y-4" @submit.prevent="save">
       <div class="grid items-start gap-4" :class="{ 'sm:grid-cols-2': person.costs.length }">
-        <TextField v-model="amount" label="Cost an hour (£)" inputmode="decimal" autocomplete="off" required />
+        <TextField v-model="amount" label="Cost an hour (£)" inputmode="decimal" autocomplete="off" required data-amount />
         <FormField v-if="person.costs.length" v-slot="{ id }" label="From"><DatePicker :id="id" v-model="from" optional placeholder="The start" /></FormField>
       </div>
       <p class="text-sm text-muted-foreground">{{ !person.costs.length ? 'It covers all their time so far. When it changes, add a new figure from that day.' : from ? 'Time before then keeps the old cost.' : 'This replaces their first figure.' }}</p>
@@ -92,13 +94,14 @@ const remove = (date: string | null) =>
     <Table v-else-if="people">
       <TableHeader><TableRow><TableHead class="pl-0">Person</TableHead><TableHead class="text-right">An hour</TableHead><TableHead class="max-sm:hidden">Since</TableHead><TableHead class="pr-0"><span class="sr-only">Change</span></TableHead></TableRow></TableHeader>
       <TableBody>
-        <TableRow v-for="p in listed" :key="p.userId" class="hover:bg-transparent">
+        <TableRow v-for="p in people" :key="p.userId" class="hover:bg-transparent">
           <TableCell class="pl-0 whitespace-normal">{{ p.name }}<p v-if="!p.active" class="text-xs text-muted-foreground">No longer active</p></TableCell>
           <TableCell class="text-right" :class="{ 'text-muted-foreground': !p.costs.length }">{{ p.costs.length ? money(p.costs.at(-1)!.hourPence) : 'Not set' }}</TableCell>
           <TableCell class="text-muted-foreground max-sm:hidden">{{ p.costs.length ? since(p.costs.at(-1)!.from) : '' }}</TableCell>
-          <TableCell class="pr-0 text-right"><Button variant="outline" size="sm" :data-cost="p.name" :aria-label="`${p.costs.length ? 'Change' : 'Set'} what ${p.name} costs`" @click="choose(p)">{{ p.costs.length ? 'Change' : 'Set' }}</Button></TableCell>
+          <TableCell class="pr-0 text-right"><Button variant="outline" size="sm" :data-cost="p.userId" :aria-label="`${p.costs.length ? 'Change' : 'Set'} what ${p.name} costs`" @click="choose(p)">{{ p.costs.length ? 'Change' : 'Set' }}</Button></TableCell>
         </TableRow>
       </TableBody>
     </Table>
+    <Skeleton v-else-if="!loadError" class="h-64" />
   </AppDialog>
 </template>

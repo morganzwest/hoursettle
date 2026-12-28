@@ -60,7 +60,7 @@ func TestAwkwardText(t *testing.T) {
 	inv.Buyer = "日本 🎉 \u0000\u202e " + strings.Repeat("Long", 60)
 	inv.Lines = append(inv.Lines, Row{Label: strings.Repeat("unbroken", 80), Amount: "£1.00"}, Row{})
 	inv.Lines = append(inv.Lines, Row{Label: strings.Repeat("Heading ", 40), Bold: true}, Row{Label: strings.Repeat("unbroken", 80), Indent: true})
-	inv.Note = strings.Repeat("Note\r\n", 90)
+	inv.Note = "{nb} " + strings.Repeat("Note\r\n", 90)
 	inv.Payment = strings.Repeat("Line\r\n", 90)
 	inv.Logo = ReadPicture([]byte("not a picture"))
 	write(t, inv)

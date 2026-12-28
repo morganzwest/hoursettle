@@ -127,7 +127,7 @@ func TestAgreedHoursOnTheInvoice(t *testing.T) {
 	w.expect("lines", at(priya.get("/api/invoices/"+invoice), "lines"), []obj{
 		{"amountPence": 1000_00, "description": "Monthly fee, March 2026"},
 		{"amountPence": 800_00, "description": "8 extra hours, as you agreed, at £100.00 an hour"},
-		{"amountPence": 120_00, "description": "1 hour over the 30 hours included, at £120.00 an hour"},
+		{"amountPence": 120_00, "description": "1 hour over, besides those you agreed to, at £120.00 an hour"},
 	})
 	window := at(priya.get(path), "windows", 1)
 	w.expect("amount in the history", at(window, "amountPence"), 920_00)
@@ -144,7 +144,7 @@ func TestAgreedHoursOnTheInvoice(t *testing.T) {
 func TestRequestsNobodyAnswers(t *testing.T) {
 	w := newWorld(t, "2026-04-02")
 	priya := w.admin()
-	agreement, project, _, rhea := withPortal(priya, obj{"kind": "monthly"})
+	agreement, project, client, rhea := withPortal(priya, obj{"kind": "monthly"})
 	path := "/api/agreements/" + agreement
 	for _, m := range []string{"2026-01", "2026-02"} {
 		priya.call("POST", path+"/close", closing(m, 0, -600), 200)
@@ -166,6 +166,15 @@ func TestRequestsNobodyAnswers(t *testing.T) {
 	rhea.call("POST", "/api/portal/extra/"+id, obj{"agree": true}, 409)
 	w.expect("withdrawn", at(priya.get(path), "requests", 0, "status"), "withdrawn")
 	priya.call("DELETE", path, nil, 409)
+
+	// Not if it ends later than it did.
+	priya.add(path+"/extra", in)
+	priya.call("PUT", path+"/end", obj{"end": "2026-04-20"}, 204)
+	w.expect("still waiting", at(priya.get(path), "requests", 0, "status"), "waiting")
+	w.expect("somebody can answer", at(priya.get(path), "requests", 0, "blocked"), nil)
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": false, "view": nil}, 204)
+	w.expect("not any more", at(priya.get(path), "requests", 0, "blocked"), "client")
+	w.expect("on the dashboard too", at(priya.get("/api/extra"), 0, "blocked"), "client")
 
 	// There is nothing to agree to in the other kinds.
 	for _, kind := range []string{"payg", "retainer"} {

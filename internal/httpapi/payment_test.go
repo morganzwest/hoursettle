@@ -272,9 +272,10 @@ func TestAnInvoiceThatChangesWhileSomebodyPays(t *testing.T) {
 			w.expect("said once", priya.problems(), []string{problem})
 
 			id := at(priya.get("/api/payment-status"), "payments", 0, "id").(string)
-			priya.call("POST", "/api/payments/"+id+"/dealt-with", nil, 204)
-			priya.call("POST", "/api/payments/"+id+"/dealt-with", nil, 409)
-			priya.call("POST", "/api/payments/nonsense/dealt-with", nil, 404)
+			priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": "slow"}, 409)
+			priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": problem}, 204)
+			priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": problem}, 409)
+			priya.call("POST", "/api/payments/nonsense/dealt-with", obj{"problem": problem}, 404)
 			w.expect("dealt with", priya.problems(), []string{})
 		})
 	}
@@ -305,10 +306,12 @@ func TestSlowPayments(t *testing.T) {
 	w.expect("can pay again", at(rhea.get(path), "payment"), obj{"canPay": true, "failed": true})
 	w.expect("late now", at(priya.get("/api/invoices"), 0, "overdue"), true)
 	w.expect("a day to see it", recipients(w.deliver(smtp)), []string{})
-	w.expect("no longer slow", priya.problems(), []string{})
+	w.expect("managers are told", priya.problems(), []string{"failed"})
+	w.expect("so is the client", at(rhea.get("/api/portal/home"), "invoices", 0, "paymentFailed"), true)
 
 	// The next one gets through, and the two messages are the wrong way round.
 	rhea.pay(invoice)
+	w.expect("nothing about the last one", at(rhea.get(path), "payment"), obj{"canPay": true})
 	session = w.stripe.Last()
 	w.stripe.Pay(session, "rhea@example.com", true)
 	early, signature := w.stripe.Event(session, "completed")
@@ -318,6 +321,47 @@ func TestSlowPayments(t *testing.T) {
 	w.expect("late", w.hook(early, signature), 204)
 	w.expect("still paid", priya.invoiceStatus(invoice), "paid")
 	w.expect("not on its way", at(rhea.get(path), "arriving"), nil)
+	w.expect("nothing to look at", priya.problems(), []string{})
+}
+
+// What somebody said would not come can come all the same.
+func TestMoneyThatComesAfterAll(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	rhea.pay(invoice)
+	session := w.stripe.Last()
+	w.stripe.Pay(session, "rhea@example.com", true)
+	w.event(session, "completed")
+	home := rhea.get("/api/portal/home")
+	w.expect("to pay", at(home, "unpaidPence"), 0)
+	w.expect("on its way", at(home, "arrivingPence"), 1000_00)
+	w.travel("2026-05-06")
+	w.work()
+	id := at(priya.get("/api/payment-status"), "payments", 0, "id").(string)
+	priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": "slow"}, 204)
+	w.expect("said to have failed", at(priya.get("/api/invoices/"+invoice+"/payments"), 0, "dealtWithBy"), "Priya")
+	w.expect("nothing left to look at", priya.problems(), []string{})
+	priya.call("PUT", "/api/invoices/"+invoice+"/status", obj{"status": "void"}, 204)
+	w.stripe.Set(session, obj{"payment_status": "paid"})
+	w.event(session, "async_payment_succeeded")
+	w.expect("send it back", priya.problems(), []string{"void"})
+	w.expect("nobody has yet", at(priya.get("/api/invoices/"+invoice+"/payments"), 0, "dealtWithBy"), nil)
+}
+
+// A page opened with the old key could not be followed with a new one.
+func TestChangingTheKeyWhileSomebodyPays(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	change := func(want int) {
+		t.Helper()
+		priya.call("PUT", "/api/online-payment", obj{"enabled": true, "key": fakestripe.LiveKey, "webhookSecret": ""}, want)
+	}
+	rhea.pay(invoice)
+	if _, err := w.pool.Exec(t.Context(), "UPDATE payments SET status = 'creating', session_id = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	change(409)
+	w.now = w.now.Add(2 * time.Minute)
+	w.work() // nobody ever had its address
+	change(204)
 }
 
 func TestStripeIsAskedWhenItSaysNothing(t *testing.T) {
@@ -344,6 +388,19 @@ func TestStripeIsAskedWhenItSaysNothing(t *testing.T) {
 	w.now = w.now.Add(24 * time.Hour)
 	w.work()
 	w.expect("nothing left to ask", w.stripe.Calls(), nil)
+}
+
+// A warning goes away by itself once Stripe can be reached again.
+func TestStripeComesBack(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	w.stripe.SetDown(true)
+	rhea.call("POST", "/api/portal/invoices/"+invoice+"/pay", nil, 409)
+	w.work()
+	w.expect("still down", strings.Contains(str(priya.get("/api/payment-status")), "could not be reached"), true)
+	w.stripe.SetDown(false)
+	w.now = w.now.Add(16 * time.Minute)
+	w.work()
+	w.expect("fine again", at(priya.get("/api/payment-status"), "problem"), nil)
 }
 
 func TestAPageThatClosesByItself(t *testing.T) {
@@ -410,7 +467,7 @@ func TestMoneyThatIsNotOnRecord(t *testing.T) {
 	w.expect("unpaid", priya.invoiceStatus(invoice), "issued")
 	w.expect("somebody has to look", priya.problems(), []string{"unknown"})
 	id := at(priya.get("/api/payment-status"), "payments", 0, "id").(string)
-	priya.call("POST", "/api/payments/"+id+"/dealt-with", nil, 204)
+	priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": "unknown"}, 204)
 
 	// And the other way round: a payment that Stripe does not know.
 	rhea.pay(invoice)
@@ -422,7 +479,7 @@ func TestMoneyThatIsNotOnRecord(t *testing.T) {
 	w.expect("lost", priya.problems(), []string{"lost"})
 	rhea.call("POST", "/api/portal/invoices/"+invoice+"/pay", nil, 409)
 	id = at(priya.get("/api/payment-status"), "payments", 0, "id").(string)
-	priya.call("POST", "/api/payments/"+id+"/dealt-with", nil, 204)
+	priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": "lost"}, 204)
 	rhea.pay(invoice)
 }
 

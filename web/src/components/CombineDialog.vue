@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { toast } from 'vue-sonner'
 import { api, ApiError, useAction } from '../api'
 import { money } from '../format'
 import type { Invoice } from '../types'
@@ -20,6 +21,7 @@ const left = ref<number[]>([]) // not ticked
 const picked = computed(() => others.value.filter((o) => !left.value.includes(o.id)))
 const total = computed(() => picked.value.reduce((n, o) => n + o.subtotalPence, props.invoice.subtotalPence))
 const fixes = computed(() => picked.value.some((o) => o.percent) || props.invoice.lines.some((l) => l.percentBasisPoints))
+const hides = computed(() => !props.invoice.inPortal || picked.value.some((o) => o.hidden))
 const { busy, error, run } = useAction()
 watch(open, () => {
   left.value = []
@@ -32,6 +34,7 @@ const combine = () =>
       if (e instanceof ApiError && (e.status === 409 || e.status === 404)) emit('stale')
       throw e
     })
+    toast.success(`${picked.value.length + 1} drafts combined`)
     open.value = false
     emit('saved')
   })
@@ -49,10 +52,11 @@ const combine = () =>
       </div>
       <p class="flex justify-between gap-4 border-t pt-3"><span class="text-muted-foreground">With this one</span><span class="font-medium">{{ money(total) }}{{ invoice.taxRateBasisPoints ? ` before ${invoice.taxLabel}` : '' }}</span></p>
       <p v-if="fixes" class="text-muted-foreground">Percentage discounts stay at what they come to now, so they do not cover what joins them.</p>
+      <p v-if="hides" class="text-muted-foreground">{{ invoice.inPortal ? 'One of these' : 'This draft' }} is hidden from the portal, so the invoice will be too.</p>
       <ErrorNote :message="error" />
       <DialogFooter>
         <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-        <Button :disabled="busy || !picked.length">Combine {{ picked.length + 1 }} drafts</Button>
+        <Button :disabled="!picked.length" :aria-disabled="busy">Combine {{ picked.length + 1 }} drafts</Button>
       </DialogFooter>
     </form>
   </AppDialog>
