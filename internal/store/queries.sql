@@ -130,6 +130,13 @@ WHERE a.id = $1;
 -- name: LockAgreement :one
 SELECT id FROM agreements WHERE id = $1 FOR UPDATE;
 
+-- name: LockAgreementsOfTime :many
+-- What an entry is on, and what a project it may move to is on. In order, as others do.
+SELECT id FROM agreements WHERE id IN (
+    SELECT t.agreement_id FROM time_entries t WHERE t.id = sqlc.arg(entry_id)
+    UNION SELECT p.agreement_id FROM projects p WHERE p.id = sqlc.narg(project_id))
+ORDER BY id FOR UPDATE;
+
 -- name: LockAgreementsOfWeek :many
 SELECT id FROM agreements WHERE id IN (SELECT t.agreement_id FROM time_entries t
     WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on BETWEEN sqlc.arg(first_day) AND sqlc.arg(last_day))

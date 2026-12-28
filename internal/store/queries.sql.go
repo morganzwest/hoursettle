@@ -4808,6 +4808,39 @@ func (q *Queries) LockAgreement(ctx context.Context, id int64) (int64, error) {
 	return id_2, err
 }
 
+const lockAgreementsOfTime = `-- name: LockAgreementsOfTime :many
+SELECT id FROM agreements WHERE id IN (
+    SELECT t.agreement_id FROM time_entries t WHERE t.id = $1
+    UNION SELECT p.agreement_id FROM projects p WHERE p.id = $2)
+ORDER BY id FOR UPDATE
+`
+
+type LockAgreementsOfTimeParams struct {
+	EntryID   int64
+	ProjectID *int64
+}
+
+// What an entry is on, and what a project it may move to is on. In order, as others do.
+func (q *Queries) LockAgreementsOfTime(ctx context.Context, arg LockAgreementsOfTimeParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockAgreementsOfTime, arg.EntryID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAgreementsOfWeek = `-- name: LockAgreementsOfWeek :many
 SELECT id FROM agreements WHERE id IN (SELECT t.agreement_id FROM time_entries t
     WHERE t.user_id = $1 AND t.worked_on BETWEEN $2 AND $3)

@@ -144,11 +144,13 @@ function addTo(date: string) {
   void focusTime()
 }
 function edit(e: TimeEntry) {
+  offerUndo()
   Object.assign(form, { id: e.id, was: e.workedOn, date: e.workedOn, time: clock(e.minutes), description: e.description, projectId: e.projectId, billable: e.billable, meeting: '' })
   error.value = ''
   void focusTime()
 }
 function repeat(e: TimeEntry) {
+  if (form.id || form.meeting || form.description) offerUndo()
   Object.assign(form, { id: 0, was: '', meeting: '', description: e.description, projectId: e.projectId, billable: e.billable })
   void focusTime()
 }

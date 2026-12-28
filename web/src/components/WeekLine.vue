@@ -24,7 +24,7 @@ const lines = computed(() => {
   const parts = props.week.parts
     .filter((p) => (p.asked || p.status !== 'open') && (!p.closed || p.status === 'approved'))
     .map((p) => ({ ...p, of: [p] }))
-  const says = (p: WeekPart) => JSON.stringify([p.status, p.closed, p.by, p.note, p.approvers])
+  const says = (p: WeekPart) => JSON.stringify([p.status, p.status !== 'open' && [p.closed, p.by, p.note, p.approvers]])
   const same = parts.length === 2 && says(parts[0]!) === says(parts[1]!) && !parts[0]!.reason && !parts[1]!.reason && (parts[0]!.status !== 'open' || ready.value.length === 2)
   return same ? [{ ...parts[0]!, changed: parts.some((p) => p.changed), last: parts[1]!.last, of: parts.flatMap((p) => p.of) }] : parts
 })

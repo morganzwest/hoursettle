@@ -456,8 +456,9 @@ func (a *App) logTime(ctx context.Context, q *store.Queries, u User, in TimeInpu
 	return id, a.weekChanged(ctx, q, u, u.ID, in.WorkedOn)
 }
 
-// editable locks an entry the user may change, and checks its month is open.
-func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+// editable locks an entry the user may change, and checks its month is open. If
+// it may move to a project, that one's agreement is locked too.
+func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64, to *int64) (store.TimeEntry, error) {
 	owner, err := q.OwnerOfTime(ctx, id)
 	if err == nil {
 		_, err = q.LockPerson(ctx, owner)
@@ -472,10 +473,10 @@ func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) 
 	if e.UserID != u.ID && !u.Can(ScopeBilling) {
 		return e, &Error{NotFound, "That time entry does not exist."}
 	}
+	if _, err := q.LockAgreementsOfTime(ctx, store.LockAgreementsOfTimeParams{EntryID: id, ProjectID: to}); err != nil {
+		return e, err
+	}
 	if e.AgreementID != nil {
-		if _, err := q.LockAgreement(ctx, *e.AgreementID); err != nil {
-			return e, err
-		}
 		l, err := loadLedger(ctx, q, *e.AgreementID)
 		if err != nil {
 			return e, err
@@ -493,7 +494,7 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 		return err
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
-		e, err := a.editable(ctx, q, u, id)
+		e, err := a.editable(ctx, q, u, id, &in.ProjectID)
 		if err != nil {
 			return err
 		}
@@ -530,7 +531,7 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 // DeleteTime removes an entry: a user's own, or anyone's for a manager.
 func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		e, err := a.editable(ctx, q, u, id)
+		e, err := a.editable(ctx, q, u, id, nil)
 		if err != nil {
 			return err
 		}
