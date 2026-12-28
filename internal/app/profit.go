@@ -438,7 +438,7 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 			if l.closed(w.Last) {
 				return settled[key{l.row.ID, w.Last}] > 0
 			}
-			return w.Balance > 0
+			return w.Balance > 0 && !l.agreement().Elsewhere(w.Last)
 		}
 		if w, ok, err := l.windowNow(p.To, p.Today); err != nil {
 			return err

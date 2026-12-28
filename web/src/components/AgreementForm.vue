@@ -5,7 +5,7 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, useAction } from '../api'
-import { addDays, lastsUntil, longDate, money, parseMoney, parseTime, today, words } from '../format'
+import { addDays, lastsUntil, longDate, longMonth, money, parseMoney, parseTime, today, words } from '../format'
 import type { Ending, OtherTerms } from '../types'
 import AppSelect from './AppSelect.vue'
 import DatePicker from './DatePicker.vue'
@@ -21,7 +21,7 @@ const props = defineProps<{
   /** Terms to begin with. */
   terms?: OtherTerms
   /** The agreement this one takes over from, and the first day it can. */
-  replaces?: { id: number; name: string; from: string; end: string | null; asked: boolean }
+  replaces?: { id: number; name: string; from: string; end: string | null; asked: boolean; invoicedFrom?: string }
 }>()
 const emit = defineEmits<{ saved: [id: number]; cancel: [] }>()
 
@@ -119,6 +119,7 @@ const submit = () =>
     <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">
       <template v-if="over">{{ replaces.name }} {{ replaces.end! < today() ? 'ended' : 'ends' }} on {{ longDate(replaces.end!) }}. Its projects move to this one.{{ replaces.end! < lastDay ? ' Work between the two is covered by neither, so it cannot be billable.' : '' }}</template>
       <template v-else>{{ replaces.name }} ends on {{ longDate(lastDay) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}{{ replaces.asked ? ' If that cuts short the period the client was asked about, the request for extra hours is withdrawn.' : '' }}</template>
+      <template v-if="!prepaid && replaces.invoicedFrom && replaces.invoicedFrom > form.start.slice(0, 7)">{{ ` Months before ${longMonth(replaces.invoicedFrom)} were invoiced elsewhere, and are not invoiced under this one either.` }}</template>
     </p>
     <p class="text-xs text-muted-foreground">
       <template v-if="prepaid">{{ parseMoney(form.price) === 0 ? '' : 'This drafts the invoice for the first hours. ' }}You can top up at any time.</template>

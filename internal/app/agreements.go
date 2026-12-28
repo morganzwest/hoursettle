@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -169,7 +170,7 @@ func monthTime(m *billing.Month) *time.Time {
 // SetInvoicedFrom says which month is the first to invoice here, for an
 // agreement that nothing has been closed for yet.
 func (a *App) SetInvoicedFrom(ctx context.Context, id int64, m *billing.Month) error {
-	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
+	return a.changeHours(ctx, id, func(q *store.Queries, l *ledger) error {
 		if !hasMonths(l.row.Kind) {
 			return invalid("This type of agreement is not invoiced by the month.")
 		}
@@ -183,12 +184,36 @@ func (a *App) SetInvoicedFrom(ctx context.Context, id int64, m *billing.Month) e
 		if err := q.SetInvoicedFrom(ctx, store.SetInvoicedFromParams{ID: id, InvoicedFrom: monthTime(m)}); err != nil {
 			return err
 		}
-		first := monthOf(l.row.StartDate)
-		if m != nil {
-			first = *m
+		l.row.InvoicedFrom = monthTime(m)
+		moved, err := l.placeBilled(ctx, q)
+		if err != nil {
+			return err
 		}
-		return a.record(ctx, q, AreaBilling, "Set %s as the first month to invoice for %s", formatMonth(first), l)
+		if err := a.record(ctx, q, AreaBilling, "Set %s as the first month to invoice for %s%s", formatMonth(l.nextToClose()), l, moved); err != nil {
+			return err
+		}
+		// There is nothing left to agree about a period that is not charged here.
+		if r := l.waiting(); r != nil && l.agreement().Elsewhere(monthOf(r.LastMonth)) {
+			return a.withdraw(ctx, q, l, *r) // last, as it changes emails
+		}
+		return nil
 	})
+}
+
+// placeBilled makes time that was imported as already billed count, if it is
+// from a month that was invoiced elsewhere, and not if it is from any other. It
+// returns what that changed, to put after what caused it.
+func (l *ledger) placeBilled(ctx context.Context, q *store.Queries) (string, error) {
+	n, err := q.PlaceBilledTime(ctx, store.PlaceBilledTimeParams{
+		ID: l.row.ID, InvoicedFrom: l.nextToClose().First().Time(), FirstDay: l.row.StartDate, LastDay: l.row.EndDate,
+	})
+	switch {
+	case n.Added > 0:
+		return fmt.Sprintf(", and counted %s that had been imported as already billed", formatMinutes(billing.Minutes(n.Added))), err
+	case n.Removed > 0:
+		return fmt.Sprintf(", and left out %s that had been imported as already billed", formatMinutes(billing.Minutes(n.Removed))), err
+	}
+	return "", err
 }
 
 func normaliseTerms(kind string, t *Terms) {
@@ -251,6 +276,9 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 			return 0, err
 		}
 		p.ReplacedEnd = before
+		if p.InvoicedFrom, err = stillElsewhere(ctx, q, in); err != nil {
+			return 0, err
+		}
 	}
 	id, err := q.CreateAgreement(ctx, p)
 	if err != nil {
@@ -284,6 +312,21 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 	}
 	in.Block.From = in.Start
 	return id, a.addBlock(ctx, q, l, *in.Block)
+}
+
+// stillElsewhere is the first month to invoice for an agreement that takes over
+// from another. It is no earlier than it was, or months that were invoiced
+// elsewhere would be invoiced again.
+func stillElsewhere(ctx context.Context, q *store.Queries, in AgreementInput) (*time.Time, error) {
+	old, err := q.GetAgreement(ctx, *in.Replaces)
+	if err != nil {
+		return nil, missing(err, "agreement")
+	}
+	if m := monthPtr(old.Agreement.InvoicedFrom); m != nil && hasMonths(in.Kind) && (in.InvoicedFrom == nil || m.After(*in.InvoicedFrom)) {
+		in.InvoicedFrom = m
+	}
+	m, err := invoicedFrom(in.InvoicedFrom, in.Start, in.End)
+	return monthTime(m), err
 }
 
 // moveProjects bills every project under another agreement.
@@ -543,6 +586,16 @@ func (l *ledger) nextToClose() billing.Month {
 		return *from
 	}
 	return next
+}
+
+// settlesFrom is the first month that a close decides anything about. That is
+// the month being closed, unless ones that were invoiced elsewhere go with it.
+func (l *ledger) settlesFrom(w billing.Window) billing.Month {
+	first := l.firstOpen()
+	if !l.row.CarryUnused && w.First.After(first) {
+		return w.First // the periods before it make no difference
+	}
+	return first
 }
 
 // changeAgreement locks an agreement so its time and months stay still, then

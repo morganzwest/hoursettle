@@ -36,7 +36,7 @@ const { data: panel, error: loadError, reload } = useLoad(async () => {
   saved.value = JSON.stringify(form)
   return p
 })
-const changed = computed(() => JSON.stringify(form) !== saved.value)
+const changed = computed(() => !!panel.value && JSON.stringify(form) !== saved.value)
 
 const { data: users } = useLoad(async () => (await api.get<People>('/people')).users)
 const nameOf = (id: number) => users.value?.find((u) => u.id === id)?.name ?? ''

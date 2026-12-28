@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A firm takes on an agreement that has run for months. Somebody else invoiced
@@ -51,13 +55,152 @@ func TestAnAgreementThatWasRunningAlready(t *testing.T) {
 
 	// It stays, once anything is closed.
 	priya.call("PUT", path+"/invoiced-from", obj{"month": nil}, 409)
-	for range 6 {
-		priya.call("POST", path+"/reopen", nil, 204)
-	}
+	priya.call("POST", path+"/reopen", nil, 204) // which opens the months that were closed with it
 	priya.call("POST", path+"/reopen", nil, 409)
 	w.expect("still December", at(priya.get("/api/month-end"), "items", 0, "month"), "2026-12")
 	priya.call("PUT", path+"/invoiced-from", obj{"month": nil}, 204)
 	w.expect("from the start", at(priya.get("/api/month-end"), "items", 0, "month"), "2026-07")
+}
+
+// oldTime is a file with some hours on the second day of each month.
+func oldTime(p *person, hours map[string]int) string {
+	file := "Date,Email,Client,Project,Hours,Notes\n"
+	for _, m := range slices.Sorted(maps.Keys(hours)) {
+		file += fmt.Sprintf("%s-02,%s,Harbour,Website,%d,Work\n", m, at(p.get("/api/session"), "user", "email"), hours[m])
+	}
+	return file
+}
+
+// Old time counts whichever comes first, importing it or saying which month is
+// the first to invoice, and however late somebody thinks of either.
+func TestImportingBeforeSayingWhatWasInvoiced(t *testing.T) {
+	w := newWorld(t, "2027-01-04")
+	priya := w.admin()
+	agreement, project := harbour(priya, obj{"start": "2026-10-01"})
+	path := "/api/agreements/" + agreement
+	file := oldTime(priya, map[string]int{"2026-10": 12, "2026-11": 12, "2026-12": 12})
+	priya.saveFile("time", file, "billedTo=2026-11-30")
+	used := func() any { return at(priya.get(path), "usedMinutes") }
+	w.expect("not twice", used(), 720)
+	priya.call("PUT", path+"/invoiced-from", obj{"month": "2026-12"}, 204)
+	w.expect("it counts", used(), 3*720)
+	priya.call("PUT", path+"/invoiced-from", obj{"month": "2026-11"}, 204)
+	w.expect("November would be billed again", used(), 2*720)
+	priya.call("PUT", path+"/invoiced-from", obj{"month": "2026-12"}, 204)
+
+	// What somebody has decided by hand since stays.
+	entries := priya.get("/api/time?from=2026-10-01&to=2026-10-31").([]any)
+	id := str(at(entries[0], "id"))
+	mine := entry(project, "2026-10-02", 720)
+	mine["billable"] = false
+	priya.call("PUT", "/api/time/"+id, mine, 204)
+	priya.call("PUT", path+"/invoiced-from", obj{"month": nil}, 204)
+	priya.call("PUT", path+"/invoiced-from", obj{"month": "2026-12"}, 204)
+	w.expect("without October", used(), 2*720)
+	mine["billable"] = true
+	priya.call("PUT", "/api/time/"+id, mine, 204)
+
+	item := at(priya.get("/api/month-end"), "items", 0)
+	w.expect("over", at(item, "window", "billedMinutes"), 360)
+	w.expect("all the time that is settled", len(at(item, "time").([]any)), 3)
+	priya.call("POST", path+"/close", closing("2026-12", 720, 360), 200)
+
+	// After closing, time for those months cannot count, and is never charged.
+	more := oldTime(priya, map[string]int{"2026-10": 3})
+	preview := priya.upload("time", more, "billedTo=2026-11-30", 200)
+	w.expect("it says so", at(preview, "tooLate"), []obj{{"id": at(preview, "tooLate", 0, "id"), "agreement": "Harbour, Support", "minutes": 180, "from": "2026-10", "to": "2026-10", "prepaid": false}})
+	priya.saveFile("time", more, "billedTo=2026-11-30")
+	w.expect("not counted", used(), 3*720)
+	refused := priya.call("POST", "/api/time", entry(project, "2026-11-05", 60), 409)
+	w.expect("why", at(refused, "error"), "November 2026 was invoiced elsewhere, and is closed. Log this as not billable, or ask a manager to reopen December 2026 first.")
+	w.expect("later time is as ever", at(priya.get(path), "firstOpen"), "2027-01")
+	priya.call("POST", path+"/reopen", nil, 204)
+	w.expect("now it counts", used(), 3*720+180)
+	priya.add("/api/time", entry(project, "2026-11-05", 60))
+	w.expect("and so does this", used(), 3*720+240)
+}
+
+// Months without time would count as unused, so month end says that there are
+// some.
+func TestOldTimeThatWasNeverBroughtIn(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	agreement, project := harbour(priya, obj{"start": "2026-06-01", "kind": "rollover", "invoicedFrom": "2026-11"})
+	priya.add("/api/time", entry(project, "2026-11-05", 960))
+	empty := func() any { return at(priya.get("/api/month-end"), "items", 0, "empty") }
+	w.expect("five months", empty(), obj{"first": "2026-06", "last": "2026-10", "allowedMinutes": 3000})
+	priya.add("/api/time", entry(project, "2026-06-05", 600))
+	w.expect("four", empty(), obj{"first": "2026-07", "last": "2026-10", "allowedMinutes": 2400})
+	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-11", 960, 960-600-2400), 200)
+	w.expect("closed", empty(), nil)
+}
+
+// Weeks of months that are settled together all need approval.
+func TestApprovalOfMonthsInvoicedElsewhere(t *testing.T) {
+	w := newWorld(t, "2026-12-20")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, obj{"start": "2026-10-01", "invoicedFrom": "2026-12"}, sam)
+	priya.setTime(obj{"approval": "block", "approvalFrom": "2026-09-28"})
+	for _, day := range []string{"2026-10-05", "2026-11-05"} {
+		sam.add("/api/time", entry(project, day, 1200))
+	}
+	w.travel("2027-01-04")
+	item := at(priya.get("/api/month-end"), "items", 0)
+	w.expect("held up", at(item, "blocked"), true)
+	w.expect("by both", len(at(item, "unapproved").([]any)), 2)
+	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-12", 0, 600), 409)
+}
+
+// A client sees the period that will be invoiced here, not one long gone.
+func TestThePortalOfAnAgreementThatWasRunning(t *testing.T) {
+	w := newWorld(t, "2026-12-20")
+	priya := w.admin()
+	_, project := harbour(priya, obj{"start": "2026-01-01", "invoicedFrom": "2026-12"})
+	priya.add("/api/time", entry(project, "2026-02-02", 1400))
+	priya.add("/api/time", entry(project, "2026-11-02", 300))
+	priya.add("/api/time", entry(project, "2026-12-02", 60))
+	client := str(at(priya.get("/api/clients"), 0, "id"))
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": true, "view": view(obj{"openMonths": false})}, 204)
+	hours := at(priya.get("/api/clients/"+client+"/portal/preview/home"), "hours", 0)
+	w.expect("October to December", at(hours, "last"), "2026-12")
+	w.expect("up to November", []any{at(hours, "through"), at(hours, "usedMinutes")}, []any{"2026-11", 300})
+}
+
+// An agreement that takes over does not invoice what was invoiced elsewhere, and
+// nobody is left with a question about it.
+func TestReplacingOneThatWasInvoicedElsewhere(t *testing.T) {
+	w := newWorld(t, "2026-12-20")
+	priya := w.admin()
+	agreement, _ := harbour(priya, obj{"start": "2026-07-01", "invoicedFrom": "2026-12", "kind": "monthly"})
+	old := priya.get("/api/agreements/" + agreement)
+	next := priya.add("/api/agreements", obj{
+		"clientId": at(old, "clientId"), "name": "Care", "kind": "monthly", "start": "2026-10-01", "replaces": at(old, "id"),
+		"billOverage": true, "terms": obj{"monthlyFeePence": 1200_00, "allowanceMinutes": 600, "overageRatePence": 100_00},
+	})
+	w.expect("still December", at(priya.get("/api/agreements/"+next), "invoicedFrom"), "2026-12")
+	w.expect("nothing to close", at(priya.get("/api/month-end"), "items"), []obj{})
+}
+
+// The other terms are compared with what was charged here, and with the terms
+// as agreed for the months that were invoiced elsewhere.
+func TestOtherTermsForMonthsInvoicedElsewhere(t *testing.T) {
+	w := newWorld(t, "2027-01-04")
+	priya := w.admin()
+	agreement, project := harbour(priya, obj{"start": "2026-10-01", "invoicedFrom": "2026-12", "kind": "monthly"})
+	for _, day := range []string{"2026-10-05", "2026-11-05", "2026-12-04"} {
+		priya.add("/api/time", entry(project, day, 720))
+	}
+	path := "/api/agreements/" + agreement
+	in := closing("2026-12", 720, 120)
+	in["waiveMinutes"], in["reason"] = 60, "Our delay"
+	priya.call("POST", path+"/close", in, 200)
+	out := priya.call("POST", path+"/replay", obj{}, 200)
+	w.expect("up to", at(out, "elsewhere"), "2026-11")
+	w.expect("less the waiver", at(out, "charged"), obj{"to": "2026-12", "billedPence": 3500_00, "agreedPence": 3600_00})
+	f := priya.excel("/api/reports/export.xlsx?from=2026-10-01&to=2026-12-31")
+	rows := table(t, f, "Agreements")
+	w.expect("the file says so", []string{rows[0][12], rows[1][12]}, []string{"Months left out, invoiced elsewhere", "2"})
 }
 
 // What was waived is offered again when a month is opened and closed again.
@@ -95,4 +238,23 @@ func TestCombinedMonthsAreInOrder(t *testing.T) {
 		got = append(got, at(p, "name").(string)+" "+at(p, "month").(string))
 	}
 	w.expect("months", got, []string{"Support 2026-01", "Support 2026-02", "Support 2026-03", "Care 2026-01"})
+}
+
+// Nothing is left to ask, or to warn of, about hours that were settled
+// elsewhere.
+func TestNothingMoreAboutPeriodsInvoicedElsewhere(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.admin()
+	agreement, project, _, rhea := withPortal(priya, obj{"kind": "monthly"})
+	path := "/api/agreements/" + agreement
+	priya.add(path+"/extra", asking(8))
+	w.expect("asked", at(rhea.get("/api/portal/home"), "requests", 0, "status"), "waiting")
+	priya.call("PUT", path+"/invoiced-from", obj{"month": "2026-02"}, 204)
+	w.expect("withdrawn", at(priya.get(path), "requests", 0, "status"), "withdrawn")
+
+	smtp := priya.mail(obj{"staffAlerts": true})
+	w.wait(6*time.Minute, smtp)
+	priya.add("/api/time", entry(project, "2026-01-05", 720))
+	w.wait(6*time.Minute, smtp)
+	w.expect("no alert", len(w.wait(16*time.Minute, smtp)), 0)
 }

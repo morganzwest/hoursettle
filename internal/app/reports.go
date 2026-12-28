@@ -319,9 +319,10 @@ type AgreementResult struct {
 	Billed     billing.Minutes  `json:"billedMinutes"` // over, and charged
 	Waived     billing.Minutes  `json:"waivedMinutes"`
 	Fees       billing.Pence    `json:"feesPence"`
-	Extra      billing.Pence    `json:"extraPence"`   // charges for hours over
-	PerHour    *billing.Pence   `json:"perHourPence"` // everything charged, for each hour worked
-	Open       int              `json:"openMonths"`   // not closed yet, so not final
+	Extra      billing.Pence    `json:"extraPence"`      // charges for hours over
+	PerHour    *billing.Pence   `json:"perHourPence"`    // everything charged, for each hour worked
+	Open       int              `json:"openMonths"`      // not closed yet, so not final
+	Elsewhere  int              `json:"elsewhereMonths"` // invoiced somewhere else, so left out
 	Months     []AgreementMonth `json:"months"`
 }
 
@@ -444,6 +445,7 @@ func (a *App) ReportAgreements(ctx context.Context, f TimeFilter) (AgreementRepo
 				}
 				if l.agreement().Elsewhere(m.Month) {
 					out.Elsewhere = true // there is nothing to compare its hours with
+					r.Elsewhere++
 					continue
 				}
 				line := AgreementMonth{

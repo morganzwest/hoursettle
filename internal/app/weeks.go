@@ -741,15 +741,15 @@ func personWeek(person int64, name string, first time.Time, status string) Perso
 	return PersonWeek{WeekRef{part.First, part.Last, status}, person, name}
 }
 
-// unapproved lists the weeks with time in an agreement's month that nobody has
-// approved, and whether that stops the month from closing.
-func (a *App) unapproved(ctx context.Context, q *store.Queries, agreement int64, m billing.Month) ([]PersonWeek, bool, error) {
+// unapproved lists the weeks with time in some of an agreement's months that
+// nobody has approved, and whether that stops the last of them from closing.
+func (a *App) unapproved(ctx context.Context, q *store.Queries, agreement int64, first, last billing.Month) ([]PersonWeek, bool, error) {
 	out := []PersonWeek{}
 	s, err := q.GetTimeSettings(ctx)
 	if err != nil || s.Approval == approvalOff {
 		return out, false, err
 	}
-	rows, err := q.ListUnapproved(ctx, store.ListUnapprovedParams{AgreementID: &agreement, Month: m.First().Time(), Starts: s.ApprovalFrom})
+	rows, err := q.ListUnapproved(ctx, store.ListUnapprovedParams{AgreementID: &agreement, FirstMonth: first.First().Time(), LastMonth: last.First().Time(), Starts: s.ApprovalFrom})
 	for _, r := range rows {
 		out = append(out, personWeek(r.UserID, r.Name, r.FirstDay, r.Status))
 	}
@@ -766,10 +766,10 @@ func (a *App) checkMonths(ctx context.Context, items []MonthEndItem) error {
 	byAgreement := map[int64]*MonthEndItem{}
 	for i := range items {
 		item := &items[i]
-		if item.Unapproved, item.Blocked, err = a.unapproved(ctx, a.q, item.Agreement.ID, item.Month); err != nil {
+		if item.Unapproved, item.Blocked, err = a.unapproved(ctx, a.q, item.Agreement.ID, item.settlesFrom, item.Month); err != nil {
 			return err
 		}
-		first, last := item.Month.First().Time(), item.Month.Last().Time()
+		first, last := item.settlesFrom.First().Time(), item.Month.Last().Time()
 		for _, start := range []time.Time{item.Agreement.Start.Time(), s.ApprovalFrom} {
 			if start.After(first) {
 				first = start

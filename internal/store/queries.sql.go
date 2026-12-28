@@ -2082,17 +2082,17 @@ func (q *Queries) DeletePasskeysOf(ctx context.Context, userID int64) error {
 	return err
 }
 
-const deletePeriod = `-- name: DeletePeriod :exec
-DELETE FROM periods WHERE agreement_id = $1 AND month = $2
+const deletePeriodsFrom = `-- name: DeletePeriodsFrom :exec
+DELETE FROM periods WHERE agreement_id = $1 AND month >= $2
 `
 
-type DeletePeriodParams struct {
+type DeletePeriodsFromParams struct {
 	AgreementID int64
 	Month       time.Time
 }
 
-func (q *Queries) DeletePeriod(ctx context.Context, arg DeletePeriodParams) error {
-	_, err := q.db.Exec(ctx, deletePeriod, arg.AgreementID, arg.Month)
+func (q *Queries) DeletePeriodsFrom(ctx context.Context, arg DeletePeriodsFromParams) error {
+	_, err := q.db.Exec(ctx, deletePeriodsFrom, arg.AgreementID, arg.Month)
 	return err
 }
 
@@ -3275,7 +3275,7 @@ func (q *Queries) GetTeam(ctx context.Context, id int64) (Team, error) {
 }
 
 const getTime = `-- name: GetTime :one
-SELECT id, user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, created_at, import_id, import_key FROM time_entries WHERE id = $1
+SELECT id, user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, created_at, import_id, import_key, billed_for FROM time_entries WHERE id = $1
 `
 
 // Lock its owner first, then its agreement. An agreement that ends can move the
@@ -3295,6 +3295,7 @@ func (q *Queries) GetTime(ctx context.Context, id int64) (TimeEntry, error) {
 		&i.CreatedAt,
 		&i.ImportID,
 		&i.ImportKey,
+		&i.BilledFor,
 	)
 	return i, err
 }
@@ -3601,13 +3602,13 @@ func (q *Queries) ImportIsLocked(ctx context.Context, importID *int64) (bool, er
 }
 
 const importTime = `-- name: ImportTime :exec
-INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key)
+INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key, billed_for)
 SELECT x.user_id, x.project_id, nullif(x.agreement_id, 0), x.worked_on, date_trunc('month', x.worked_on)::date, x.minutes, x.description,
-    $1::bigint, x.key
+    $1::bigint, x.key, nullif(x.billed_for, 0)
 FROM (SELECT unnest($2::bigint[]) AS user_id, unnest($3::bigint[]) AS project_id,
     unnest($4::bigint[]) AS agreement_id, unnest($5::date[]) AS worked_on,
     unnest($6::bigint[]) AS minutes, unnest($7::text[]) AS description,
-    unnest($8::bytea[]) AS key) x
+    unnest($8::bytea[]) AS key, unnest($9::bigint[]) AS billed_for) x
 `
 
 type ImportTimeParams struct {
@@ -3619,6 +3620,7 @@ type ImportTimeParams struct {
 	Minutes      []int64
 	Descriptions []string
 	Keys         [][]byte
+	BilledFor    []int64
 }
 
 // An agreement of 0 means none.
@@ -3632,6 +3634,7 @@ func (q *Queries) ImportTime(ctx context.Context, arg ImportTimeParams) error {
 		arg.Minutes,
 		arg.Descriptions,
 		arg.Keys,
+		arg.BilledFor,
 	)
 	return err
 }
@@ -6638,7 +6641,7 @@ func (q *Queries) ListTerms(ctx context.Context, ids []int64) ([]AgreementTerm, 
 
 const listTime = `-- name: ListTime :many
 
-SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, u.name AS user_name, p.name AS project_name, coalesce(c.name, '') AS client_name, p.client_id,
+SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, t.billed_for, u.name AS user_name, p.name AS project_name, coalesce(c.name, '') AS client_name, p.client_id,
     coalesce(a.name, '') AS agreement_name,
     EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in) AS locked
 FROM time_entries t
@@ -6680,6 +6683,7 @@ type ListTimeRow struct {
 	CreatedAt     time.Time
 	ImportID      *int64
 	ImportKey     []byte
+	BilledFor     *int64
 	UserName      string
 	ProjectName   string
 	ClientName    string
@@ -6719,6 +6723,7 @@ func (q *Queries) ListTime(ctx context.Context, arg ListTimeParams) ([]ListTimeR
 			&i.CreatedAt,
 			&i.ImportID,
 			&i.ImportKey,
+			&i.BilledFor,
 			&i.UserName,
 			&i.ProjectName,
 			&i.ClientName,
@@ -6736,21 +6741,22 @@ func (q *Queries) ListTime(ctx context.Context, arg ListTimeParams) ([]ListTimeR
 	return items, nil
 }
 
-const listTimeForMonth = `-- name: ListTimeForMonth :many
-SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, u.name AS user_name, p.name AS project_name
+const listTimeForMonths = `-- name: ListTimeForMonths :many
+SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, t.billed_for, u.name AS user_name, p.name AS project_name
 FROM time_entries t
 JOIN users u ON u.id = t.user_id
 JOIN projects p ON p.id = t.project_id
-WHERE t.agreement_id = $1 AND t.counts_in = $2
+WHERE t.agreement_id = $1 AND t.counts_in BETWEEN $2::date AND $3::date
 ORDER BY t.worked_on, t.id
 `
 
-type ListTimeForMonthParams struct {
+type ListTimeForMonthsParams struct {
 	AgreementID *int64
-	CountsIn    time.Time
+	FirstMonth  time.Time
+	LastMonth   time.Time
 }
 
-type ListTimeForMonthRow struct {
+type ListTimeForMonthsRow struct {
 	ID          int64
 	UserID      int64
 	ProjectID   int64
@@ -6762,19 +6768,20 @@ type ListTimeForMonthRow struct {
 	CreatedAt   time.Time
 	ImportID    *int64
 	ImportKey   []byte
+	BilledFor   *int64
 	UserName    string
 	ProjectName string
 }
 
-func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthParams) ([]ListTimeForMonthRow, error) {
-	rows, err := q.db.Query(ctx, listTimeForMonth, arg.AgreementID, arg.CountsIn)
+func (q *Queries) ListTimeForMonths(ctx context.Context, arg ListTimeForMonthsParams) ([]ListTimeForMonthsRow, error) {
+	rows, err := q.db.Query(ctx, listTimeForMonths, arg.AgreementID, arg.FirstMonth, arg.LastMonth)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListTimeForMonthRow{}
+	items := []ListTimeForMonthsRow{}
 	for rows.Next() {
-		var i ListTimeForMonthRow
+		var i ListTimeForMonthsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,
@@ -6787,6 +6794,7 @@ func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthPara
 			&i.CreatedAt,
 			&i.ImportID,
 			&i.ImportKey,
+			&i.BilledFor,
 			&i.UserName,
 			&i.ProjectName,
 		); err != nil {
@@ -6882,14 +6890,15 @@ FROM time_entries t
 JOIN users u ON u.id = t.user_id
 CROSS JOIN LATERAL (SELECT greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day) w
 LEFT JOIN timesheets s ON s.user_id = t.user_id AND s.first_day = w.first_day
-WHERE t.agreement_id = $1 AND t.counts_in = $2
-  AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= $3::date)
+WHERE t.agreement_id = $1 AND t.counts_in BETWEEN $2::date AND $3::date
+  AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= $4::date)
 ORDER BY 3, 2, 1
 `
 
 type ListUnapprovedParams struct {
 	AgreementID *int64
-	Month       time.Time
+	FirstMonth  time.Time
+	LastMonth   time.Time
 	Starts      time.Time
 }
 
@@ -6902,7 +6911,12 @@ type ListUnapprovedRow struct {
 
 // Weeks with time that counts in a month and is not approved.
 func (q *Queries) ListUnapproved(ctx context.Context, arg ListUnapprovedParams) ([]ListUnapprovedRow, error) {
-	rows, err := q.db.Query(ctx, listUnapproved, arg.AgreementID, arg.Month, arg.Starts)
+	rows, err := q.db.Query(ctx, listUnapproved,
+		arg.AgreementID,
+		arg.FirstMonth,
+		arg.LastMonth,
+		arg.Starts,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -8353,6 +8367,45 @@ func (q *Queries) PaymentsUndone(ctx context.Context, invoiceID *int64) (bool, e
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const placeBilledTime = `-- name: PlaceBilledTime :one
+WITH changed AS (
+    UPDATE time_entries SET agreement_id = CASE WHEN worked_on < $1::date THEN billed_for END,
+        counts_in = date_trunc('month', worked_on)::date
+    WHERE billed_for = $2::bigint AND worked_on BETWEEN $3::date AND coalesce($4::date, 'infinity')
+      AND (agreement_id IS NOT NULL) <> (worked_on < $1::date)
+    RETURNING minutes, agreement_id
+)
+SELECT coalesce(sum(minutes) FILTER (WHERE agreement_id IS NOT NULL), 0)::bigint AS added,
+    coalesce(sum(minutes) FILTER (WHERE agreement_id IS NULL), 0)::bigint AS removed
+FROM changed
+`
+
+type PlaceBilledTimeParams struct {
+	InvoicedFrom time.Time
+	ID           int64
+	FirstDay     time.Time
+	LastDay      *time.Time
+}
+
+type PlaceBilledTimeRow struct {
+	Added   int64
+	Removed int64
+}
+
+// Time that was imported as already billed counts in months before the first
+// that is invoiced here, and in no others. None of them may be closed.
+func (q *Queries) PlaceBilledTime(ctx context.Context, arg PlaceBilledTimeParams) (PlaceBilledTimeRow, error) {
+	row := q.db.QueryRow(ctx, placeBilledTime,
+		arg.InvoicedFrom,
+		arg.ID,
+		arg.FirstDay,
+		arg.LastDay,
+	)
+	var i PlaceBilledTimeRow
+	err := row.Scan(&i.Added, &i.Removed)
+	return i, err
 }
 
 const portalMonths = `-- name: PortalMonths :many
@@ -10266,7 +10319,8 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (int64, 
 
 const updateTime = `-- name: UpdateTime :exec
 UPDATE time_entries SET project_id = $2, agreement_id = $3, worked_on = $4, counts_in = $5, minutes = $6,
-    description = $7
+    description = $7,
+    billed_for = CASE WHEN project_id = $2 AND agreement_id IS NOT DISTINCT FROM $3 AND worked_on = $4 THEN billed_for END
 WHERE id = $1
 `
 

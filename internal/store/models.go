@@ -586,6 +586,7 @@ type TimeEntry struct {
 	CreatedAt   time.Time
 	ImportID    *int64
 	ImportKey   []byte
+	BilledFor   *int64
 }
 
 type TimeSetting struct {

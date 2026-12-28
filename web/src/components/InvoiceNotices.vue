@@ -39,6 +39,10 @@ const most = 5 // links in one of them
 const open = ref(false)
 const shown = computed(() => (open.value || all.value.length <= few ? all.value : all.value.slice(0, few)))
 const isPayment = (n: Notice | Payment): n is Payment => 'amountPence' in n
+const act = async (n: Notice) => {
+  await n.act?.()
+  keepFocus() // the button may have done its job, and gone
+}
 const settled = async () => {
   await paying.reload()
   keepFocus()
@@ -55,7 +59,7 @@ const settled = async () => {
       <div v-else class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2">
         <p class="min-w-0 flex-1 basis-60" :class="{ 'text-destructive': n.bad }">{{ n.text }}<template v-if="n.links"><template v-for="(l, i) in n.links.slice(0, most)" :key="l.id">{{ i ? ', ' : ' ' }}<RouterLink :to="`/invoices/${l.id}`" class="font-medium underline underline-offset-4">{{ invoiceNumber(l.number) }}</RouterLink></template>{{ n.links.length > most ? ` and ${n.links.length - most} more` : '' }}.</template></p>
         <Button v-if="n.to" variant="outline" size="sm" as-child><RouterLink :to="n.to">{{ n.label }}</RouterLink></Button>
-        <Button v-else-if="n.act" variant="outline" size="sm" @click="n.act()">{{ n.label }}</Button>
+        <Button v-else-if="n.act" variant="outline" size="sm" @click="act(n)">{{ n.label }}</Button>
       </div>
     </template>
     <Button v-if="all.length > few" variant="ghost" size="sm" class="my-0.5 ml-0.5" :aria-expanded="open" @click="open = !open">{{ open ? 'Show fewer' : `${all.length - few} more` }}<ChevronDownIcon class="transition-transform" :class="{ 'rotate-180': open }" /></Button>

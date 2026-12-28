@@ -7,7 +7,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { DialogFooter } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useAction, useLoad, useWatching } from '../api'
+import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import { mediumDate } from '../format'
 import { can, session } from '../session'
 import type { Client, ClientPortal, Contact, PortalView } from '../types'
@@ -36,9 +36,13 @@ watch(portal, (p, before) => {
 })
 const { busy, error, run } = useAction()
 const save = async () => {
-  if (!(await run(() => api.put(path, wanted.value)))) return
-  await reload()
-  toast.success('Portal saved')
+  if (await run(() => api.put(path, wanted.value))) {
+    await reload()
+    toast.success('Portal saved')
+  } else {
+    toast.error(error.value) // on a phone the note is out of sight
+  }
+  keepFocus()
 }
 
 const inviting = ref(false)

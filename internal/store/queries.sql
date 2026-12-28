@@ -238,12 +238,12 @@ WHERE t.worked_on BETWEEN sqlc.arg(from_date) AND sqlc.arg(to_date)
   AND (sqlc.narg(billable)::boolean IS NULL OR (t.agreement_id IS NOT NULL) = sqlc.narg(billable))
 ORDER BY t.worked_on DESC, t.id DESC;
 
--- name: ListTimeForMonth :many
+-- name: ListTimeForMonths :many
 SELECT t.*, u.name AS user_name, p.name AS project_name
 FROM time_entries t
 JOIN users u ON u.id = t.user_id
 JOIN projects p ON p.id = t.project_id
-WHERE t.agreement_id = $1 AND t.counts_in = $2
+WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in BETWEEN sqlc.arg(first_month)::date AND sqlc.arg(last_month)::date
 ORDER BY t.worked_on, t.id;
 
 -- Lock its owner first, then its agreement. An agreement that ends can move the
@@ -257,8 +257,23 @@ VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
 
 -- name: UpdateTime :exec
 UPDATE time_entries SET project_id = $2, agreement_id = $3, worked_on = $4, counts_in = $5, minutes = $6,
-    description = $7
+    description = $7,
+    billed_for = CASE WHEN project_id = $2 AND agreement_id IS NOT DISTINCT FROM $3 AND worked_on = $4 THEN billed_for END
 WHERE id = $1;
+
+-- Time that was imported as already billed counts in months before the first
+-- that is invoiced here, and in no others. None of them may be closed.
+-- name: PlaceBilledTime :one
+WITH changed AS (
+    UPDATE time_entries SET agreement_id = CASE WHEN worked_on < sqlc.arg(invoiced_from)::date THEN billed_for END,
+        counts_in = date_trunc('month', worked_on)::date
+    WHERE billed_for = sqlc.arg(id)::bigint AND worked_on BETWEEN sqlc.arg(first_day)::date AND coalesce(sqlc.narg(last_day)::date, 'infinity')
+      AND (agreement_id IS NOT NULL) <> (worked_on < sqlc.arg(invoiced_from)::date)
+    RETURNING minutes, agreement_id
+)
+SELECT coalesce(sum(minutes) FILTER (WHERE agreement_id IS NOT NULL), 0)::bigint AS added,
+    coalesce(sum(minutes) FILTER (WHERE agreement_id IS NULL), 0)::bigint AS removed
+FROM changed;
 
 -- name: DeleteTime :exec
 DELETE FROM time_entries WHERE id = $1;
@@ -273,8 +288,8 @@ WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) GROUP BY agreement_id;
 INSERT INTO periods (agreement_id, month, fee_pence, allowed_minutes, used_minutes, balance_minutes, closed_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7);
 
--- name: DeletePeriod :exec
-DELETE FROM periods WHERE agreement_id = $1 AND month = $2;
+-- name: DeletePeriodsFrom :exec
+DELETE FROM periods WHERE agreement_id = $1 AND month >= $2;
 
 -- name: KeepWaiver :exec
 INSERT INTO past_waivers (agreement_id, month, minutes, reason)
@@ -1467,7 +1482,7 @@ FROM time_entries t
 JOIN users u ON u.id = t.user_id
 CROSS JOIN LATERAL (SELECT greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day) w
 LEFT JOIN timesheets s ON s.user_id = t.user_id AND s.first_day = w.first_day
-WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in = sqlc.arg(month)
+WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in BETWEEN sqlc.arg(first_month)::date AND sqlc.arg(last_month)::date
   AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= sqlc.arg(starts)::date)
 ORDER BY 3, 2, 1;
 
@@ -1658,13 +1673,13 @@ FROM (SELECT unnest(sqlc.arg(ids)::bigint[]) AS id, unnest(sqlc.arg(keys)::bytea
 
 -- An agreement of 0 means none.
 -- name: ImportTime :exec
-INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key)
+INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key, billed_for)
 SELECT x.user_id, x.project_id, nullif(x.agreement_id, 0), x.worked_on, date_trunc('month', x.worked_on)::date, x.minutes, x.description,
-    sqlc.arg(import_id)::bigint, x.key
+    sqlc.arg(import_id)::bigint, x.key, nullif(x.billed_for, 0)
 FROM (SELECT unnest(sqlc.arg(users)::bigint[]) AS user_id, unnest(sqlc.arg(projects)::bigint[]) AS project_id,
     unnest(sqlc.arg(agreements)::bigint[]) AS agreement_id, unnest(sqlc.arg(days)::date[]) AS worked_on,
     unnest(sqlc.arg(minutes)::bigint[]) AS minutes, unnest(sqlc.arg(descriptions)::text[]) AS description,
-    unnest(sqlc.arg(keys)::bytea[]) AS key) x;
+    unnest(sqlc.arg(keys)::bytea[]) AS key, unnest(sqlc.arg(billed_for)::bigint[]) AS billed_for) x;
 
 -- Connections: API keys
 

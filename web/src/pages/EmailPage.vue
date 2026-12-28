@@ -39,7 +39,7 @@ const { data: panel, error: loadError, reload } = useLoad(async () => {
   saved.value = JSON.stringify(body())
   return p
 })
-const changed = computed(() => JSON.stringify(body()) !== saved.value)
+const changed = computed(() => !!panel.value && JSON.stringify(body()) !== saved.value)
 /** The saved password is only for the server it was entered for. */
 const again = computed(() => !!panel.value?.hasPassword && (['host', 'port', 'security', 'username'] as const).some((k) => String(form[k]) !== String(panel.value![k])))
 

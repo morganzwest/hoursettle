@@ -89,12 +89,12 @@ Time. `countsIn` is the month it is billed in. `locked` means that month is clos
 }
 ```
 
-An agreement. `kind` is `payg`, `retainer`, `monthly`, `rollover`, `averaged`, `fixed` or `prepaid`. `lastClosedMonth` is `null` if none is. `fixedFeePence` is only for `fixed`. `terms` are its figures from a date onwards.
+An agreement. `kind` is `payg`, `retainer`, `monthly`, `rollover`, `averaged`, `fixed` or `prepaid`. `lastClosedMonth` is `null` if none is. `invoicedFromMonth` is the first month invoiced here, for one that was running before, or `null`. `fixedFeePence` is only for `fixed`. `terms` are its figures from a date onwards.
 
 ```json
 {
   "id": 5, "clientId": 4, "name": "Care plan", "kind": "monthly", "start": "2026-07-01", "end": null,
-  "lastClosedMonth": "2026-11", "fixedFeePence": null,
+  "lastClosedMonth": "2026-11", "invoicedFromMonth": null, "fixedFeePence": null,
   "terms": [{ "from": "2026-07-01", "monthlyFeePence": 76000, "allowanceMinutes": 480, "overageRatePence": 9500 }],
   "prepaid": null
 }
@@ -105,7 +105,7 @@ One with prepaid hours has no months to close and no terms, so `lastClosedMonth`
 ```json
 {
   "id": 9, "clientId": 7, "name": "Support hours", "kind": "prepaid", "start": "2026-10-01", "end": null,
-  "lastClosedMonth": null, "fixedFeePence": null, "terms": [],
+  "lastClosedMonth": null, "invoicedFromMonth": null, "fixedFeePence": null, "terms": [],
   "prepaid": {
     "leftMinutes": 1230,
     "topUps": [{ "from": "2026-10-01", "until": "2027-09-30", "minutes": 3000, "leftMinutes": 1230, "pricePence": 400000, "invoiceId": 31 }]

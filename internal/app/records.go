@@ -506,6 +506,10 @@ func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, i
 	if end != nil && in.WorkedOn.After(*end) {
 		return nil, month, invalid("The agreement ended on %s. Log later time as not billable.", formatDate(*end))
 	}
+	if m := in.WorkedOn.In(); l.closed(m) && l.agreement().Elsewhere(m) {
+		// It would count in a later month, and be charged for there.
+		return nil, month, conflict("%s was invoiced elsewhere, and is closed. Log this as not billable, or ask a manager to reopen %s first.", formatMonth(m), formatMonth(monthOf(*l.row.InvoicedFrom)))
+	}
 	if l.lastClosed != nil {
 		month = billing.CountingMonth(in.WorkedOn, *l.lastClosed)
 	}

@@ -505,6 +505,8 @@ export interface Replay {
   other: ReplaySide | null
   /** What was charged up to the last closed period, and what the agreed terms come to for the same months, if that differs. */
   charged: { to: string; billedPence: number; agreedPence: number } | null
+  /** The last month that was invoiced elsewhere, if any was. */
+  elsewhere?: string
   /** The last month of the last closed period, if any is. */
   closed: string | null
   /** Taken off the invoices for these months, and in none of the figures. */
@@ -558,6 +560,8 @@ export interface MonthEndItem {
   blocked: boolean
   /** What was waived when it was last closed. */
   waivedBefore?: { minutes: number; reason: string }
+  /** Months invoiced elsewhere that have no time, though they make a difference here. */
+  empty?: { first: string; last: string; allowedMinutes: number }
 }
 
 export interface MonthEnd {
@@ -1208,6 +1212,8 @@ export interface ImportPreview {
   willBill: { id: number; agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
   /** Billed already, but under agreements that would still invoice those months. */
   willAsk: { id: number; agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
+  /** From closed months that were invoiced elsewhere, so it does not count. */
+  tooLate: ImportPreview['willAsk']
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number

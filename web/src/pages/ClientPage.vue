@@ -110,7 +110,8 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
   <ErrorNote :message="error" />
   <PageLoading v-if="!c && !error" />
   <template v-if="c">
-    <Tabs v-model="tab">
+    <!-- Moving between tabs with the arrow keys does not open them, as one can ask about changes first. -->
+    <Tabs v-model="tab" activation-mode="manual">
       <div class="mb-1 flex max-w-full flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div class="max-w-full overflow-x-auto"><TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -119,7 +120,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
           <TabsTrigger v-if="c.invoices" value="invoices">Invoices {{ c.invoices.length }}</TabsTrigger>
           <TabsTrigger v-if="billing" value="portal">Portal</TabsTrigger>
         </TabsList></div>
-        <p class="text-sm text-muted-foreground">{{ details }}</p>
+        <p class="min-w-0 text-sm wrap-anywhere text-muted-foreground">{{ details }}</p>
       </div>
 
       <TabsContent value="overview" class="grid items-start gap-3 lg:grid-cols-3">

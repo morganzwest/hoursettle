@@ -215,7 +215,7 @@ watch(discarding, (now) => now || keepPlace())
       </template>
       <Button v-else-if="loadError" variant="ghost" size="sm" aria-label="The timer could not be loaded. Try again" :title="loadError" @click="reload()"><TriangleAlertIcon /><span class="max-md:hidden">Timer unavailable</span></Button>
       <PopoverTrigger v-else as-child>
-        <Button variant="ghost" size="sm" aria-label="Start the timer" title="Start the timer" :aria-disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
+        <Button variant="ghost" size="sm" aria-label="Start timer" title="Start timer" :aria-disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
       </PopoverTrigger>
       <PopoverContent align="end" :collision-padding="12" class="max-h-(--reka-popover-content-available-height) w-88 max-w-[calc(100vw-1.5rem)] overflow-y-auto" @open-auto-focus="(e) => { if (timer) { e.preventDefault(); void focusNext() } }">
         <form v-if="timer" ref="panel" class="space-y-3.5" @submit.prevent="add">

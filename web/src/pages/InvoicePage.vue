@@ -137,13 +137,13 @@ const actions = computed<[string, () => unknown][]>(() => {
         <DropdownMenuItem v-for="[label, act] in actions.slice(0, -1)" :key="label" :disabled="busy" @select="act()">{{ label }}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    <Button v-for="([label, act], i) in actions" :key="label" :variant="i === actions.length - 1 && inv?.status !== 'paid' && inv?.status !== 'void' ? 'default' : 'outline'" :class="{ 'max-sm:hidden': i < actions.length - 1 }" :disabled="busy || (label === 'Issue invoice' && !!inv?.problem)" @click="act()">{{ label }}</Button>
+    <Button v-for="([label, act], i) in actions" :key="label" :variant="i === actions.length - 1 && inv?.status !== 'paid' && inv?.status !== 'void' ? 'default' : 'outline'" :class="{ 'max-sm:hidden': i < actions.length - 1 }" :disabled="busy || (label === 'Issue invoice' && (!!inv?.problem || !emails))" @click="act()">{{ label }}</Button>
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mx-auto mb-3 max-w-3xl print:hidden" />
   <PageLoading v-if="!inv && !loadError" class="mx-auto max-w-3xl" />
   <template v-if="inv">
     <div v-if="data?.absent.length" class="mx-auto mb-3 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm print:hidden">
-      <p class="text-destructive">Could not load {{ listed(data.absent) }}, so something may be missing here.</p>
+      <p class="text-destructive">Could not load {{ listed(data.absent) }}, so {{ inv.status === 'draft' && !emails ? 'it cannot be issued yet' : 'something may be missing here' }}.</p>
       <Button variant="outline" size="sm" @click="reload">Try again</Button>
     </div>
     <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" :lacks="lacks" @changed="redrawn" />

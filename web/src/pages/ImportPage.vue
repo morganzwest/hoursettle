@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { DownloadIcon, FileUpIcon } from '@lucide/vue'
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -26,7 +27,7 @@ const kinds: Record<ImportKind, { label: string; columns: string; more: string }
 }
 const biggest = 5 * 1024 * 1024
 
-const kind = ref<ImportKind>('clients')
+const kind = ref<ImportKind>(useRoute().query.kind === 'time' ? 'time' : 'clients')
 /** Read once, so that changing the file on disk cannot change what is saved. */
 const file = ref<{ name: string; body: Blob }>()
 const options = reactive({ notBillable: false, billedTo: '', addPeople: false })
@@ -45,6 +46,7 @@ const path = (what: string, more: Record<string, string> = {}) =>
 const oldTime = computed(() => {
   const all = preview.value?.willBill ?? []
   const boxes: [string, string, typeof all][] = [
+    ['Some hours will not count yet', 'They are from months that were invoiced elsewhere, which are closed. To count them, reopen the first month invoiced here. You can do that after saving this.', preview.value?.tooLate ?? []],
     ['Some of this will be billed', 'It is billable, and from months that have finished but are not closed. If it has been billed already, say so above.', all.filter((b) => !b.prepaid)],
     ['Some of this uses up prepaid hours', 'It is billable, and from months that have finished. It comes off what they have bought, whichever day you choose above.', all.filter((b) => b.prepaid)],
   ]
@@ -223,7 +225,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         />
         <div v-if="preview.willAsk.length" class="rounded-lg border px-3 py-2">
           <p class="font-medium">These agreements would still be invoiced for those months</p>
-          <p class="text-muted-foreground">The fee, and any other time over, of a month that is not closed is still charged. If the whole month was invoiced already, set the first month to invoice here, then choose the file again.</p>
+          <p class="text-muted-foreground">The fee, and any other time over, of a month that is not closed is still charged. If the whole month was invoiced already, set the first month to invoice here, before or after you save this. The hours then count towards the agreement.</p>
           <ul class="mt-1">
             <li v-for="b in preview.willAsk" :key="b.id" class="wrap-anywhere"><RouterLink :to="`/agreements/${b.id}?invoicing`" class="underline underline-offset-4">{{ b.agreement }}</RouterLink>: {{ b.from === b.to ? longMonth(b.from) : `${longMonth(b.from)} to ${longMonth(b.to)}` }}</li>
           </ul>

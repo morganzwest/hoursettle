@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { guards, isGoing } from '../leaving'
 import ConfirmDialog from './ConfirmDialog.vue'
 
 // Asks before leaving a form with changes that are not saved.
@@ -15,9 +16,15 @@ const ask = () => {
 }
 onBeforeRouteLeave(ask)
 onBeforeRouteUpdate(ask) // such as to another tab of the page
-const unload = (e: BeforeUnloadEvent) => props.changed && e.preventDefault()
-onMounted(() => addEventListener('beforeunload', unload))
-onBeforeUnmount(() => removeEventListener('beforeunload', unload))
+const unload = (e: BeforeUnloadEvent) => props.changed && !isGoing() && e.preventDefault()
+onMounted(() => {
+  addEventListener('beforeunload', unload)
+  guards.add(ask)
+})
+onBeforeUnmount(() => {
+  removeEventListener('beforeunload', unload)
+  guards.delete(ask)
+})
 </script>
 
 <template>

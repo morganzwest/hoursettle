@@ -50,8 +50,41 @@ type MonthEndItem struct {
 
 	Requests []ExtraRequest `json:"requests"` // for extra hours in this window, oldest first
 
+	// Empty is the months that were invoiced elsewhere and have no time, though
+	// what they come to is part of this.
+	Empty *EmptyMonths `json:"empty,omitempty"`
+
 	// WaivedBefore is what was waived when it was last closed.
 	WaivedBefore *Waiver `json:"waivedBefore,omitempty"`
+
+	settlesFrom billing.Month
+}
+
+// EmptyMonths are months whose time may never have been brought in.
+type EmptyMonths struct {
+	First   billing.Month   `json:"first"`
+	Last    billing.Month   `json:"last"`
+	Allowed billing.Minutes `json:"allowedMinutes"` // all of which counts as unused
+}
+
+// empty finds the months without time that a close would settle or carry on
+// from, among those invoiced elsewhere.
+func (l *ledger) empty(windows []billing.Window) *EmptyMonths {
+	var out *EmptyMonths
+	from := l.settlesFrom(windows[len(windows)-1])
+	for _, w := range windows {
+		for _, m := range w.Months {
+			if m.Month.Before(from) || !l.agreement().Elsewhere(m.Month) || m.Used > 0 || m.Allowed == 0 {
+				continue
+			}
+			if out == nil {
+				out = &EmptyMonths{First: m.Month}
+			}
+			out.Last = m.Month
+			out.Allowed += m.Allowed
+		}
+	}
+	return out
 }
 
 // Waiver is time over that is not charged for.
@@ -138,10 +171,11 @@ func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 
 func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (MonthEndItem, error) {
 	item := MonthEndItem{Agreement: l.summary(), Month: m, Closed: l.closed(m), Time: []MonthTime{}, Unapproved: []PersonWeek{}, Unsubmitted: []PersonWeek{}}
-	w, _, err := l.month(m)
+	windows, err := l.settle(m)
 	if err != nil {
 		return item, err
 	}
+	w := windows[len(windows)-1]
 	item.Window = l.view(w)
 	item.Line = item.Window.Months[len(item.Window.Months)-1]
 	here := slices.DeleteFunc(slices.Clone(l.requests), func(r store.ExtraRequest) bool {
@@ -173,11 +207,19 @@ func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (Mon
 			return item, err
 		}
 	}
-	rows, err := a.q.ListTimeForMonth(ctx, store.ListTimeForMonthParams{AgreementID: &l.row.ID, CountsIn: m.First().Time()})
+	first := m
+	if !item.Closed {
+		item.Empty, item.settlesFrom = l.empty(windows), l.settlesFrom(w)
+		// Months that were invoiced elsewhere are settled with it.
+		if first = l.firstOpen(); first.Before(w.First) {
+			first = w.First
+		}
+	}
+	rows, err := a.q.ListTimeForMonths(ctx, store.ListTimeForMonthsParams{AgreementID: &l.row.ID, FirstMonth: first.First().Time(), LastMonth: m.First().Time()})
 	for _, r := range rows {
 		worked := billing.DateOf(r.WorkedOn)
 		item.Time = append(item.Time, MonthTime{
-			r.ID, r.UserName, r.ProjectName, worked, billing.Minutes(r.Minutes), r.Description, worked.In() != m,
+			r.ID, r.UserName, r.ProjectName, worked, billing.Minutes(r.Minutes), r.Description, worked.In() != monthOf(r.CountsIn),
 		})
 	}
 	if err != nil || item.Closed {
@@ -244,7 +286,7 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 		if in.Waive > 0 && in.Reason == "" {
 			return invalid("Say why you are waiving this time.")
 		}
-		weeks, blocked, err := a.unapproved(ctx, q, agreementID, in.Month)
+		weeks, blocked, err := a.unapproved(ctx, q, agreementID, l.settlesFrom(w), in.Month)
 		if err != nil {
 			return err
 		}
@@ -267,6 +309,9 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 				}
 				if err := l.close(ctx, q, u, w, line, waive, reason); err != nil {
 					return err
+				}
+				if l.agreement().Elsewhere(line.Month) {
+					continue // that is not news to anybody
 				}
 				if err := a.announce(ctx, q, MonthClosed, about{Agreement: &agreementID, Month: &line.Month}); err != nil {
 					return err
@@ -354,7 +399,9 @@ func (l *ledger) statement(w billing.Window, waived billing.Minutes) *Statement 
 }
 
 // ReopenMonth undoes the latest close. Its draft invoice is deleted, or if
-// there is more to it than that month, keeps a place for it.
+// there is more to it than that month, keeps a place for it. The months that
+// were invoiced elsewhere were closed with the first that was not, and open with
+// it too.
 func (a *App) ReopenMonth(ctx context.Context, agreementID int64) error {
 	return a.changeHours(ctx, agreementID, func(q *store.Queries, l *ledger) error {
 		if l.lastClosed == nil {
@@ -367,13 +414,26 @@ func (a *App) ReopenMonth(ctx context.Context, agreementID int64) error {
 		if err := q.KeepWaiver(ctx, store.KeepWaiverParams{AgreementID: agreementID, Month: month}); err != nil {
 			return err
 		}
-		if err := q.DeletePeriod(ctx, store.DeletePeriodParams{AgreementID: agreementID, Month: month}); err != nil {
+		from, also := month, ""
+		if first := l.row.InvoicedFrom; first != nil && first.Equal(month) {
+			from, also = monthOf(l.row.StartDate).First().Time(), ", and the months before it that were invoiced elsewhere"
+		}
+		if err := q.DeletePeriodsFrom(ctx, store.DeletePeriodsFromParams{AgreementID: agreementID, Month: from}); err != nil {
 			return err
+		}
+		if also != "" {
+			then := *l
+			then.lastClosed = nil
+			moved, err := then.placeBilled(ctx, q) // it may have been imported since
+			if err != nil {
+				return err
+			}
+			also += moved
 		}
 		if err := a.announce(ctx, q, MonthReopened, about{Agreement: &agreementID, Month: l.lastClosed}); err != nil {
 			return err
 		}
-		return a.record(ctx, q, AreaBilling, "Reopened %s for %s", formatMonth(*l.lastClosed), l)
+		return a.record(ctx, q, AreaBilling, "Reopened %s for %s%s", formatMonth(*l.lastClosed), l, also)
 	})
 }
 

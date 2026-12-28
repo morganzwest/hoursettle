@@ -43,6 +43,9 @@ type Replay struct {
 	Other     *ReplaySide      `json:"other"`
 	// Charged is null if they were charged what the terms come to.
 	Charged *ReplayCharged `json:"charged"`
+	// Elsewhere is the last month that was invoiced elsewhere, if any was. What
+	// they were charged for those is not known.
+	Elsewhere *billing.Month `json:"elsewhere,omitempty"`
 	// Closed is the last month of the last period that is closed, if any is.
 	Closed *billing.Month `json:"closed"`
 	// Discounts were taken off the invoices for these months, and are in none
@@ -141,6 +144,9 @@ func (a *App) Replay(ctx context.Context, u User, id int64, in ReplayInput) (Rep
 		}
 	}
 	out.From, out.To = &from, &last
+	for m := from; !m.After(last) && agreement.Elsewhere(m); m = m.Add(1) {
+		out.Elsewhere = new(m)
+	}
 
 	agreed, err := billing.Replay(agreement, l.used, from, last)
 	if err != nil {
@@ -196,11 +202,9 @@ func (l *ledger) lastPeriod(from, last billing.Month) *billing.Month {
 }
 
 // charged compares what closed periods were charged with what the terms come
-// to. It is nil if that is the same.
+// to. It is nil if that is the same. What was invoiced elsewhere counts as the
+// terms have it.
 func (a *App) charged(ctx context.Context, l *ledger, from, to billing.Month) (*ReplayCharged, error) {
-	if l.agreement().Elsewhere(from) {
-		return nil, nil // nobody here knows
-	}
 	agreed, err := billing.Replay(l.agreement(), l.used, from, to)
 	if err != nil {
 		return nil, err
@@ -211,8 +215,13 @@ func (a *App) charged(ctx context.Context, l *ledger, from, to billing.Month) (*
 	}
 	out := &ReplayCharged{To: to, Billed: agreed.Fees, Agreed: agreed.Total()}
 	for _, s := range settlements {
-		if m := monthOf(s.Month); !m.Before(from) && !m.After(to) {
+		if m := monthOf(s.Month); !m.Before(from) && !m.After(to) && !l.agreement().Elsewhere(m) {
 			out.Billed += billing.Pence(s.AmountPence)
+		}
+	}
+	for _, m := range agreed.Months {
+		if l.agreement().Elsewhere(m.Month) {
+			out.Billed += m.Extra
 		}
 	}
 	if out.Billed == out.Agreed {

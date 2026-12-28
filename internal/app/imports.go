@@ -80,7 +80,10 @@ type ImportPreview struct {
 	WillBill   []ImportBill    `json:"willBill"`
 	// WillAsk is time that is marked as already billed, under agreements that
 	// would still invoice those months.
-	WillAsk     []ImportBill `json:"willAsk"`
+	WillAsk []ImportBill `json:"willAsk"`
+	// TooLate is time from months that were invoiced elsewhere, which would count
+	// if they had not been closed.
+	TooLate     []ImportBill `json:"tooLate"`
 	NewPeople   []string     `json:"newPeople"`
 	CanAdd      int          `json:"canAdd"`    // people missing who could be added
 	ToApprove   int          `json:"toApprove"` // the importer's own weeks that need approving after this
@@ -221,7 +224,7 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 	r := &reading{column: map[string]int{}, problems: map[string]int{}, shown: map[bool]int{}, check: sha256.New()}
 	r.out = &ImportPreview{
 		Kind: kind, File: file, Unused: []string{}, Problems: []ImportProblem{}, Columns: []string{}, Rows: []ImportRow{},
-		WillBill: []ImportBill{}, WillAsk: []ImportBill{}, NewPeople: []string{}, NewClients: []string{}, NewProjects: [][2]string{},
+		WillBill: []ImportBill{}, WillAsk: []ImportBill{}, TooLate: []ImportBill{}, NewPeople: []string{}, NewClients: []string{}, NewProjects: [][2]string{},
 	}
 	at := map[string]int{}
 	for i, h := range table.Headings {
@@ -701,6 +704,7 @@ type lineOfTime struct {
 	person      string
 	project     store.ListProjectsRow
 	agreement   int64 // what it is billed under, if it is billable
+	billedFor   int64 // what it was billed under already, or 0
 	day         billing.Date
 	minutes     billing.Minutes
 	description string
@@ -1046,7 +1050,12 @@ func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTi
 	return nil
 }
 
-// billable says why time cannot be billed any more, if it cannot.
+// covers reports whether an agreement runs on a day.
+func (l *ledger) covers(d billing.Date) bool {
+	return !d.Before(billing.DateOf(l.row.StartDate)) && (l.row.EndDate == nil || !d.After(billing.DateOf(*l.row.EndDate)))
+}
+
+// stillBills says why time cannot be billed any more, if it cannot.
 func (l *ledger) stillBills(d billing.Date) error {
 	start, end := billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate)
 	switch {
@@ -1108,7 +1117,7 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 	}
 
 	var add []*lineOfTime
-	keep, bills, asks := map[int64][]byte{}, map[int64]*ImportBill{}, map[int64]*ImportBill{}
+	keep, bills, asks, late := map[int64][]byte{}, map[int64]*ImportBill{}, map[int64]*ImportBill{}, map[int64]*ImportBill{}
 	for i, l := range lines {
 		c, existing := l.content(), imported[string(keys[i])]
 		if !existing && len(typed[c]) > 0 {
@@ -1130,11 +1139,17 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 				err = invalid("%s is not billed under an agreement. Choose one for it in Projects first, if this time is to be billed.", l.project.Name)
 				note = "The project has no agreement"
 			}
+			if billed := o.BilledTo != nil && !l.day.After(*o.BilledTo); billed && ledger != nil && hasMonths(ledger.row.Kind) && ledger.covers(l.day) {
+				l.billedFor = ledger.row.ID
+				if err != nil && ledger.agreement().Elsewhere(l.day.In()) {
+					among(late, ledger, l.day.In()).Minutes += l.minutes
+				}
+			}
 			switch {
 			// Hours that were bought are used up by it all the same, and those of
 			// months that were invoiced elsewhere count towards their period.
 			case o.BilledTo != nil && !l.day.After(*o.BilledTo) && (err != nil || ledger.row.Kind != Prepaid && !ledger.agreement().Elsewhere(l.day.In())):
-				if err == nil && hasMonths(ledger.row.Kind) {
+				if err == nil && hasMonths(ledger.row.Kind) && ledger.row.Kind != PayAsYouGo { // which has no fee
 					b := among(asks, ledger, l.day.In())
 					b.Minutes += l.minutes
 				}
@@ -1175,10 +1190,10 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 		if l.billable {
 			agreement = l.agreement
 		}
-		r.decide(l.line, existing, l.person, l.user, l.project.ID, agreement, l.day, l.minutes, l.description, l.nth)
+		r.decide(l.line, existing, l.person, l.user, l.project.ID, agreement, l.billedFor, l.day, l.minutes, l.description, l.nth)
 		r.show(l.line, existing, l.note, formatDate(l.day), l.person, client, l.project.Name, shortTime(l.minutes), l.description, billable)
 	}
-	r.out.WillBill, r.out.WillAsk = sortedBills(bills), sortedBills(asks)
+	r.out.WillBill, r.out.WillAsk, r.out.TooLate = sortedBills(bills), sortedBills(asks), sortedBills(late)
 	return add, keep, nil
 }
 
@@ -1248,6 +1263,7 @@ func (a *App) saveTime(ctx context.Context, q *store.Queries, u User, id int64, 
 		p.Users, p.Projects, p.Agreements = append(p.Users, l.user), append(p.Projects, l.project.ID), append(p.Agreements, agreement)
 		p.Days, p.Minutes = append(p.Days, l.day.Time()), append(p.Minutes, int64(l.minutes))
 		p.Descriptions, p.Keys = append(p.Descriptions, l.description), append(p.Keys, l.key())
+		p.BilledFor = append(p.BilledFor, l.billedFor)
 	}
 	if err := a.inBulk(ctx, q, slices.Sorted(maps.Keys(moved)), func() error { return q.ImportTime(ctx, p) }); err != nil {
 		return err

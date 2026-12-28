@@ -33,11 +33,11 @@ const save = async () => {
       taxRateBasisPoints: Math.round(Number(percent.value) * 100),
     }),
   )
+  keepFocus()
   // The button is at the top, so an error there may be out of sight.
   if (!ok) return void toast.error(error.value)
   saved.value = sent
   toast.success('Settings saved')
-  keepFocus()
 }
 </script>
 

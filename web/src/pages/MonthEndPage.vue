@@ -57,6 +57,13 @@ async function stopWaiving() {
 const early = (i: MonthEndItem) => i.month < data.value!.month && i.month === i.agreement.start.slice(0, 7)
 
 const hasChart = (i: MonthEndItem) => hasAllowance(i.agreement)
+/** The months whose time a close settles: more than one if some were invoiced elsewhere. */
+const settling = (i: MonthEndItem) => i.window.months.filter((m) => !m.closed)
+const counted = (i: MonthEndItem) => {
+  const first = settling(i)[0]!.month
+  return `${first === i.month ? '' : `${monthName(first)} to `}${monthName(i.month)}: ${clock(settling(i).reduce((n, m) => n + m.usedMinutes, 0))}`
+}
+const months = (a: string, b: string) => (a === b ? longMonth(a) : `${longMonth(a)} to ${longMonth(b)}`)
 const span = (i: MonthEndItem) =>
   i.window.first === i.month ? monthName(i.month) : `${monthName(i.window.first)} to ${monthName(i.month)}`
 const used = (i: MonthEndItem) => i.window.months.reduce((n, m) => n + m.usedMinutes, 0)
@@ -89,7 +96,7 @@ const done = ref<{ text: string; invoice: Drafted | null } | null>(null)
 const said = useTemplateRef<HTMLElement>('said')
 
 const close = (i: MonthEndItem) =>
-  i.blocked || run(async () => {
+  i.blocked || busy.value || run(async () => {
     const { invoice } = await api
       .post<{ invoice: Drafted | null }>(`/agreements/${i.agreement.id}/close`, {
         month: i.month,
@@ -129,7 +136,7 @@ const close = (i: MonthEndItem) =>
     <section v-for="i in data.items" :key="i.agreement.id">
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2 text-sm md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem_5.5rem] md:py-1.5" :class="{ 'text-muted-foreground': i.closed }">
         <div class="2xl:flex 2xl:items-baseline 2xl:gap-2">
-          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline lg:whitespace-nowrap">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
+          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium wrap-anywhere hover:underline">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
           <p class="truncate text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
         <div class="max-md:hidden 2xl:flex 2xl:items-baseline 2xl:gap-2">
@@ -187,14 +194,17 @@ const close = (i: MonthEndItem) =>
                 <TextField v-model="waive.reason" label="Reason, kept private" maxlength="500" required />
                 <p v-if="i.waivedBefore" class="col-span-full text-xs text-muted-foreground">{{ words(i.waivedBefore.minutes) }} {{ i.waivedBefore.minutes === 60 ? 'was' : 'were' }} waived when this month was closed before.</p>
               </div>
+              <p v-if="i.empty" class="rounded-lg border bg-background px-3 py-2 text-sm">
+                <span class="font-medium">No time is logged for {{ months(i.empty.first, i.empty.last) }}.</span> {{ words(i.empty.allowedMinutes) }} {{ i.empty.allowedMinutes === 60 ? 'counts' : 'count' }} as unused because of that, which can lower what is charged now{{ i.agreement.carryUnused ? ' and later' : '' }}. If there was any, <RouterLink to="/import?kind=time" class="underline underline-offset-4">import it</RouterLink> before you close this.
+              </p>
               <MonthWeeks :id="`weeks-${i.agreement.id}`" :item="i" />
               <ErrorNote :message="error" />
               <div class="flex flex-wrap gap-2">
-                <Button :disabled="busy" :aria-disabled="i.blocked" :aria-describedby="i.blocked ? `weeks-${i.agreement.id}` : undefined">Close {{ monthName(i.month) }}</Button>
+                <Button :aria-disabled="i.blocked || busy" :aria-describedby="i.blocked ? `weeks-${i.agreement.id}` : undefined">Close {{ monthName(i.month) }}</Button>
                 <Button v-if="waive.on" type="button" variant="outline" @click="stopWaiving">Charge it after all</Button>
                 <Button v-else-if="i.window.billedMinutes && hasChart(i)" id="waive-start" type="button" variant="outline" @click="startWaiving(i)">Waive overage</Button>
               </div>
-              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.<template v-if="i.window.settled && i.requests.some((r) => r.status === 'waiting')">{{ ` ${i.agreement.clientName} can then no longer answer.` }}</template></p>
+              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ i.agreement.invoicedFrom === i.month ? ' and that of the months before it' : '' }}{{ i.agreement.invoicedFrom === i.month && total(i) ? ',' : '' }}{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.<template v-if="i.window.settled && i.requests.some((r) => r.status === 'waiting')">{{ ` ${i.agreement.clientName} can then no longer answer.` }}</template></p>
               <p v-if="early(i)" class="text-xs text-muted-foreground">Invoiced before you used Hoursettle? <RouterLink :to="`/agreements/${i.agreement.id}?invoicing`" class="underline underline-offset-4">Choose the first month to invoice here</RouterLink>.</p>
             </form>
           </div>
@@ -202,7 +212,7 @@ const close = (i: MonthEndItem) =>
 
         <Collapsible class="mt-3">
           <CollapsibleTrigger as-child>
-            <Button variant="ghost" size="sm" class="-ml-2.5">Time counted in {{ monthName(i.month) }}: {{ clock(i.line.usedMinutes) }}<ChevronDownIcon /></Button>
+            <Button variant="ghost" size="sm" class="-ml-2.5">Time counted in {{ counted(i) }}<ChevronDownIcon /></Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
             <p v-if="!i.time.length" class="mt-2 text-sm text-muted-foreground">No billable time was logged.</p>
