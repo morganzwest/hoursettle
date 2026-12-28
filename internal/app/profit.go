@@ -249,23 +249,35 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 	for p, minutes := range priced {
 		row(p.client).Cost += billing.Charge(minutes, p.hour)
 	}
-	invoices, err := a.Invoices(ctx)
+	parts, err := a.q.ListCharged(ctx)
 	if err != nil {
 		return out, err
 	}
-	for _, i := range invoices {
-		if i.Status != Issued && i.Status != Paid {
+	for i, p := range parts {
+		if p.Status == Draft || i > 0 && parts[i-1].ID == p.ID {
 			continue
 		}
-		month := i.IssuedOn.In()
-		if i.Month != nil {
-			month = *i.Month
+		// Lines and discounts for the whole invoice are shared among its parts,
+		// in proportion to what each charged.
+		n := 1
+		for i+n < len(parts) && parts[i+n].ID == p.ID {
+			n++
 		}
-		if !month.Before(from) && !month.After(to) {
-			row(i.ClientID).Invoiced += i.Subtotal
+		charged := []billing.Pence{}
+		for _, x := range parts[i : i+n] {
+			charged = append(charged, billing.Pence(x.Charged))
+		}
+		for j, share := range billing.Share(billing.Pence(p.Besides), charged) {
+			month := billing.DateOf(*p.IssuedOn).In()
+			if m := parts[i+j].Month; m != nil {
+				month = monthOf(*m)
+			}
+			if !month.Before(from) && !month.After(to) {
+				row(p.ClientID).Invoiced += charged[j] + share
+			}
 		}
 	}
-	if err := a.notInvoiced(ctx, out, worked, invoices, row); err != nil {
+	if err := a.notInvoiced(ctx, out, worked, parts, row); err != nil {
 		return out, err
 	}
 
@@ -307,30 +319,40 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 
 // notInvoiced notes what is still to come: months without an issued invoice,
 // and fixed prices for work that has begun.
-func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, invoices []InvoiceSummary, row func(int64) *ProfitRow) error {
+func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, parts []store.ListChargedRow, row func(int64) *ProfitRow) error {
 	ledgers, err := a.ledgers(ctx, nil)
 	if err != nil {
 		return err
 	}
-	for _, i := range invoices {
-		// Closed, but still a draft.
-		if i.Status == Draft && i.Month != nil && !i.Month.Before(p.From) && !i.Month.After(p.To) {
-			row(i.ClientID).Months++
+	type key struct {
+		agreement int64
+		month     billing.Month
+	}
+	loose, issued := map[key]bool{}, map[int64]bool{} // closed but not invoiced, and fixed prices that are
+	for _, x := range parts {
+		switch {
+		case x.Month == nil:
+			issued[x.AgreementID] = x.Status != Draft
+		case x.Status == Draft && !x.Waiting:
+			loose[key{x.AgreementID, monthOf(*x.Month)}] = true
 		}
+	}
+	released, err := a.q.ListReleased(ctx, store.ListReleasedParams{FromMonth: p.From.First().Time(), ToMonth: p.To.First().Time()})
+	if err != nil {
+		return err
+	}
+	for _, x := range released {
+		loose[key{x.AgreementID, monthOf(x.Month)}] = true
 	}
 	for _, l := range ledgers {
 		if l.row.Kind == Fixed {
-			ref, err := a.liveInvoice(ctx, a.q, l.row.ID, nil)
-			if err != nil {
-				return err
-			}
-			if worked[l.row.ID] && (ref == nil || ref.Status == Draft) {
+			if worked[l.row.ID] && !issued[l.row.ID] {
 				row(l.row.ClientID).Fixed += billing.Pence(*l.row.FixedFeePence)
 			}
 			continue
 		}
 		for m := p.From; !m.After(p.To) && !m.After(p.Today); m = m.Add(1) {
-			if l.agreement().Covers(m) && !l.closed(m) {
+			if l.agreement().Covers(m) && !l.closed(m) || loose[key{l.row.ID, m}] {
 				row(l.row.ClientID).Months++
 			}
 		}

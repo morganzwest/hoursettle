@@ -364,7 +364,7 @@ func TestAPageThatClosesByItself(t *testing.T) {
 func TestTurningOnlinePaymentOffWithPaymentsOpen(t *testing.T) {
 	w, priya, rhea, _, invoice := owing(t)
 	_, other := priya.issued(obj{"name": "Northfold"})
-	ana := priya.contact(str(at(priya.get("/api/invoices/"+other), "agreementId")), "ana@example.com")
+	ana := priya.contact(str(at(priya.get("/api/invoices/"+other), "clientId")), "ana@example.com")
 	_ = ana
 	rhea.pay(invoice)
 	session := w.stripe.Last()
@@ -485,4 +485,31 @@ func TestEmailsSayThatAnInvoiceCanBePaid(t *testing.T) {
 	w.expect("with online payment", strings.Contains(send(), "View and pay:"), true)
 	priya.call("PUT", "/api/online-payment", obj{"enabled": false, "key": "", "webhookSecret": ""}, 204)
 	w.expect("without", strings.Contains(send(), "View invoice:"), true)
+}
+
+// A hidden invoice cannot be paid, and hiding one closes its payment page.
+func TestPayingAHiddenInvoice(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	show := func(on bool) {
+		t.Helper()
+		priya.call("PUT", "/api/invoices/"+invoice+"/options", obj{"inPortal": on}, 204)
+	}
+	pay := "/api/portal/invoices/" + invoice + "/pay"
+	rhea.pay(invoice)
+	session := w.stripe.Last()
+	w.stripe.Calls()
+	show(false)
+	rhea.call("POST", pay, nil, 404)
+	w.work()
+	w.expect("closed the page", w.stripe.Calls(), []string{"POST expire"})
+	w.event(session, "expired")
+	show(true)
+	rhea.pay(invoice)
+
+	// Paid just before it was hidden: the money is theirs all the same.
+	w.stripe.Pay(w.stripe.Last(), "rhea@example.com", false)
+	show(false)
+	w.work()
+	w.expect("status", priya.invoiceStatus(invoice), "paid")
+	w.expect("problems", priya.problems(), []string{})
 }

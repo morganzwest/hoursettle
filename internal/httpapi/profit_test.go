@@ -23,7 +23,7 @@ func TestProfit(t *testing.T) {
 	w.expect("nobody costs anything yet", at(priya.get(quarter), "anyCosts"), false)
 	w.expect("a draft does not count", at(priya.get(quarter), "clients", 0, "invoicedPence"), 0)
 	w.expect("not invoiced yet", at(priya.get(quarter), "clients", 0, "openMonths"), 3)
-	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 204)
 
 	// A raise on 1 February. Time from January that comes late counts in
 	// February, as on the invoice, at what it cost in January.
@@ -75,7 +75,7 @@ func TestFixedPricesInProfit(t *testing.T) {
 	january := "/api/profit?from=2026-01&to=2026-01"
 	w.expect("still to come", at(priya.get(january), "clients", 0, "fixedPence"), 3500_00)
 	id := str(at(priya.call("POST", "/api/agreements/"+agreement+"/invoice", nil, 200), "invoice", "id"))
-	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 204)
 	w.expect("not any more", at(priya.get(january), "clients", 0, "fixedPence"), 0)
 	w.expect("not in January", at(priya.get(january), "clients", 0, "invoicedPence"), 0)
 	w.expect("in March", at(priya.get("/api/profit?from=2026-03&to=2026-03"), "clients", 0, "invoicedPence"), 3500_00)
@@ -124,4 +124,33 @@ func TestCostsStayWithAdmins(t *testing.T) {
 	if !strings.Contains(str(priya.get("/api/activity")), "Changed what Sam's time costs") {
 		t.Error("the change is not in the activity log")
 	}
+}
+
+// Lines and discounts for a whole invoice are shared among the months on it.
+func TestProfitOfACombinedInvoice(t *testing.T) {
+	w := newWorld(t, "2026-03-10")
+	priya := w.admin()
+	d := priya.desk(nil)
+	january, february := d.retainer("Support", 300_00), d.retainer("Advice", 100_00)
+	first := d.close(january, "2026-01")
+	d.close(february, "2026-01")
+	second := d.close(february, "2026-02")
+	d.combine(first, 204, second)
+	d.edit(first, 204, "", added("Materials", 80_00), off("Goodwill", 40_00))
+	month := func(m, key string) any {
+		t.Helper()
+		return at(priya.get("/api/profit?from="+m+"&to="+m), "total", key)
+	}
+	w.expect("nothing sent", month("2026-01", "invoicedPence"), 0)
+	w.expect("two drafts for January", month("2026-01", "openMonths"), 2)
+	w.expect("one for February, and one open", month("2026-02", "openMonths"), 2)
+	d.issue(first, 204)
+	w.expect("three quarters of the £40 more", month("2026-01", "invoicedPence"), 330_00)
+	w.expect("and the rest", month("2026-02", "invoicedPence"), 110_00)
+	w.expect("the other draft", month("2026-01", "openMonths"), 1)
+
+	// Closed, but no longer invoiced.
+	d.mark(first, "void", 204)
+	w.expect("void", month("2026-01", "invoicedPence"), 0)
+	w.expect("not invoiced again", month("2026-01", "openMonths"), 2)
 }

@@ -378,7 +378,7 @@ func (a *App) payPage(ctx context.Context, c Contact, id int64) (string, error) 
 		row, err := q.LockInvoice(ctx, id)
 		if err != nil {
 			return missing(err, "invoice")
-		} else if row.Status != Issued {
+		} else if row.Status != Issued || !shownInPortal(row) {
 			return errNoPay
 		}
 		active, err := q.LockActivePayment(ctx, &id)
@@ -439,7 +439,7 @@ func (a *App) payPage(ctx context.Context, c Contact, id int64) (string, error) 
 			return err
 		}
 		p.SessionID, p.Status, p.NextCheckAt = &page.ID, payOpen, a.now().Add(payOpenCheck)
-		if wanted = row.Status == Issued && a.takesPayments(now); !wanted {
+		if wanted = row.Status == Issued && shownInPortal(*row) && a.takesPayments(now); !wanted {
 			p.NextCheckAt = a.now() // to close it
 		}
 		return nil
@@ -744,7 +744,7 @@ func (a *App) askStripe(ctx context.Context, client stripe.Client, s store.Strip
 		if err != nil {
 			return stripe.Session{}, err
 		}
-		if inv.Status != Issued || !a.takesPayments(s) {
+		if inv.Status != Issued || !shownInPortal(inv) || !a.takesPayments(s) {
 			page, err := client.Expire(ctx, *p.SessionID)
 			if !isStripe(err, stripe.Refused) {
 				return page, err

@@ -257,7 +257,7 @@ const remove = async () => {
     <ConfirmDialog
       v-model:open="reopening"
       :title="`Reopen ${longMonth(lastClosed)}?`"
-      description="Its time can be changed again, and its draft invoice is deleted. If the invoice has been issued, void it first."
+      description="Its time can be changed again. Its draft invoice is deleted, or keeps a place for it if you have changed that draft or combined it with others. If the invoice has been issued, void it first."
       :confirm="`Reopen ${monthName(lastClosed)}`"
       :action="reopen"
     />

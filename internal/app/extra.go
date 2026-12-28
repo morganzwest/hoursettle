@@ -449,7 +449,7 @@ func (l *ledger) overLines(w billing.Window, waived billing.Minutes) []InvoiceLi
 		case agreed:
 			what = formatMinutes(p.Minutes) + " over the " + formatMinutes(w.Included()) + " included"
 		}
-		lines = append(lines, InvoiceLine{what + ", at " + formatPence(p.Rate) + " an hour", p.Amount})
+		lines = append(lines, InvoiceLine{Description: what + ", at " + formatPence(p.Rate) + " an hour", Amount: p.Amount})
 	}
 	return lines
 }

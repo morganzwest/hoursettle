@@ -50,7 +50,7 @@ It works if:
 26. An invoice has one payment page open at a time, however many people press the button. It works for an hour, and pressing "Pay" after that makes a new one, once Stripe has said that the old one was not used.
 27. An invoice is marked as paid only when Stripe says so, never because somebody came back from the payment page. The message has to be signed by Stripe within the last five minutes, and has to name this installation, a payment that was asked for, and the same amount and currency. If money comes that does not match, nothing is marked and managers are told.
 28. Messages from Stripe can come twice, late or in the wrong order without doing any harm. If one never comes, Hoursettle asks Stripe itself. A payment that has been on its way for 14 days is shown to managers, who can say that it did not arrive.
-29. Voiding an invoice, marking it as paid by hand, or turning online payment off closes its payment page. If somebody pays in that moment, or a slow payment was already on its way, the invoice stays as it is and managers see that there is money to send back.
+29. Voiding an invoice, marking it as paid by hand, hiding it from the portal, or turning online payment off closes its payment page. If somebody pays a void or paid invoice in that moment, or a slow payment was already on its way, the invoice stays as it is and managers see that there is money to send back. A hidden invoice cannot be paid online, but money already on its way still pays it.
 30. Turning online payment off stops new payments, and follows the ones already made to their end. A key from another Stripe account is refused until they have.
 31. An invoice shows managers how it was paid online: who opened the payment page, the email address given to Stripe, when, how much, and the reference in Stripe.
 32. Refunds are made in Stripe. A manager then marks the invoice as unpaid, and voids it if it is no longer owed. A late message from Stripe does not mark it as paid again.
@@ -62,7 +62,7 @@ It works if:
 35. Only admins can see any of it, or know that costs exist. What a person costs is pay information. It is in no report, export, saved report or search that others can open, and the activity log says that a cost changed but never the figure.
 36. An admin sets what an hour of each person's time costs the company. A new figure starts on a date, so a pay rise does not rewrite last year. The first one covers all their time. Nothing is a different answer from £0.
 37. For each client, over whole months: hours, invoiced, cost, profit and margin. The total includes internal work, which costs money and earns none.
-38. Invoiced is what was issued for those months, before tax. A fixed price counts in the month its invoice was issued. Drafts and void invoices do not count.
+38. Invoiced is what was issued for those months, before tax. A fixed price counts in the month its invoice was issued. Drafts and void invoices do not count. On an invoice for several months, added lines and discounts are shared among them in proportion to what each was charged.
 39. Cost is all the time that counts in those months, whether or not it was billable, at what each person cost on the day they worked. Time added late counts in the same month as it does on the invoice.
 40. It says when a figure is not the full story: months not invoiced yet, a fixed price not invoiced yet, and time by people with no cost set. A client with any of the last has no margin, and comes below those that are complete.
 

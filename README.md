@@ -89,6 +89,12 @@ Off until an admin turns it on, and then on only for the clients you choose. One
 
 A preview shows what a client sees. You add your logo, a colour and a welcome message.
 
+## Invoices
+
+- Add lines, discounts and a note to a draft before you issue it. After that, nothing on it changes.
+- Put a client's retainers and projects on one invoice, each with its own hours worked out. Do it when you want, or every time for a client.
+- Hide a single invoice from the client portal, for as long as you need.
+
 ## Extra hours, agreed first
 
 When a client is about to go over, ask them to agree to more: how many hours, why, and what they cost. Anyone from the client who can use the portal agrees or declines there, and both sides keep a record of who answered and when. Agreed hours have their own line on the invoice, at the price that was agreed. They are charged only if the client is still over when the period ends.

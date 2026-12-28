@@ -20,16 +20,19 @@ type Client struct {
 	Reference string `json:"reference"`
 	// PaymentDays is how long they have to pay. Nil means the company's usual.
 	PaymentDays *int32 `json:"paymentDays"`
-	// InvoiceEmail is where invoices go. Empty means the contact. It and
-	// RemindersPaused, about late invoices, are only for those who see money.
+	// InvoiceEmail is where invoices go. Empty means the contact. It,
+	// RemindersPaused, about late invoices, and CombineInvoices, for one
+	// invoice for everything, are only for those who see money.
 	InvoiceEmail    string `json:"invoiceEmail,omitempty"`
 	RemindersPaused bool   `json:"remindersPaused,omitempty"`
+	CombineInvoices bool   `json:"combineInvoices,omitempty"`
 }
 
 func toClient(c store.Client) Client {
 	return Client{
 		ID: c.ID, Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address, Active: c.Active,
 		Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail, RemindersPaused: c.RemindersPaused,
+		CombineInvoices: c.CombineInvoices,
 	}
 }
 
@@ -71,7 +74,7 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 		var err error
 		id, err = q.CreateClient(ctx, store.CreateClientParams{
 			Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address,
-			Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail,
+			Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail, CombineInvoices: c.CombineInvoices,
 		})
 		if err != nil {
 			return taken(err, clientTaken)
@@ -112,6 +115,11 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 		if old.InvoiceEmail+old.ContactEmail == "" && c.InvoiceEmail+c.ContactEmail != "" {
 			// They could not be reminded before. Do not start with an old one.
 			if err := q.SetClientRemindersFrom(ctx, store.SetClientRemindersFromParams{ID: c.ID, RemindersFrom: a.tomorrow()}); err != nil {
+				return err
+			}
+		}
+		if old.CombineInvoices != c.CombineInvoices {
+			if err := a.record(ctx, q, AreaClients, "Turned one invoice for everything %s for %s", onOff(c.CombineInvoices), c.Name); err != nil {
 				return err
 			}
 		}

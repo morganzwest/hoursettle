@@ -154,7 +154,7 @@ func (a *App) figures(ctx context.Context, r reach, clients []store.Client) (*fi
 		if r.seesMoney(c.ID) {
 			card.MonthlyValue = new(billing.Pence)
 		} else {
-			card.InvoiceEmail, card.RemindersPaused = "", false
+			card.InvoiceEmail, card.RemindersPaused, card.CombineInvoices = "", false, false
 		}
 		if err := a.assess(&card, f.ledgers[c.ID], today); err != nil {
 			return nil, err

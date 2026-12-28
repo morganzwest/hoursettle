@@ -202,8 +202,8 @@ func (e *exporter) cover(report app.TimeReport, agreements app.AgreementReport, 
 	// one project's hours.
 	if e.filter.UserID == nil && e.filter.ProjectID == nil && e.filter.Billable == nil {
 		c.Figures = append(c.Figures,
-			workbook.Figure{Label: "Agreed fees", Kind: workbook.Money, Value: agreements.Fees, Note: "For the months in this period, before tax"},
-			workbook.Figure{Label: "Charges for hours over", Kind: workbook.Money, Value: agreements.Extra, Note: "Before tax"},
+			workbook.Figure{Label: "Agreed fees", Kind: workbook.Money, Value: agreements.Fees, Note: "For the months in this period, before tax and any discounts"},
+			workbook.Figure{Label: "Charges for hours over", Kind: workbook.Money, Value: agreements.Extra, Note: "Before tax and any discounts"},
 		)
 		if e.filter.AgreementID == nil {
 			c.Figures = append(c.Figures,
