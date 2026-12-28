@@ -27,7 +27,7 @@ function choose(d?: DateValue) {
   <div class="flex gap-1">
     <Popover v-model:open="open">
       <PopoverTrigger as-child>
-        <Button variant="outline" class="min-w-0 flex-1 justify-start font-normal" :class="{ 'text-muted-foreground': !model }" v-bind="$attrs">
+        <Button variant="outline" class="min-w-0 flex-1 justify-start px-3 font-normal" :class="{ 'text-muted-foreground': !model }" v-bind="$attrs">
           <CalendarIcon class="text-muted-foreground" />
           <span class="truncate">{{ model ? mediumDate(model) : (placeholder ?? 'Choose a date') }}</span>
         </Button>

@@ -2,19 +2,19 @@
 import type { HTMLAttributes } from 'vue'
 import { cn } from 'cn'
 
-const props = withDefaults(defineProps<{
+// A section of the page, with no box around it. Boxed is for one thing among
+// several like it, such as a team, and for what stands on its own.
+const props = defineProps<{
   class?: HTMLAttributes['class']
-  size?: 'default' | 'sm'
-}>(), {
-  size: 'default',
-})
+  boxed?: boolean
+}>()
 </script>
 
 <template>
   <div
     data-slot="card"
-    :data-size="size"
-    :class="cn('ring-foreground/10 bg-card text-card-foreground gap-3 overflow-hidden rounded-xl py-3 text-sm ring-1 has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 data-[size=sm]:gap-3 data-[size=sm]:py-3 data-[size=sm]:has-data-[slot=card-footer]:pb-0 *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl group/card flex flex-col', props.class)"
+    :data-boxed="boxed ? '' : undefined"
+    :class="cn('text-card-foreground gap-4 text-sm group/card flex min-w-0 flex-col', boxed && 'ring-foreground/10 bg-card overflow-hidden rounded-2xl py-6 ring-1 has-data-[slot=card-footer]:pb-0', props.class)"
   >
     <slot />
   </div>

@@ -1,12 +1,12 @@
 # API and webhooks
 
-Other programs can use Hoursettle in two ways. With an **API key** they ask it things and change them. With a **webhook** they are told when something happens. An admin sets up both under **Connections**.
+Other programs can use Hoursettle in two ways. With an **API key** they ask it things and change them. With a **webhook** they are told when something happens. An admin sets up both under **Settings**, **Connections**.
 
 ## API
 
 ### Keys
 
-Make a key under **Connections**, **API keys**. Choose what it may do, and give it a last day if it is only needed for a while. The key is shown once. Keep it where you keep passwords, never in a web page or a repository.
+Make a key under **Settings**, **Connections**, **API keys**. Choose what it may do, and give it a last day if it is only needed for a while. The key is shown once. Keep it where you keep passwords, never in a web page or a repository.
 
 | A key can be given | To see | To see and change |
 |---|---|---|
@@ -142,7 +142,7 @@ The reply is `{"error": "…"}`, with a message for a person to read.
 
 ## Webhooks
 
-Add an address under **Connections**, **Webhooks**, and choose what to tell it about. It has to start with `https://` and be on the public internet.
+Add an address under **Settings**, **Connections**, **Webhooks**, and choose what to tell it about. It has to start with `https://` and be on the public internet.
 
 Hoursettle sends a `POST` like this:
 

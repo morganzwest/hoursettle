@@ -3,9 +3,9 @@ import { ChevronDownIcon } from '@lucide/vue'
 import { computed, nextTick, reactive, ref, useTemplateRef } from 'vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useAction, useLoad } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -22,10 +22,14 @@ const { data, error: loadError, reload } = useLoad(async () => {
   const list = await api.get<MonthEnd>('/month-end')
   // Open the first one waiting, so there is always a next step in view.
   if (open.value === null) begin(list.items.find((i) => !i.closed))
+  if (list.items.length && list.items.every((i) => i.closed)) show.value = 'closed'
   return list
 })
 const open = ref<number | null>(null)
-const waiting = computed(() => data.value?.items.filter((i) => !i.closed).length ?? 0)
+const show = ref<'open' | 'closed'>('open')
+const waiting = computed(() => data.value?.items.filter((i) => !i.closed) ?? [])
+const closed = computed(() => data.value?.items.filter((i) => i.closed) ?? [])
+const shown = computed(() => (show.value === 'open' ? waiting.value : closed.value))
 
 const { busy, error, run } = useAction()
 const waive = reactive({ on: false, time: '', reason: '' })
@@ -129,11 +133,11 @@ const close = (i: MonthEndItem) =>
 
 <template>
   <PageHeader :title="data ? longMonth(data.month) : 'Month end'" tab="Month end, Hoursettle">
-    <template v-if="data?.items.length" #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground max-[22rem]:hidden">{{ waiting ? `${waiting} left to close` : 'Everything is closed' }}</span></template>
+    <template v-if="data?.items.length" #description>{{ waiting.length ? `${waiting.length} ${waiting.length === 1 ? 'agreement' : 'agreements'} left to close, worth ${money(waiting.reduce((n, i) => n + total(i), 0))} before tax.` : 'Everything is closed.' }}</template>
   </PageHeader>
   <ErrorNote :message="loadError" />
   <PageLoading v-if="!data && !loadError" />
-  <p v-if="done" ref="said" role="status" tabindex="-1" class="outline-none focus-visible:ring-3 focus-visible:ring-ring/50 mb-3 flex flex-wrap items-center gap-x-3 rounded-lg border bg-muted/50 px-3 py-2 text-sm">
+  <p v-if="done" ref="said" role="status" tabindex="-1" class="outline-none focus-visible:ring-3 focus-visible:ring-ring/50 mb-6 flex flex-wrap items-center gap-x-3 rounded-xl bg-muted/70 px-4 py-3 text-sm">
     {{ done.text }}
     <RouterLink v-if="done.invoice" :to="`/invoices/${done.invoice.id}`" class="font-medium underline underline-offset-4">See the draft invoice</RouterLink>
     <template v-else>There was nothing to charge.</template>
@@ -142,22 +146,25 @@ const close = (i: MonthEndItem) =>
   <EmptyState v-if="data && !data.items.length && !data.uninvoiced.length" title="Nothing to close" description="Months appear here once they have finished.">
     <Button as-child><RouterLink to="/clients">Go to clients</RouterLink></Button>
   </EmptyState>
-  <Card v-else-if="data?.items.length" class="gap-0 divide-y py-0">
-    <section v-for="i in data.items" :key="i.agreement.id">
-      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2 text-sm md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem_5.5rem] md:py-1.5" :class="{ 'text-muted-foreground': i.closed }">
-        <div class="2xl:flex 2xl:items-baseline 2xl:gap-2">
+  <Tabs v-else-if="data?.items.length" v-model="show">
+    <TabsList><TabsTrigger value="open">To close {{ waiting.length }}</TabsTrigger><TabsTrigger value="closed">Closed {{ closed.length }}</TabsTrigger></TabsList>
+    <TabsContent :key="show" :value="show" class="divide-y border-y">
+    <p v-if="!shown.length" class="py-8 text-muted-foreground">{{ show === 'open' ? 'Nothing is left to close.' : 'Nothing is closed yet.' }}</p>
+    <section v-for="i in shown" :key="i.agreement.id">
+      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 py-4.5 text-sm md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.05fr)_minmax(0,1fr)_6.5rem_6.5rem]">
+        <div>
           <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium wrap-anywhere hover:underline">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
-          <p class="truncate text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
+          <p class="text-xs text-pretty text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
-        <div class="max-md:hidden 2xl:flex 2xl:items-baseline 2xl:gap-2">
+        <div class="max-md:hidden">
           <span class="lg:whitespace-nowrap">{{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours</span>
-          <p class="truncate text-xs text-muted-foreground">{{ span(i) }}</p>
+          <p class="text-xs text-pretty text-muted-foreground">{{ span(i) }}</p>
         </div>
         <p class="max-md:hidden lg:truncate" :title="outcome(i)">{{ outcome(i) }}</p>
-        <span class="text-right font-medium max-md:hidden">{{ money(total(i)) }}</span>
+        <span class="text-right text-base font-medium max-md:hidden">{{ money(total(i)) }}</span>
         <div class="justify-self-end">
           <template v-if="i.closed">
-            <Button v-if="i.invoice" variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${i.invoice.id}`">{{ i.invoice.number ? invoiceNumber(i.invoice.number) : 'Draft' }}</RouterLink></Button>
+            <Button v-if="i.invoice" variant="outline" size="sm" as-child><RouterLink :to="`/invoices/${i.invoice.id}`">{{ i.invoice.number ? invoiceNumber(i.invoice.number) : 'Draft' }}</RouterLink></Button>
             <Button v-else-if="i.voided" variant="ghost" size="sm" class="text-destructive" as-child><RouterLink :to="`/invoices/${i.voided.id}`">Not invoiced</RouterLink></Button>
             <Badge v-else variant="secondary">Closed</Badge>
           </template>
@@ -167,16 +174,16 @@ const close = (i: MonthEndItem) =>
         </div>
       </div>
 
-      <div v-if="open === i.agreement.id && !i.closed" class="border-t bg-muted/40 px-3.5 py-3.5">
-        <div class="grid gap-x-10 gap-y-5 md:grid-cols-2">
+      <div v-if="open === i.agreement.id && !i.closed" class="pt-2 pb-9">
+        <div class="grid gap-x-14 gap-y-9 lg:grid-cols-2">
           <div v-if="hasChart(i)">
-            <h2 class="mb-2 font-medium">{{ i.window.settled ? 'How it settled' : 'Where it stands' }}</h2>
-            <SettlementChart :window="i.window" />
+            <h2 class="mb-4 text-[1.0625rem] font-semibold">{{ i.window.settled ? 'How it settled' : 'Where it stands' }}</h2>
+            <SettlementChart :window="i.window" hours />
             <p v-if="i.window.months.some((m) => m.elsewhere)" class="mt-2 text-xs text-muted-foreground">Months before {{ longMonth(i.agreement.invoicedFrom!) }} were invoiced elsewhere. Their hours count here.</p>
           </div>
           <div>
-            <h2 class="mb-1 font-medium">{{ monthName(i.month) }} invoice</h2>
-            <Table class="mb-3">
+            <h2 class="mb-1.5 text-[1.0625rem] font-semibold">{{ monthName(i.month) }} invoice</h2>
+            <Table class="mb-4">
               <TableBody>
                 <TableRow v-if="i.line.feePence" class="hover:bg-transparent">
                   <TableCell class="pl-0">Monthly fee</TableCell>
@@ -190,21 +197,21 @@ const close = (i: MonthEndItem) =>
                     <p v-if="waived" class="text-xs text-muted-foreground">{{ words(waived) }} waived</p>
                   </TableCell>
                 </TableRow>
-                <TableRow v-if="total(i)" class="border-t-foreground text-base font-semibold hover:bg-transparent">
+                <TableRow v-if="total(i)" class="text-xl font-semibold tracking-tight hover:bg-transparent">
                   <TableCell class="pl-0">Total before tax</TableCell>
                   <TableCell class="pr-0 text-right">{{ money(total(i)) }}</TableCell>
                 </TableRow>
                 <TableRow v-else class="hover:bg-transparent"><TableCell class="pl-0">Nothing to charge this month.</TableCell></TableRow>
               </TableBody>
             </Table>
-            <div v-if="i.requests.length" class="mb-3 space-y-2"><ExtraNote v-for="r in i.requests" :key="r.id" :request="r" :client="i.agreement.clientName" /></div>
-            <form class="space-y-3" @submit.prevent="close(i)">
+            <div v-if="i.requests.length" class="mb-5 space-y-2"><ExtraNote v-for="r in i.requests" :key="r.id" :request="r" :client="i.agreement.clientName" /></div>
+            <form class="space-y-4" @submit.prevent="close(i)">
               <div v-if="waive.on" id="waive" class="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5">
                 <TextField v-model="waive.time" label="Time to waive" required />
                 <TextField v-model="waive.reason" label="Reason, kept private" maxlength="500" required />
                 <p v-if="i.waivedBefore" class="col-span-full text-xs text-muted-foreground">{{ words(i.waivedBefore.minutes) }} {{ i.waivedBefore.minutes === 60 ? 'was' : 'were' }} waived when this month was closed before.</p>
               </div>
-              <p v-if="i.empty" class="rounded-lg border bg-background px-3 py-2 text-sm">
+              <p v-if="i.empty" class="rounded-xl bg-muted/70 px-4 py-3 text-sm">
                 <span class="font-medium">No billable time is logged for {{ runs(i.empty.months) }}.</span> {{ words(i.empty.allowedMinutes) }} {{ i.empty.allowedMinutes === 60 ? 'counts' : 'count' }} as unused because of that, which can lower what is charged {{ i.empty.now ? (i.empty.later ? 'now and later' : 'now') : 'later' }}. If there was any, <RouterLink to="/import?kind=time" class="underline underline-offset-4">import it</RouterLink> before you close this.
               </p>
               <MonthWeeks :id="`weeks-${i.agreement.id}`" :item="i" />
@@ -220,9 +227,9 @@ const close = (i: MonthEndItem) =>
           </div>
         </div>
 
-        <Collapsible class="mt-3">
+        <Collapsible class="mt-6">
           <CollapsibleTrigger as-child>
-            <Button variant="ghost" size="sm" class="-ml-2.5">Time counted in {{ counted(i) }}<ChevronDownIcon /></Button>
+            <Button variant="ghost" size="sm" class="-ml-3">Time counted in {{ counted(i) }}<ChevronDownIcon /></Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
             <p v-if="!i.time.length" class="mt-2 text-sm text-muted-foreground">No billable time was logged.</p>
@@ -242,14 +249,15 @@ const close = (i: MonthEndItem) =>
         </Collapsible>
       </div>
     </section>
-  </Card>
+    </TabsContent>
+  </Tabs>
   <template v-if="data?.uninvoiced.length">
-    <h2 class="mt-5 mb-2 font-medium">Voided, and not invoiced again</h2>
-    <Card class="gap-0 divide-y py-0">
-      <div v-for="u in data.uninvoiced" :key="`${u.agreementId} ${u.name}`" class="flex items-center justify-between gap-4 px-3.5 py-1.5 text-sm">
+    <h2 class="mt-12 mb-3 text-[1.0625rem] font-semibold">Voided, and not invoiced again</h2>
+    <div class="divide-y border-y">
+      <div v-for="u in data.uninvoiced" :key="`${u.agreementId} ${u.name}`" class="flex items-center justify-between gap-4 py-3 text-sm">
         <RouterLink :to="`/agreements/${u.agreementId}`" class="min-w-0 font-medium wrap-anywhere hover:underline">{{ u.clientName }}, {{ u.name }}</RouterLink>
         <Button variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${u.invoice.id}`">{{ invoiceNumber(u.invoice.number!) }}</RouterLink></Button>
       </div>
-    </Card>
+    </div>
   </template>
 </template>

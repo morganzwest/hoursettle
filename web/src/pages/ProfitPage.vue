@@ -68,12 +68,12 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
   <EmptyState v-else-if="profit && !profit.anyCosts" title="Start with what an hour costs you" description="Give each person one figure: pay, tax, pension and holidays for a year, divided by the hours they work. Profit is then what a client was invoiced, less the time spent on them. Only admins ever see these figures.">
     <Button @click="costing = true">Set costs per hour</Button>
   </EmptyState>
-  <div v-else-if="profit" class="space-y-3">
+  <div v-else-if="profit" class="space-y-6">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
       <AppSelect v-model="span" :options="options" class="w-44" aria-label="Months" />
       <p v-if="!old" class="text-muted-foreground">{{ period(profit.from, profit.to) }}</p>
     </div>
-    <div v-if="!error" class="space-y-3 transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
+    <div v-if="!error" class="space-y-7 transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
     <StatStrip>
       <StatTile label="Invoiced" :value="roughMoney(profit.total.invoicedPence)" note="before tax" />
       <StatTile label="Cost of time" :value="roughMoney(profit.total.costPence)" />
@@ -82,11 +82,11 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
       <StatTile label="Hours" :value="short(profit.total.minutes)" />
     </StatStrip>
     <p v-if="gaps(profit.total).length" class="px-0.5 text-sm text-muted-foreground">Not everything falls in these months: {{ listed(gaps(profit.total) as string[]) }}.</p>
-    <div v-if="uncosted" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border bg-muted/50 py-1.5 pr-1.5 pl-3.5 text-sm">
+    <div v-if="uncosted" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-muted/70 py-2.5 pr-2.5 pl-4 text-sm">
       <p>{{ words(uncosted) }} by {{ names }} {{ uncosted === 60 || uncosted === 1 ? 'has' : 'have' }} no cost, so profit looks higher than it is.</p>
       <Button size="sm" @click="costing = true">Set the cost</Button>
     </div>
-    <Card v-if="profit.clients.length" class="gap-0 py-1">
+    <Card v-if="profit.clients.length">
       <CardContent>
         <Table>
           <TableHeader>

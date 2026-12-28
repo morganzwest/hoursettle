@@ -17,15 +17,15 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
 
 <template>
   <EmptyState v-if="!report.rows.length && !report.fixed.length && !report.prepaid.length" title="No agreements in these months" />
-  <div v-else class="space-y-3">
+  <div v-else class="space-y-10">
     <StatStrip v-if="report.rows.length">
       <StatTile label="Agreed fees" :value="roughMoney(report.feesPence)" note="before tax" />
-      <StatTile label="Charges for hours over" :value="roughMoney(report.extraPence)" />
+      <StatTile label="Overage charges" :value="roughMoney(report.extraPence)" />
       <StatTile label="Hours used" :value="clock(report.usedMinutes)" />
       <StatTile label="Earned per hour" :value="perHour" />
       <StatTile label="Hours waived" :value="clock(report.waivedMinutes)" />
     </StatStrip>
-    <Card v-if="report.rows.length" class="gap-1">
+    <Card v-if="report.rows.length">
       <CardHeader>
         <CardTitle>Agreements</CardTitle>
         <CardDescription>Whole months, {{ months }}. Only the dates, team and client chosen above apply here.{{ open ? ' Some of these months are still open, so their figures can change.' : '' }}{{ report.elsewhere ? ' Months that were invoiced elsewhere are left out.' : '' }}</CardDescription>
@@ -34,9 +34,9 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Agreement</TableHead><TableHead class="text-right max-sm:hidden">Allowed</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="text-right max-lg:hidden">Charged as over</TableHead>
-              <TableHead class="text-right max-lg:hidden">Waived</TableHead><TableHead class="text-right max-md:hidden">Fees</TableHead><TableHead class="text-right max-md:hidden">Hours over</TableHead>
-              <TableHead class="text-right">Total</TableHead><TableHead class="text-right max-sm:hidden">Per hour</TableHead><TableHead class="text-right max-lg:hidden">Open months</TableHead>
+              <TableHead>Agreement</TableHead><TableHead class="text-right whitespace-normal max-sm:hidden">Allowed</TableHead><TableHead class="text-right whitespace-normal">Used</TableHead><TableHead class="text-right whitespace-normal max-lg:hidden">Charged as over</TableHead>
+              <TableHead class="text-right whitespace-normal max-lg:hidden">Waived</TableHead><TableHead class="text-right whitespace-normal max-md:hidden">Fees</TableHead><TableHead class="text-right whitespace-normal max-md:hidden">Hours over</TableHead>
+              <TableHead class="text-right whitespace-normal">Total</TableHead><TableHead class="text-right whitespace-normal max-sm:hidden">Per hour</TableHead><TableHead class="text-right whitespace-normal max-lg:hidden">Open months</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -63,7 +63,7 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
         </Table>
       </CardContent>
     </Card>
-    <Card v-if="report.fixed.length" class="gap-1">
+    <Card v-if="report.fixed.length">
       <CardHeader><CardTitle>Fixed prices</CardTitle><CardDescription>Projects worked on in these months, over their whole life.</CardDescription></CardHeader>
       <CardContent>
         <Table>
@@ -79,7 +79,7 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
         </Table>
       </CardContent>
     </Card>
-    <Card v-if="report.prepaid.length" class="gap-1">
+    <Card v-if="report.prepaid.length">
       <CardHeader><CardTitle>Prepaid hours</CardTitle><CardDescription>The price is of the hours added, before any discount. What is left is as it stood on the last day.</CardDescription></CardHeader>
       <CardContent>
         <Table>

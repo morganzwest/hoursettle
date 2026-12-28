@@ -153,7 +153,7 @@ const starting = ref(false)
   <EmptyState v-else-if="data && !data.starts.length" title="Nothing to compare yet" description="This works from finished months. Come back when the first one is over.">
     <Button variant="outline" as-child><RouterLink :to="`/agreements/${id}`">Back to the agreement</RouterLink></Button>
   </EmptyState>
-  <div v-else-if="data && form" class="grid items-start gap-3 lg:grid-cols-[22rem_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
+  <div v-else-if="data && form" class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-[20rem_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
     <!-- First, so that on a phone it is above the form it answers. -->
     <Card v-if="sides" class="lg:col-start-2" :aria-busy="stale && !error">
       <CardHeader class="transition-opacity" :class="{ 'opacity-50': stale }">
@@ -174,7 +174,7 @@ const starting = ref(false)
       </CardContent>
     </Card>
 
-    <div v-if="sides" class="min-w-0 space-y-3 transition-opacity lg:col-start-2" :class="{ 'opacity-50': stale }">
+    <div v-if="sides" class="min-w-0 space-y-10 transition-opacity lg:col-start-2" :class="{ 'opacity-50': stale }">
       <Card>
         <CardContent class="space-y-3">
           <Table>
@@ -200,7 +200,7 @@ const starting = ref(false)
           </div>
         </CardContent>
       </Card>
-      <Card class="gap-1.5">
+      <Card>
         <CardHeader><CardTitle>Month by month</CardTitle></CardHeader>
         <CardContent>
           <Table>

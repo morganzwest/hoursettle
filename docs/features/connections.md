@@ -90,7 +90,7 @@ It works if:
 
 **Import** (Work, Import). Three steps on one page: choose what, choose or drop a file, look. The preview starts with one sentence: "126 lines are new and 4 are already there." If something is wrong, that comes first, in plain words: "Lines 12, 40 and 41: nobody here is called S. Okafor. Use their email address." Then the button waits, and says why. Below is a table of what will be saved. The button says exactly what it does: "Save 126 lines of time". Afterwards, the page lists the import, with "Undo".
 
-**Connections** (Admin, Connections). Three tabs: Accounting, API keys, Webhooks.
+**Connections** (Settings, Connections). Three tabs: Accounting, API keys, Webhooks.
 
 **Accounting.** Two choices at first, Xero and QuickBooks, each with a line on what it does. Choosing one shows three steps: make an app there (with the address to paste into it), enter its details, connect. If signing in is cancelled or goes wrong, the page says so in a sentence, and the details are kept. Once connected, it says to which books, and "Choose where sales go to start sending" until that is done.
 

@@ -122,7 +122,7 @@ const submit = () =>
       <InvoicedFromField v-if="running" v-model="form.invoicedFrom" class="sm:col-span-2" :start="form.start" :end="form.end" :counts="form.kind !== 'retainer'" />
       <TermsFields v-if="!prepaid" v-model="form" />
     </div>
-    <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">
+    <p v-if="replaces" class="rounded-xl bg-muted/70 px-4 py-3">
       <template v-if="over">{{ replaces.name }} {{ replaces.end! < today() ? 'ended' : 'ends' }} on {{ longDate(replaces.end!) }}. Its projects move to this one.{{ replaces.end! < lastDay ? ' Work between the two is covered by neither, so it cannot be billable.' : '' }}</template>
       <template v-else>{{ replaces.name }} ends on {{ longDate(lastDay) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}{{ replaces.asked ? ' If that cuts short the period the client was asked about, the request for extra hours is withdrawn.' : '' }}</template>
       <template v-if="!prepaid && inherited">{{ ` Months before ${inherited} were invoiced elsewhere, and are not invoiced under this one either.` }}</template>

@@ -46,7 +46,7 @@ const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${prop
 </script>
 
 <template>
-  <div class="mx-auto mb-3 max-w-3xl space-y-2 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden">
+  <div class="mx-auto mb-5 max-w-4xl space-y-2 rounded-xl bg-muted/70 px-4 py-3 text-sm print:hidden">
     <p v-if="invoice.problem" class="text-destructive">{{ invoice.problem }} <RouterLink v-if="invoice.parts.some((p) => p.waiting)" to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
     <p v-if="lacks.length" class="text-over-text">It is missing {{ listed(lacks) }}.{{ invoice.taxRateBasisPoints ? '' : ' It charges no tax either.' }} <RouterLink v-if="can('admin')" to="/settings" class="underline underline-offset-4">Fill in your company’s details</RouterLink><template v-else>Ask an admin to fill in the company’s details.</template></p>
     <p v-if="invoice.unclosed?.length">{{ invoice.unclosed.join('; ') }} {{ invoice.unclosed.length === 1 ? 'is' : 'are' }} not closed yet. <RouterLink to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>

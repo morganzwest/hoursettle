@@ -36,11 +36,11 @@ const listed = computed(() =>
     <Button v-if="can('billing')" @click="adding = true"><PlusIcon />Add client</Button>
   </EmptyState>
   <template v-else-if="clients">
-    <div class="mb-3 flex flex-wrap gap-2">
+    <div class="mb-6 flex flex-wrap gap-2">
       <InputGroup class="max-w-xs"><InputGroupInput v-model="search" type="search" placeholder="Search clients" aria-label="Search clients" /><InputGroupAddon><SearchIcon /></InputGroupAddon></InputGroup>
       <AppSelect v-if="clients.some((c) => !c.active)" v-model="show" :options="[{ value: 'current', label: 'Current' }, { value: 'archived', label: 'Archived' }]" class="w-32" aria-label="Which clients" />
     </div>
-    <Card class="py-1">
+    <Card>
       <CardContent>
         <ClientTable v-if="listed.length" :clients="listed" contacts />
         <p v-else class="py-6 text-center text-muted-foreground">No clients match.</p>

@@ -107,7 +107,7 @@ const remove = async () => {
 <template>
   <ErrorNote :message="loadError" />
   <EmptyState v-if="hooks && !hooks.length" title="No addresses yet" description="Hoursettle can tell another program when something happens, such as an invoice being paid." />
-  <Card v-else-if="hooks" class="gap-0 py-1">
+  <Card v-else-if="hooks">
     <CardContent>
       <Table>
         <TableHeader><TableRow><TableHead>Address</TableHead><TableHead class="max-md:hidden">Told about</TableHead><TableHead>Latest</TableHead><TableHead><span class="sr-only">Open</span></TableHead></TableRow></TableHeader>
@@ -129,7 +129,7 @@ const remove = async () => {
     </CardContent>
   </Card>
 
-  <section v-if="opened" ref="messages" tabindex="-1" aria-label="Messages" class="mt-3 scroll-mt-14 outline-none">
+  <section v-if="opened" ref="messages" tabindex="-1" aria-label="Messages" class="mt-10 scroll-mt-14 outline-none">
   <Card>
     <CardHeader><CardTitle>Messages in the last 30 days</CardTitle><CardDescription class="wrap-anywhere">{{ opened.url }}</CardDescription></CardHeader>
     <CardContent>

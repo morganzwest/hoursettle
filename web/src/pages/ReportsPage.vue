@@ -102,12 +102,12 @@ const address = computed(() => new URLSearchParams(Object.entries(route.query as
     <Button @click="exporting = true"><FileSpreadsheetIcon />Export to Excel</Button>
   </PageHeader>
 
-  <div class="mb-3 flex flex-col gap-2 lg:flex-row lg:items-start">
+  <div class="mb-6 flex flex-col gap-4">
     <Tabs :model-value="kind" @update:model-value="set({ report: $event === 'time' ? null : String($event) })">
       <TabsList><TabsTrigger value="time">Time</TabsTrigger><TabsTrigger value="agreements">Agreements</TabsTrigger><TabsTrigger value="invoices">Invoices</TabsTrigger></TabsList>
     </Tabs>
-    <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex-1 lg:flex lg:flex-wrap lg:*:w-38">
-      <AppSelect :model-value="range" :options="[...ranges, ...(range === 'other' ? [{ value: 'other', label: 'Other dates' }] : [])]" aria-label="Dates" class="lg:w-38" @update:model-value="set({ range: $event, from: null, to: null })" />
+    <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex lg:flex-wrap lg:*:w-41">
+      <AppSelect :model-value="range" :options="[...ranges, ...(range === 'other' ? [{ value: 'other', label: 'Other dates' }] : [])]" aria-label="Dates" class="lg:w-41" @update:model-value="set({ range: $event, from: null, to: null })" />
       <DatePicker :model-value="from" :max="to" aria-label="From" @update:model-value="setDates($event, to)" />
       <DatePicker :model-value="to" :min="from" aria-label="To" @update:model-value="setDates(from, $event)" />
       <AppCombobox v-if="lists?.teams.length" :model-value="Number(text('team'))" :options="teams" search="Search teams" aria-label="Team" @update:model-value="set({ team: $event, client: 0, project: 0 })" />
@@ -115,7 +115,7 @@ const address = computed(() => new URLSearchParams(Object.entries(route.query as
       <template v-if="kind === 'time'">
         <AppCombobox :model-value="Number(text('project'))" :options="projects" search="Search projects" aria-label="Project" @update:model-value="set({ project: $event })" />
         <AppCombobox :model-value="Number(text('user'))" :options="people" search="Search people" aria-label="Person" @update:model-value="set({ user: $event })" />
-        <AppSelect :model-value="text('billable')" :options="billable" aria-label="Billable" class="lg:w-38" @update:model-value="set({ billable: $event })" />
+        <AppSelect :model-value="text('billable')" :options="billable" aria-label="Billable" class="lg:w-41" @update:model-value="set({ billable: $event })" />
       </template>
       <Button v-if="narrowed" variant="ghost" class="lg:w-auto!" @click="set(Object.fromEntries(narrowing.map((k) => [k, null])))"><XIcon />Clear</Button>
     </div>

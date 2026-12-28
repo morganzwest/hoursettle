@@ -18,7 +18,7 @@ const months = computed(() => props.report.months.slice(-18).map((m) => ({ month
 
 <template>
   <EmptyState v-if="!report.count && !report.owed.length" title="No invoices" description="None were issued between these dates, and nothing is owed." />
-  <div v-else class="space-y-3">
+  <div v-else class="space-y-10">
     <StatStrip>
       <StatTile label="Invoiced" :value="roughMoney(report.subtotalPence)" :note="`${report.count} before tax`" />
       <StatTile label="Tax" :value="roughMoney(report.taxPence)" />
@@ -26,8 +26,8 @@ const months = computed(() => props.report.months.slice(-18).map((m) => ({ month
       <StatTile label="Usually paid in" :value="report.daysToPay === null ? 'None paid' : `${report.daysToPay} ${report.daysToPay === 1 ? 'day' : 'days'}`" />
       <StatTile label="Unpaid today" :value="roughMoney(report.owedTotal.totalPence)" :note="late ? `${roughMoney(late)} late` : 'none late'" />
     </StatStrip>
-    <div v-if="report.count" class="grid items-start gap-3 xl:grid-cols-5">
-      <Card class="gap-1 xl:col-span-3">
+    <div v-if="report.count" class="grid items-start gap-x-14 gap-y-10 wide:grid-cols-5">
+      <Card class="wide:col-span-3">
         <CardHeader><CardTitle>Invoiced to each client</CardTitle></CardHeader>
         <CardContent>
           <Table>
@@ -45,12 +45,12 @@ const months = computed(() => props.report.months.slice(-18).map((m) => ({ month
           </Table>
         </CardContent>
       </Card>
-      <Card v-if="months.length > 1" class="xl:col-span-2">
+      <Card v-if="months.length > 1" class="wide:col-span-2">
         <CardHeader><CardTitle>Invoiced each month</CardTitle></CardHeader>
         <CardContent class="overflow-x-auto"><MonthChart label="Invoiced each month" :points="months" :format="roughMoney" :finished="months.at(-1)!.month < today().slice(0, 7)" /></CardContent>
       </Card>
     </div>
-    <Card v-if="report.owed.length" class="gap-1">
+    <Card v-if="report.owed.length">
       <CardHeader><CardTitle>Unpaid today</CardTitle><CardDescription>Whenever it was issued, with tax.</CardDescription></CardHeader>
       <CardContent>
         <Table>

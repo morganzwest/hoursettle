@@ -18,15 +18,15 @@ const share = (part: number, whole: number) => (whole ? Math.min(100, (part / wh
 
 <template>
   <div :class="{ 'flex items-center gap-2.5': compact }">
-    <div class="flex items-baseline justify-between gap-x-2 text-xs" :class="{ 'order-last whitespace-nowrap': compact }">
+    <div class="flex items-baseline justify-between gap-x-2 text-sm" :class="{ 'order-last whitespace-nowrap': compact }">
       <span class="shrink-0 font-medium whitespace-nowrap" :class="{ 'text-over-text': over, 'order-last': !compact }">{{ note }}</span>
       <span class="text-muted-foreground" :class="{ 'max-sm:hidden': compact }">{{ short(used) }} of {{ short(allowed) }}{{ compact ? (extra ? ` + ${short(extra)}` : '') : ` hours${extra ? `, and ${short(extra)} extra agreed` : ''}` }}</span>
     </div>
-    <div class="relative" :class="compact ? 'w-14 shrink-0 sm:w-20' : 'mt-1'" aria-hidden="true">
-      <div class="h-1.5 overflow-hidden rounded-full bg-muted">
+    <div class="relative" :class="compact ? 'w-14 shrink-0 sm:w-20' : 'mt-1.5'" aria-hidden="true">
+      <div class="h-2 overflow-hidden rounded-full bg-muted">
         <div class="h-full rounded-full" :class="over ? 'bg-over' : 'bg-under'" :style="{ width: over ? '100%' : share(used, limit) }" />
       </div>
-      <div v-if="over || extra" class="absolute -top-0.5 h-2.5 w-0.5 bg-foreground ring-2 ring-card" :style="{ left: over ? share(limit, used) : share(allowed, limit) }" />
+      <div v-if="over || extra" class="absolute -top-0.5 h-3 w-0.5 bg-foreground ring-2 ring-card" :style="{ left: over ? share(limit, used) : share(allowed, limit) }" />
     </div>
   </div>
 </template>

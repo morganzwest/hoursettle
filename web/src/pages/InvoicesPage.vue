@@ -69,7 +69,7 @@ const to = ref(today())
     <Button as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
   </EmptyState>
   <template v-else-if="invoices && ready">
-    <div class="mb-3 flex flex-wrap items-center gap-2">
+    <div class="mb-6 flex flex-wrap items-center gap-2">
       <Tabs v-model="show" class="max-w-full overflow-x-auto">
         <TabsList><TabsTrigger v-for="[value, label, test] in tests" :key="value" :value="value">{{ label }} {{ invoices.filter(test).length }}</TabsTrigger></TabsList>
       </Tabs>

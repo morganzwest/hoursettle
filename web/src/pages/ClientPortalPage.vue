@@ -14,7 +14,7 @@ const { data: client, error } = useLoad(() => api.get<ClientDetail>('/clients/' 
   <PageHeader title="Portal" :trail="[['/clients', 'Clients'], [`/clients/${id}?tab=portal`, client?.name ?? 'Client']]" />
   <ErrorNote :message="error" />
   <div class="mx-auto max-w-6xl text-sm">
-    <p v-if="client" class="mb-4 flex items-center gap-2 rounded-lg bg-muted px-3 py-2"><EyeIcon class="size-4 shrink-0 text-muted-foreground" />This is what people at {{ client.name }} see.</p>
+    <p v-if="client" class="mb-8 flex items-center gap-2 rounded-xl bg-muted/70 px-4 py-3"><EyeIcon class="size-4 shrink-0 text-muted-foreground" />This is what people at {{ client.name }} see.</p>
     <PortalHome :api="`/clients/${id}/portal/preview`" invoices="/invoices" preview />
   </div>
 </template>

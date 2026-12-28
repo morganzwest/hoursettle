@@ -34,7 +34,7 @@ const remove = async () => {
 </script>
 
 <template>
-  <div class="grid items-start gap-3 lg:grid-cols-3">
+  <div class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-3">
     <Card>
       <CardHeader>
         <CardDescription>{{ left < 0 ? 'Hours over' : 'Hours left' }}</CardDescription>
@@ -51,7 +51,7 @@ const remove = async () => {
         <p v-if="balance?.expires && balance.forecast?.state !== 'expires'" class="text-muted-foreground">{{ words(balance.expiringMinutes!) }} to use by {{ longDate(balance.expires) }}.</p>
       </CardContent>
     </Card>
-    <Card class="gap-1.5 lg:col-span-2">
+    <Card class="lg:col-span-2">
       <CardHeader><CardTitle>Top-ups</CardTitle></CardHeader>
       <CardContent>
         <Table v-if="prepaid.blocks.length">
@@ -94,7 +94,7 @@ const remove = async () => {
         <p v-else class="text-muted-foreground">No hours have been bought.</p>
       </CardContent>
     </Card>
-    <Card v-if="prepaid.months.length" class="gap-1.5 lg:col-span-3">
+    <Card v-if="prepaid.months.length" class="lg:col-span-3">
       <CardHeader><CardTitle>Month by month</CardTitle></CardHeader>
       <CardContent>
         <Table>

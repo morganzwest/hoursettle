@@ -95,7 +95,7 @@ const cancelInvite = async (id: number) => {
   <ErrorNote class="mb-3" :message="loadError || error" />
   <PageLoading v-if="!data && !loadError" />
   <template v-if="data">
-    <Card class="py-1">
+    <Card>
       <CardContent>
         <Table>
           <TableHeader>
@@ -147,7 +147,7 @@ const cancelInvite = async (id: number) => {
       </CardContent>
     </Card>
 
-    <Card v-if="data.invites.length" class="mt-3">
+    <Card v-if="data.invites.length" class="mt-10 border-t pt-8">
       <CardHeader><CardTitle>Waiting to join</CardTitle></CardHeader>
       <CardContent>
         <ul class="divide-y">

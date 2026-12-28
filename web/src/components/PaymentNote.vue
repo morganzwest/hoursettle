@@ -25,9 +25,9 @@ const said = (p: Payment) => {
 </script>
 
 <template>
-  <div v-if="shown.length || problems.length" class="mx-auto mb-3 max-w-3xl space-y-2 text-sm print:hidden">
+  <div v-if="shown.length || problems.length" class="mx-auto mb-5 max-w-4xl space-y-2 text-sm print:hidden">
     <PaymentProblem here v-for="p in problems" :key="p.id" :payment="{ ...p, number: invoice.number }" @changed="$emit('changed')" />
-    <div v-if="shown.length" class="space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2">
+    <div v-if="shown.length" class="space-y-1.5 rounded-xl bg-muted/70 px-4 py-3">
       <div v-for="p in shown" :key="p.id">
         <p>{{ said(p) }}</p>
         <p class="text-xs wrap-anywhere text-muted-foreground">

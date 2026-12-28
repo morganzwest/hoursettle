@@ -42,10 +42,10 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
 
 <template>
   <ErrorNote :message="error" />
-  <div v-if="home" class="space-y-3">
+  <div v-if="home" class="space-y-10">
     <p v-if="home.welcome" class="max-w-prose whitespace-pre-line text-muted-foreground">{{ home.welcome }}</p>
     <PortalRequests v-if="home.requests" :home="home" :preview="preview" :refresh="refresh" />
-    <div v-if="home.hours || chart.length" class="grid gap-3" :class="{ 'md:grid-cols-2': home.hours && chart.length }">
+    <div v-if="home.hours || chart.length" class="grid gap-x-14 gap-y-10" :class="{ 'md:grid-cols-2': home.hours && chart.length }">
       <Card v-if="home.hours">
         <CardHeader><CardTitle>Your hours</CardTitle></CardHeader>
         <CardContent>
@@ -69,7 +69,7 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
     <PortalAnswers v-if="answered.length" :requests="answered" :tax="home.taxLabel" />
 
     <section v-if="home.invoices" aria-labelledby="portal-invoices">
-      <div class="mt-5 mb-2 flex flex-wrap items-baseline justify-between gap-2">
+      <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="portal-invoices" class="text-base font-semibold">Invoices</h2>
         <p v-if="home.unpaidPence || home.arrivingPence" class="text-muted-foreground">
           <template v-if="home.unpaidPence"><span class="font-medium text-foreground">{{ money(home.unpaidPence) }}</span> to pay</template>{{ home.unpaidPence && home.arrivingPence ? ', ' : '' }}<template v-if="home.arrivingPence"><span class="font-medium text-foreground">{{ money(home.arrivingPence) }}</span> on its way</template>
@@ -78,7 +78,7 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
       <InvoiceTable :invoices="home.invoices" :base="invoices" portal />
     </section>
 
-    <Card v-if="time" class="mt-5">
+    <Card v-if="time">
       <CardHeader>
         <CardTitle class="text-base">Time</CardTitle>
         <CardDescription>{{ clock(time.totalMinutes) }} hours in {{ longMonth(month!) }}</CardDescription>

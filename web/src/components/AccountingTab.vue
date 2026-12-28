@@ -108,8 +108,8 @@ const save = () =>
     <Alert v-if="panel.noKey" class="mb-3"><CircleAlertIcon /><AlertTitle>This needs a secret key</AlertTitle><AlertDescription>Set <code>HOURSETTLE_SECRET_KEY</code> on the server and restart it. It encrypts what is saved here.</AlertDescription></Alert>
     <ErrorNote :message="notice" class="mb-3" />
 
-    <div v-if="!chosen" class="grid items-start gap-3 lg:grid-cols-2">
-      <Card v-for="(label, p) in names" :key="p">
+    <div v-if="!chosen" class="grid gap-5 lg:grid-cols-2">
+      <Card v-for="(label, p) in names" :key="p" boxed>
         <CardHeader>
           <CardTitle>{{ p === 'xero' ? 'Xero' : 'QuickBooks Online' }}</CardTitle>
           <CardDescription>{{ p === 'xero' ? 'Sends invoices when you issue them, and marks them as paid here when they are paid there.' : 'The same, for QuickBooks companies outside the United States.' }}</CardDescription>
@@ -160,7 +160,7 @@ const save = () =>
       </CardContent>
     </Card>
 
-    <div v-else class="grid items-start gap-3 lg:grid-cols-2">
+    <div v-else class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-2">
       <Card>
         <CardHeader><CardTitle>{{ name }}</CardTitle></CardHeader>
         <CardContent class="space-y-3">

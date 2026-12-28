@@ -45,8 +45,8 @@ const access = (c: PortalPanel['clients'][number]) => (!c.enabled ? 'Off' : !c.c
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
   <PageLoading v-if="!panel && !loadError" />
-  <form v-if="panel" id="portal" class="grid items-start gap-3 lg:grid-cols-2 2xl:grid-cols-3" @submit.prevent="save">
-    <div class="space-y-3">
+  <form v-if="panel" id="portal" class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-2" @submit.prevent="save">
+    <div class="space-y-10">
       <Card>
         <CardContent class="space-y-4">
           <SwitchField v-model="panel.enabled" label="Client portal" hint="While this is off, no client can get in. You then choose which clients have it." />
@@ -66,7 +66,7 @@ const access = (c: PortalPanel['clients'][number]) => (!c.enabled ? 'Off' : !c.c
       <CardHeader><CardTitle>What clients see</CardTitle><CardDescription>A client can have settings of its own instead.</CardDescription></CardHeader>
       <CardContent><PortalViewForm v-model="panel.view" /></CardContent>
     </Card>
-    <Card class="lg:max-2xl:col-span-2">
+    <Card class="border-t pt-8 lg:col-span-2">
       <CardHeader><CardTitle>Clients</CardTitle><CardDescription>{{ using }} of {{ panel.clients.length }} have the portal. Open one to turn it on and invite people.</CardDescription></CardHeader>
       <CardContent>
         <Table v-if="panel.clients.length">

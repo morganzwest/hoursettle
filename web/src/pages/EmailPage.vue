@@ -133,7 +133,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
   <template v-if="panel">
     <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>{{ panel.enabled ? 'Email is stopped' : 'Email cannot be turned on yet' }}</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
     <Alert v-else-if="panel.problem" variant="destructive" class="mb-3"><CircleAlertIcon /><AlertTitle>Email is not getting through</AlertTitle><AlertDescription>{{ panel.problem }} Everything waits, for up to a day, and is tried again every few minutes.</AlertDescription></Alert>
-    <form id="email" class="grid items-start gap-3 lg:grid-cols-2" @submit.prevent="save">
+    <form id="email" class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-2" @submit.prevent="save">
       <Card>
         <CardHeader><CardTitle>Mail server</CardTitle><CardDescription>Your own, or the one your email provider gives you for SMTP.</CardDescription></CardHeader>
         <CardContent class="space-y-4">
@@ -160,7 +160,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         </CardContent>
       </Card>
 
-      <div v-if="form.enabled" class="space-y-3">
+      <div v-if="form.enabled" class="space-y-10">
         <Card>
           <CardHeader><CardTitle>Hours alerts</CardTitle><CardDescription>When 75%, 90% and 100% of an agreement's hours are used. Each is sent once in a period.</CardDescription></CardHeader>
           <CardContent class="space-y-4">
@@ -200,11 +200,11 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
       </div>
     </form>
 
-    <Card v-if="panel.enabled || list.data.value?.all" class="mt-3">
+    <Card v-if="panel.enabled || list.data.value?.all" class="mt-10 border-t pt-8">
       <CardHeader><CardTitle>Recent email</CardTitle><CardDescription>The last 90 days.</CardDescription></CardHeader>
       <CardContent>
         <ErrorNote :message="list.error.value" />
-        <Tabs v-if="list.data.value" v-model="status" class="mb-2 max-w-full overflow-x-auto">
+        <Tabs v-if="list.data.value" v-model="status" class="mb-3 max-w-full overflow-x-auto">
           <TabsList>
             <TabsTrigger value="">All {{ list.data.value.all }}</TabsTrigger>
             <TabsTrigger value="waiting">Waiting {{ list.data.value.waiting }}</TabsTrigger>

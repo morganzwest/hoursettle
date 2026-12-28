@@ -92,11 +92,11 @@ const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.e
 <template>
   <LeaveGuard :changed="!!changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />
-  <p v-if="portal && !portal.companyOn" class="mb-3 rounded-lg bg-muted px-3 py-2">
+  <p v-if="portal && !portal.companyOn" class="mb-3 rounded-xl bg-muted/70 px-4 py-3">
     The client portal is off for the whole company, so nobody can use it yet.
     <RouterLink v-if="can('admin')" to="/client-portal" class="underline underline-offset-4">Turn it on</RouterLink><template v-else>An admin can turn it on.</template>
   </p>
-  <div v-if="portal" class="grid items-start gap-3 lg:grid-cols-3">
+  <div v-if="portal" class="grid items-start gap-x-14 gap-y-10 lg:grid-cols-3">
     <Card class="lg:col-span-2">
       <CardHeader>
         <CardTitle>People who can sign in</CardTitle>

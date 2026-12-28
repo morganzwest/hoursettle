@@ -11,7 +11,10 @@ const props = withDefaults(defineProps<{
   open?: boolean
   class?: HTMLAttributes['class']
 }>(), {
-  defaultOpen: !defaultDocument?.cookie.includes(`${SIDEBAR_COOKIE_NAME}=false`),
+  // Until someone chooses, a narrow window gets the icons alone.
+  defaultOpen: () => defaultDocument?.cookie.includes(`${SIDEBAR_COOKIE_NAME}=`)
+    ? !defaultDocument.cookie.includes(`${SIDEBAR_COOKIE_NAME}=false`)
+    : (defaultDocument?.documentElement.clientWidth ?? 0) >= 1280,
   open: undefined,
 })
 

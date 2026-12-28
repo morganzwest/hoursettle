@@ -139,10 +139,10 @@ const actions = computed<[string, () => unknown][]>(() => {
     </DropdownMenu>
     <Button v-for="([label, act], i) in actions" :key="label" :variant="i === actions.length - 1 && inv?.status !== 'paid' && inv?.status !== 'void' ? 'default' : 'outline'" :class="{ 'max-sm:hidden': i < actions.length - 1 }" :disabled="busy || (label === 'Issue invoice' && (!!inv?.problem || !emails))" @click="act()">{{ label }}</Button>
   </PageHeader>
-  <ErrorNote :message="loadError || error" class="mx-auto mb-3 max-w-3xl print:hidden" />
-  <PageLoading v-if="!inv && !loadError" class="mx-auto max-w-3xl" />
+  <ErrorNote :message="loadError || error" class="mx-auto mb-5 max-w-4xl print:hidden" />
+  <PageLoading v-if="!inv && !loadError" class="mx-auto max-w-4xl" />
   <template v-if="inv">
-    <div v-if="data?.absent.length" class="mx-auto mb-3 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm print:hidden">
+    <div v-if="data?.absent.length" class="mx-auto mb-5 flex max-w-4xl flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-sm print:hidden">
       <p class="text-destructive">Could not load {{ listed(data.absent) }}, so {{ inv.status === 'draft' && !emails ? 'it cannot be issued yet' : 'something may be missing here' }}.</p>
       <Button variant="outline" size="sm" @click="redrawn">Try again</Button>
     </div>
@@ -150,7 +150,7 @@ const actions = computed<[string, () => unknown][]>(() => {
     <InvoiceMailNote v-else-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload">
       <InvoicePortalSwitch :invoice="inv" :emails="emails" @changed="reload" />
     </InvoiceMailNote>
-    <p v-else-if="inv.inPortal === false && inv.status !== 'void'" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">Not shown in the client portal.</p>
+    <p v-else-if="inv.inPortal === false && inv.status !== 'void'" class="mx-auto mb-5 max-w-4xl text-sm text-muted-foreground print:hidden">Not shown in the client portal.</p>
     <PaymentNote v-if="data!.payments.length" :invoice="inv" :payments="data!.payments" @changed="redrawn" />
     <InvoiceBookNote v-if="data?.book && can('billing')" :invoice="inv" :book="data.book" @changed="watchAgain(); reload()" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />

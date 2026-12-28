@@ -5,7 +5,11 @@ import type { Window } from '../types'
 
 // Each month's bar starts where the last one ended, so the final bar is what
 // is left once busy and quiet months have cancelled out.
-const props = defineProps<{ window: Window }>()
+const props = defineProps<{
+  window: Window
+  /** Also says under each month how much of what was allowed it used. */
+  hours?: boolean
+}>()
 
 const outcome = computed(() => {
   const w = props.window
@@ -19,11 +23,11 @@ const outcome = computed(() => {
 
 const bars = computed(() => {
   const w = props.window
-  const steps = w.months.map((m) => ({ name: shortMonth(m.month), full: monthName(m.month), change: m.varianceMinutes }))
-  if (w.carriedInMinutes) steps.unshift({ name: 'Before', full: 'Carried in', change: -w.carriedInMinutes })
+  const steps = w.months.map((m) => ({ name: shortMonth(m.month), full: monthName(m.month), change: m.varianceMinutes, note: `${short(m.usedMinutes)} of ${short(m.allowedMinutes)}` }))
+  if (w.carriedInMinutes) steps.unshift({ name: 'Before', full: 'Carried in', change: -w.carriedInMinutes, note: '' })
   let at = 0
   const out = steps.map((s) => ({ ...s, from: at, to: (at += s.change), label: signed(s.change) }))
-  out.push({ name: outcome.value, full: outcome.value === 'Over' ? 'Invoiced elsewhere' : outcome.value, change: at, from: 0, to: at, label: props.window.settled ? short(Math.abs(at)) : signed(at) })
+  out.push({ name: outcome.value, full: outcome.value === 'Over' ? 'Invoiced elsewhere' : outcome.value, change: at, from: 0, to: at, label: props.window.settled ? short(Math.abs(at)) : signed(at), note: '' })
 
   const points = out.flatMap((b) => [b.from, b.to])
   const range = Math.max(...points, 0) - Math.min(...points, 0) || 60
@@ -51,7 +55,7 @@ const spoken = computed(() =>
 
 <template>
   <figure>
-    <div role="img" :aria-label="spoken" class="relative mb-7 h-48">
+    <div role="img" :aria-label="spoken" class="relative h-56" :class="hours ? 'mb-14' : 'mb-8'">
       <div class="absolute inset-x-0 h-px bg-muted-foreground/60" :style="{ top: bars.zero + '%' }" />
       <div class="absolute inset-0 flex">
         <div v-for="(b, i) in bars.items" :key="i" class="relative min-w-0 flex-1" :title="`${b.full}: ${b.label}`">
@@ -61,24 +65,25 @@ const spoken = computed(() =>
             :style="{ top: b.end + '%' }"
           />
           <div
-            class="absolute left-1/2 w-[min(24px,62%)] -translate-x-1/2"
-            :class="b.over ? 'rounded-t bg-over' : 'rounded-b bg-under'"
+            class="absolute left-1/2 w-[min(44px,62%)] -translate-x-1/2"
+            :class="b.over ? 'rounded-t-[5px] bg-over' : 'rounded-b-[5px] bg-under'"
             :style="{ top: b.y + '%', height: b.height + '%' }"
           />
           <span
-            class="absolute left-1/2 -translate-x-1/2 text-xs font-semibold whitespace-nowrap"
+            class="absolute left-1/2 -translate-x-1/2 text-sm font-semibold whitespace-nowrap"
             :style="{ top: b.change < 0 ? `calc(${b.end}% + 2px)` : `calc(${b.end}% - 1.45em)` }"
             >{{ b.label }}</span
           >
           <span
-            class="absolute -bottom-6 left-1/2 -translate-x-1/2 text-xs whitespace-nowrap"
+            class="absolute -bottom-7 left-1/2 -translate-x-1/2 text-sm whitespace-nowrap"
             :class="i === bars.items.length - 1 ? 'font-semibold' : 'text-muted-foreground'"
             >{{ b.name }}</span
           >
+          <span v-if="hours" class="absolute -bottom-12.5 left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">{{ b.note }}</span>
         </div>
       </div>
     </div>
-    <figcaption class="flex gap-4 text-xs text-muted-foreground">
+    <figcaption class="flex gap-5 text-sm text-muted-foreground">
       <span><i class="mr-1.5 inline-block size-2.5 rounded-xs bg-over" />Hours over</span>
       <span><i class="mr-1.5 inline-block size-2.5 rounded-xs bg-under" />Hours under</span>
     </figcaption>

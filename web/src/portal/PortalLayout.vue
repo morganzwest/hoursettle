@@ -37,7 +37,7 @@ const save = async () => {
 <template>
   <div class="min-h-svh">
     <header class="border-b print:hidden">
-      <div class="mx-auto flex min-h-14 max-w-6xl items-center justify-between gap-4 px-4 py-2">
+      <div class="mx-auto flex min-h-18 max-w-[74rem] items-center justify-between gap-4 px-4 py-3 md:px-8">
         <RouterLink to="/portal" class="flex min-w-0 items-center gap-3" :aria-label="`${portal!.company}, home`"><CompanyLogo :version="portal!.logo" :name="portal!.company!" class="h-8" /></RouterLink>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
@@ -60,7 +60,7 @@ const save = async () => {
         </DropdownMenu>
       </div>
     </header>
-    <main class="mx-auto max-w-6xl p-4 pb-12 text-sm print:max-w-none print:p-0"><slot /></main>
+    <main class="mx-auto max-w-[74rem] p-4 pt-6 pb-12 text-sm md:px-8 md:pt-10 md:pb-16 print:max-w-none print:p-0"><slot /></main>
 
     <AppDialog v-model:open="changing" title="Change password">
       <form class="space-y-4" @submit.prevent="save">

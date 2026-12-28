@@ -149,7 +149,7 @@ function save() {
         <Button :id="`add-${what}`" type="button" variant="outline" size="sm" @click="add(list, what, what === 'discount' ? '%' : '£')"><PlusIcon />{{ button }}</Button>
       </fieldset>
       <TextField v-model="form.note" label="Note" hint="The client sees this below the total." multiline rows="3" maxlength="1000" />
-      <DialogFooter class="sticky -bottom-4 bg-muted sm:flex-wrap sm:items-center">
+      <DialogFooter class="sticky -bottom-6 -mx-6 -mb-6 border-t bg-popover px-6 py-4 sm:flex-wrap sm:items-center">
         <ErrorNote :message="error" class="max-sm:order-last sm:basis-full" />
         <p v-if="replacing" class="max-h-24 overflow-y-auto wrap-anywhere max-sm:order-last sm:basis-full">There now: {{ theirs || 'nothing added' }}.</p>
         <p class="mr-auto max-sm:order-last max-sm:mb-1" aria-live="polite">

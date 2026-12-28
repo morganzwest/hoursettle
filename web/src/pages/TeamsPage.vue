@@ -50,14 +50,14 @@ const remove = async () => {
     <EmptyState v-if="!data.teams.length" title="No teams yet" description="People on a team see a dashboard of the clients it looks after. Create one for sales or customer success, then give it clients.">
       <Button @click="open()"><PlusIcon />Create team</Button>
     </EmptyState>
-    <div class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
-      <Card v-for="t in data.teams" :key="t.id">
+    <div class="grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
+      <Card v-for="t in data.teams" :key="t.id" boxed>
         <CardHeader>
           <CardTitle>{{ t.name }}</CardTitle>
           <CardDescription>{{ teamKinds[t.kind] }}, {{ t.seesMoney ? 'sees hours and money' : 'sees hours only' }}</CardDescription>
           <CardAction v-if="can('billing')">
             <DropdownMenu>
-              <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-sm" :aria-label="`Actions for ${t.name}`"><EllipsisIcon /></Button></DropdownMenuTrigger>
+              <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-sm" class="-mt-1.5 -mr-2" :aria-label="`Actions for ${t.name}`"><EllipsisIcon /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem @select="open(t)">Edit</DropdownMenuItem>
                 <DropdownMenuItem variant="destructive" @select="askToDelete(t)">Delete</DropdownMenuItem>
@@ -66,7 +66,7 @@ const remove = async () => {
           </CardAction>
         </CardHeader>
         <CardContent class="flex-1">
-          <ul class="space-y-2">
+          <ul class="space-y-3">
             <li v-for="m in t.members" :key="m.userId" class="flex items-start gap-2.5" :class="{ 'opacity-60': !m.active }">
               <PersonAvatar :name="m.name" />
               <div class="min-w-0">
@@ -78,9 +78,9 @@ const remove = async () => {
             <li v-if="clientsOf(t.id, null)" class="border-t pt-2 text-xs text-muted-foreground">Without an owner: {{ clientsOf(t.id, null) }}</li>
           </ul>
         </CardContent>
-        <CardFooter class="justify-between border-t py-1.5">
+        <CardFooter class="justify-between py-2.5">
           <span class="text-muted-foreground">{{ t.clients }} {{ t.clients === 1 ? 'client' : 'clients' }}{{ t.synced ? ', people synced by SCIM' : '' }}</span>
-          <Button variant="ghost" size="sm" as-child><RouterLink :to="`/dashboard?team=${t.id}`">Dashboard</RouterLink></Button>
+          <Button variant="ghost" size="sm" class="-mr-3" as-child><RouterLink :to="`/dashboard?team=${t.id}`">Dashboard</RouterLink></Button>
         </CardFooter>
       </Card>
     </div>

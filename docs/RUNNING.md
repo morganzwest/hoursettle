@@ -48,7 +48,7 @@ Everything else is set inside Hoursettle.
 Email is optional. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to the address people use.
 
 1. Get the SMTP details from whoever provides your email: a server, a port, a username and a password. Google and Microsoft may want an app password, or an administrator to allow it. A relay such as Amazon SES or Postmark works too.
-2. In Hoursettle, open **Email**, fill them in and choose **Send a test**.
+2. In Hoursettle, open **Settings**, **Email**, fill them in and choose **Send a test**.
 3. Turn on **Send email** and save.
 
 Use a from address that your mail server is allowed to send for. Messages are much less likely to land in junk if the domain has SPF and DKIM records for that server.
@@ -59,7 +59,7 @@ Late payment reminders are off until you turn them on, on the same page. So are 
 
 Optional. Clients pay an invoice from the client portal, on a page that your own Stripe account shows them. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to an HTTPS address that Stripe can reach from the internet.
 
-1. In Hoursettle, open **Online payment**. It shows the address and the events that Stripe needs.
+1. In Hoursettle, open **Settings**, **Online payment**. It shows the address and the events that Stripe needs.
 2. In Stripe, make a restricted key with **Write** for **Checkout Sessions** and nothing else.
 3. In Stripe, add a webhook endpoint with that address and those events. Copy its signing secret.
 4. Paste both into Hoursettle, turn on **Take payments online** and save. This checks the key. The page then says when a message last came from Stripe, which shows that the webhook works.
@@ -78,14 +78,14 @@ Optional. Hoursettle sends each invoice when you issue it, and marks it as paid 
 
 You make an app of your own, so that nobody else stands between Hoursettle and your accounts.
 
-1. In Hoursettle, open **Connections**, choose Xero or QuickBooks, and copy the redirect address.
+1. In Hoursettle, open **Settings**, **Connections**, choose Xero or QuickBooks, and copy the redirect address.
 2. For Xero, sign in at [developer.xero.com](https://developer.xero.com/app/manage) and add a **web app**. For QuickBooks, sign in at [developer.intuit.com](https://developer.intuit.com) and add an app for **accounting**. Paste in the redirect address, for QuickBooks among the **production** settings of the app. Intuit asks some questions about the app before it gives you production keys. The development keys only work with a sandbox.
 3. Copy the app's client ID and secret into Hoursettle, and choose **Sign in**. Pick the company whose accounts to use.
 4. Choose where sales go and which tax rate to use. Nothing is sent before that.
 
 The accounts have to be in pounds. QuickBooks has to be for a company outside the United States, with **custom transaction numbers** turned on under Sales in its settings.
 
-Invoices keep their Hoursettle numbers. If the accounts already have some of the next ones, the page says so. Set a higher next number under **Company** first.
+Invoices keep their Hoursettle numbers. If the accounts already have some of the next ones, the page says so. Set a higher next number under **Settings**, **Company** first.
 
 Other programs can use the [API and webhooks](API.md).
 

@@ -44,11 +44,11 @@ function open(p?: Project) {
     <Button v-if="can('billing')" @click="open()"><PlusIcon />Add project</Button>
   </EmptyState>
   <template v-else-if="projects">
-    <div class="mb-3 flex flex-wrap gap-2">
+    <div class="mb-6 flex flex-wrap gap-2">
       <InputGroup class="max-w-xs"><InputGroupInput v-model="search" type="search" placeholder="Search projects" aria-label="Search projects" /><InputGroupAddon><SearchIcon /></InputGroupAddon></InputGroup>
       <AppSelect v-if="projects.some((p) => !p.active)" v-model="show" :options="[{ value: 'open', label: 'Open' }, { value: 'archived', label: 'Archived' }]" class="w-32" aria-label="Which projects" />
     </div>
-    <Card class="py-1">
+    <Card>
       <CardContent>
         <Table v-if="listed.length">
           <TableHeader>

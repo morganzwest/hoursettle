@@ -8,6 +8,14 @@
 @theme inline {
     --font-sans: 'Geist Variable', sans-serif;
     --font-heading: var(--font-sans);
+    /* The menu and margins take about 20rem, so side by side starts later than usual. */
+    --breakpoint-lg: 72rem;
+    --breakpoint-wide: 88rem;
+    /* A little larger than Tailwind's own, as most of the app is set in these two. */
+    --text-sm: 0.9375rem;
+    --text-sm--line-height: 1.5;
+    --text-xs: 0.84375rem;
+    --text-xs--line-height: 1.5;
     --color-over: var(--over);
     --color-over-text: var(--over-text);
     --color-under: var(--under);
@@ -62,21 +70,21 @@
     --secondary: oklch(0.97 0 0);
     --secondary-foreground: oklch(0.205 0 0);
     --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
+    --muted-foreground: oklch(0.5 0 0);
     --accent: oklch(0.97 0 0);
     --accent-foreground: oklch(0.205 0 0);
     --destructive: oklch(0.505 0.213 27.518);
     --border: oklch(0.922 0 0);
     --input: oklch(0.922 0 0);
     --ring: oklch(0.708 0 0);
-    --radius: 0.5rem;
-    --sidebar: oklch(0.985 0 0);
+    --radius: 0.5625rem;
+    --sidebar: oklch(0.967 0 0);
     --sidebar-foreground: oklch(0.145 0 0);
     --sidebar-primary: oklch(0.205 0 0);
     --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
+    --sidebar-accent: oklch(0.93 0 0);
     --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
+    --sidebar-border: oklch(0.91 0 0);
     --sidebar-ring: oklch(0.708 0 0);
 }
 
@@ -85,11 +93,11 @@
     --over: #e8683a;
     --over-text: #f08a63;
     --under: #5b8def;
-    --background: oklch(0.145 0 0);
+    --background: oklch(0.2 0 0);
     --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
+    --card: oklch(0.2 0 0);
     --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
+    --popover: oklch(0.235 0 0);
     --popover-foreground: oklch(0.985 0 0);
     --primary: oklch(0.922 0 0);
     --primary-foreground: oklch(0.205 0 0);
@@ -103,23 +111,14 @@
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.556 0 0);
-    --sidebar: oklch(0.205 0 0);
+    --sidebar: oklch(0.145 0 0);
     --sidebar-foreground: oklch(0.985 0 0);
     --sidebar-primary: oklch(0.922 0 0);
     --sidebar-primary-foreground: oklch(0.205 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
+    --sidebar-accent: oklch(0.25 0 0);
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
-}
-
-/* With a mouse, everything sits closer together. Phones keep the room that
-   fingers need. */
-@media screen and (width >= 48rem) {
-  :root {
-    --spacing: 0.21875rem;
-    --text-sm: 0.8125rem;
-  }
 }
 
 @layer base {
@@ -132,9 +131,20 @@
   body {
     @apply bg-background font-sans text-foreground tabular-nums antialiased;
   }
+  /* Behind the page, down the side that is kept for the scrollbar. */
+  body:has([data-slot='sidebar-inset']) {
+    @apply md:bg-sidebar print:bg-background;
+  }
   button:not(:disabled),
   [role='button']:not([aria-disabled='true']) {
     cursor: pointer;
+  }
+}
+
+/* Sections of a page, one under the other, with a line between them. */
+@utility sections {
+  & > * {
+    @apply border-t py-8 first:border-0 first:pt-0 last:pb-0 print:py-5;
   }
 }
 

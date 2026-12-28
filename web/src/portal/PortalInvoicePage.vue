@@ -48,16 +48,16 @@ async function pay() {
 <template>
   <PortalLayout :title="inv ? `Invoice ${invoiceNumber(inv.number!)}` : 'Invoice'">
     <h1 v-if="inv" tabindex="-1" class="sr-only">Invoice {{ invoiceNumber(inv.number!) }}</h1>
-    <div class="mx-auto mb-3 flex max-w-3xl flex-wrap justify-between gap-2 print:hidden">
+    <div class="mx-auto mb-5 flex max-w-4xl flex-wrap justify-between gap-2 print:hidden">
       <Button variant="ghost" as-child><RouterLink to="/portal"><ArrowLeftIcon />Back</RouterLink></Button>
       <div v-if="inv" class="flex flex-wrap gap-2">
         <Button :variant="inv.payment?.canPay ? 'outline' : 'default'" as-child><a :href="`/api/portal/invoices/${id}/pdf`" download><DownloadIcon />Download PDF</a></Button>
         <Button v-if="inv.payment?.canPay && (!checking || long)" :aria-disabled="busy" @click="pay">Pay {{ money(inv.totalPence) }}</Button>
       </div>
     </div>
-    <ErrorNote :message="error || failure" class="mx-auto mb-3 max-w-3xl" />
-    <div role="status" class="mx-auto max-w-3xl print:hidden">
-      <p v-if="note" class="mb-3 rounded-lg border bg-muted/50 px-3 py-2"><span class="font-medium">{{ note[0] }}</span> {{ note[1] }}</p>
+    <ErrorNote :message="error || failure" class="mx-auto mb-5 max-w-4xl" />
+    <div role="status" class="mx-auto max-w-4xl print:hidden">
+      <p v-if="note" class="mb-3 rounded-xl bg-muted/70 px-4 py-3"><span class="font-medium">{{ note[0] }}</span> {{ note[1] }}</p>
     </div>
     <InvoiceSheet v-if="inv" :inv="inv" :logo="portal!.logo" portal />
   </PortalLayout>
