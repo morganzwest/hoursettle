@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,9 @@ const checkEvery = 15 * time.Second
 // Run does the work that nobody is waiting for, until ctx ends. It finishes
 // the message it is sending first.
 func (a *App) Run(ctx context.Context) {
+	var others sync.WaitGroup
+	defer others.Wait()
+	others.Go(func() { a.connect(ctx) })
 	tick := time.NewTicker(checkEvery)
 	defer tick.Stop()
 	for {
@@ -230,6 +234,9 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	}
 	if e.Kind != mailReminder {
 		return inv.Status == Issued || inv.Status == Paid, nil
+	}
+	if wait, err := a.reminderWaits(ctx, a.q, inv.ID); err != nil || wait {
+		return false, err
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)
 	return s.Reminders && inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err

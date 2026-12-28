@@ -10,6 +10,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Accounting struct {
+	OnlyRow      bool
+	Provider     string
+	ClientID     string
+	ClientSecret []byte
+	Sandbox      bool
+	Connection   int64
+	BookID       *int64
+	RemoteID     string
+	AccessToken  []byte
+	AccessUntil  *time.Time
+	RefreshToken []byte
+	SignedOut    bool
+	CheckedAt    *time.Time
+	NextCheckAt  *time.Time
+	Problem      string
+	RetryAt      *time.Time
+}
+
 type Agreement struct {
 	ID              int64
 	ClientID        int64
@@ -39,6 +58,18 @@ type AllowanceOverride struct {
 	Minutes     int64
 }
 
+type ApiKey struct {
+	ID          int64
+	Name        string
+	Hash        []byte
+	Ending      string
+	Permissions []string
+	LastDay     *time.Time
+	CreatedBy   *int64
+	CreatedAt   time.Time
+	LastUsedAt  *time.Time
+}
+
 type AuthSetting struct {
 	OnlyRow      bool
 	PasswordOn   bool
@@ -66,6 +97,41 @@ type Authenticator struct {
 	LastStep    int64
 	Failures    int32
 	LockedUntil *time.Time
+}
+
+type Book struct {
+	ID          int64
+	Provider    string
+	OrgID       string
+	Name        string
+	Account     string
+	AccountName string
+	Taxes       []byte
+	Send        bool
+}
+
+type BookContact struct {
+	BookID   int64
+	ClientID int64
+	RemoteID string
+	Name     string
+}
+
+type BookInvoice struct {
+	BookID     int64
+	InvoiceID  int64
+	State      string
+	Problem    string
+	Remedy     string
+	AddClient  bool
+	Attempts   int32
+	NextAt     time.Time
+	AskedAt    *time.Time
+	RemoteID   *string
+	Seen       string
+	TotalPence *int64
+	PaidPence  int64
+	SeenAt     *time.Time
 }
 
 type Client struct {
@@ -164,6 +230,16 @@ type Identity struct {
 	Issuer   string
 	Subject  string
 	UserID   int64
+}
+
+type Import struct {
+	ID        int64
+	Kind      string
+	File      string
+	Added     int32
+	ByName    string
+	CreatedAt time.Time
+	UndoneAt  *time.Time
 }
 
 type Invoice struct {
@@ -354,6 +430,8 @@ type TimeEntry struct {
 	Minutes     int64
 	Description string
 	CreatedAt   time.Time
+	ImportID    *int64
+	ImportKey   []byte
 }
 
 type User struct {
@@ -368,4 +446,28 @@ type User struct {
 	Handle         pgtype.UUID
 	ScimID         *string
 	ScimDeleted    bool
+}
+
+type Webhook struct {
+	ID        int64
+	Url       string
+	Events    []string
+	Enabled   bool
+	Secret    []byte
+	CreatedAt time.Time
+}
+
+type WebhookMessage struct {
+	ID        int64
+	WebhookID int64
+	MessageID string
+	Event     string
+	Body      string
+	Status    string
+	Attempts  int32
+	NextAt    time.Time
+	Answer    *int32
+	Problem   string
+	CreatedAt time.Time
+	TriedAt   *time.Time
 }

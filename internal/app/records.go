@@ -76,6 +76,9 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 		if err != nil {
 			return taken(err, clientTaken)
 		}
+		if err := a.announce(ctx, q, ClientAdded, about{Client: &id}); err != nil {
+			return err
+		}
 		return a.record(ctx, q, AreaClients, "Added the client %s", c.Name)
 	})
 	return id, err
@@ -83,13 +86,19 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 
 // UpdateClient changes a client's details. Issued invoices keep the old ones.
 func (a *App) UpdateClient(ctx context.Context, c Client) error {
-	if err := c.check(); err != nil {
-		return err
-	}
+	return a.changeClient(ctx, c.ID, func(*Client) Client { return c })
+}
+
+// changeClient works out the new details from the ones there are.
+func (a *App) changeClient(ctx context.Context, id int64, change func(old *Client) Client) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		old, err := q.LockClient(ctx, c.ID)
+		old, err := q.LockClient(ctx, id)
 		if err != nil {
 			return missing(err, "client")
+		}
+		c := change(new(toClient(old)))
+		if err := c.check(); err != nil {
+			return err
 		}
 		if err := q.UpdateClient(ctx, store.UpdateClientParams(c)); err != nil {
 			return taken(err, clientTaken)
@@ -132,6 +141,11 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 		what.add(old.Address != c.Address, "address")
 		what.add(old.Reference != c.Reference, "reference")
 		what.add(!equalPtr(old.PaymentDays, c.PaymentDays), "payment days")
+		if len(what) > 0 || old.Active != c.Active {
+			if err := a.announce(ctx, q, ClientChanged, about{Client: &c.ID}); err != nil {
+				return err
+			}
+		}
 		if len(what) == 0 {
 			return nil
 		}
@@ -193,10 +207,19 @@ type FixedPrice struct {
 // can be attached to a client later, but a project cannot move between clients.
 // Time already logged stays with the agreement it was logged under.
 func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64, error) {
+	err := a.tx(ctx, func(q *store.Queries) error {
+		var err error
+		id, err = a.saveProject(ctx, q, id, p)
+		return err
+	})
+	return id, err
+}
+
+func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p ProjectInput) (int64, error) {
 	if err := text(&p.Name, "a name for the project", 100); err != nil {
 		return 0, err
 	}
-	err := a.tx(ctx, func(q *store.Queries) error {
+	err := func() error {
 		var current store.Project
 		if id != 0 {
 			var err error
@@ -249,17 +272,20 @@ func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64,
 		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs}); err != nil {
 			return err
 		}
-		summary := "Changed the project %s"
+		summary, event := "Changed the project %s", ProjectChanged
 		switch {
 		case current.ID == 0:
-			summary = "Added the project %s"
+			summary, event = "Added the project %s", ProjectAdded
 		case current.Active && !p.Active:
 			summary = "Archived the project %s"
 		case !current.Active && p.Active:
 			summary = "Restored the project %s"
 		}
+		if err := a.announce(ctx, q, event, about{Project: &id}); err != nil {
+			return err
+		}
 		return a.record(ctx, q, AreaClients, summary, p.Name)
-	})
+	}()
 	return id, err
 }
 
@@ -415,7 +441,10 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 			UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
 			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
 		})
-		return err
+		if err != nil || !byKey(ctx) {
+			return err
+		}
+		return a.record(ctx, q, AreaTime, "Logged %s for %s on %s: %s", formatMinutes(in.Minutes), u.Name, formatDate(in.WorkedOn), in.Description)
 	})
 	return id, err
 }
@@ -446,12 +475,18 @@ func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) 
 
 // ChangeTime edits an entry: a user's own, or anyone's for a manager.
 func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) error {
-	if err := in.check(); err != nil {
-		return err
-	}
+	return a.changeTime(ctx, u, id, func(store.TimeEntry) TimeInput { return in })
+}
+
+// changeTime works out the new entry from the one there is.
+func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old store.TimeEntry) TimeInput) error {
 	return a.tx(ctx, func(q *store.Queries) error {
 		e, err := a.editable(ctx, q, u, id)
 		if err != nil {
+			return err
+		}
+		in := change(e)
+		if err := in.check(); err != nil {
 			return err
 		}
 		var agreement *int64
@@ -498,7 +533,7 @@ func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 // recordTime notes a change to an entry, as it was before, if it belongs to
 // someone else.
 func (a *App) recordTime(ctx context.Context, q *store.Queries, u User, e store.TimeEntry, verb string) error {
-	if e.UserID == u.ID {
+	if e.UserID == u.ID && !byKey(ctx) {
 		return nil
 	}
 	owner, err := q.GetUser(ctx, e.UserID)

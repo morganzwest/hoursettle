@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -273,6 +274,7 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 		}
 		defer a.wake()
 	}
+	defer a.connecting.wake()
 	return a.tx(ctx, func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, id)
 		if err != nil {
@@ -305,6 +307,12 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 		if err != nil {
 			return err
 		}
+		if err := a.announce(ctx, q, InvoiceIssued, about{Invoice: &id}); err != nil {
+			return err
+		}
+		if err := a.queueBook(ctx, q, id); err != nil {
+			return err
+		}
 		if err := a.record(ctx, q, AreaBilling, "Issued invoice %04d to %s", number, h.client.Name); err != nil || mail == nil {
 			return err
 		}
@@ -315,6 +323,13 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 
 // MarkInvoice moves an issued invoice to paid or void, or a paid one back.
 func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
+	if status == Void {
+		// Voiding it in the accounts may take a moment, and must not be left
+		// half done if whoever asked has gone.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+		defer cancel()
+	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, id)
 		if err != nil {
@@ -325,35 +340,49 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		default:
 			return conflict("A %s invoice cannot be marked %s.", inv.Status, status)
 		}
-		p, summary := store.SetInvoiceStatusParams{ID: id, Status: status}, "Marked invoice %04d to %s as not paid"
-		switch status {
-		case Paid:
-			today := a.today().Time()
-			p.PaidOn, summary = &today, "Marked invoice %04d to %s as paid"
-		case Void:
-			summary = "Voided invoice %04d to %s"
+		if status == Void {
+			if err := a.voidInBooks(ctx, q, inv); err != nil {
+				return err
+			}
 		}
-		if err := q.SetInvoiceStatus(ctx, p); err != nil {
+		return a.markInvoice(ctx, q, inv, status, new(a.today()))
+	})
+}
+
+// markInvoice changes the status of a locked invoice, and whatever follows
+// from that. PaidOn is only for one that is paid.
+func (a *App) markInvoice(ctx context.Context, q *store.Queries, inv store.Invoice, status string, paidOn *billing.Date) error {
+	id, event := inv.ID, InvoiceUnpaid
+	p, summary := store.SetInvoiceStatusParams{ID: id, Status: status}, "Marked invoice %04d to %s as not paid"
+	switch status {
+	case Paid:
+		p.PaidOn, summary, event = timePtr(paidOn), "Marked invoice %04d to %s as paid", InvoicePaid
+	case Void:
+		summary, event = "Voided invoice %04d to %s", InvoiceVoided
+	}
+	if err := q.SetInvoiceStatus(ctx, p); err != nil {
+		return err
+	}
+	if status == Issued {
+		// Give them a day to see that it is owed after all.
+		if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
+			ID: id, RemindersStopped: inv.RemindersStopped, RemindersFrom: a.tomorrow(),
+		}); err != nil {
 			return err
 		}
-		if status == Issued {
-			// Give them a day to see that it is owed after all.
-			if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
-				ID: id, RemindersStopped: inv.RemindersStopped, RemindersFrom: a.tomorrow(),
-			}); err != nil {
-				return err
-			}
+	}
+	// Nothing about it should arrive after this.
+	cancel := store.CancelEmailsParams{Invoice: &id}
+	if status == Paid {
+		cancel.Kind = new(mailReminder)
+	}
+	if status == Paid || status == Void {
+		if err := q.CancelEmails(ctx, cancel); err != nil {
+			return err
 		}
-		// Nothing about it should arrive after this.
-		cancel := store.CancelEmailsParams{Invoice: &id}
-		if status == Paid {
-			cancel.Kind = new(mailReminder)
-		}
-		if status == Paid || status == Void {
-			if err := q.CancelEmails(ctx, cancel); err != nil {
-				return err
-			}
-		}
-		return a.record(ctx, q, AreaBilling, summary, *inv.Number, inv.BuyerName)
-	})
+	}
+	if err := a.announce(ctx, q, event, about{Invoice: &id}); err != nil {
+		return err
+	}
+	return a.record(ctx, q, AreaBilling, summary, *inv.Number, inv.BuyerName)
 }

@@ -1,0 +1,1080 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/sheet"
+	"github.com/morganzwest/hoursettle/internal/store"
+)
+
+// Kinds of file.
+const (
+	ImportClients  = "clients"
+	ImportProjects = "projects"
+	ImportTime     = "time"
+)
+
+// MostImported is the largest file, in bytes.
+const MostImported = 5 << 20
+
+const (
+	mostTimeLines  = 20_000
+	mostOtherLines = 2_000
+	mostShown      = 200 // lines of each sort in a preview
+	mostProblems   = 100
+)
+
+// ImportOptions say what to do with a file.
+type ImportOptions struct {
+	Kind string
+	File string // its name
+	// Save is the Check of a preview. Empty saves nothing.
+	Save string
+	// NotBillable saves time that can no longer be billed as not billable.
+	// Without it, such time is a problem.
+	NotBillable bool
+	// BilledTo is the last day that has already been billed. Time up to then
+	// is saved as not billable.
+	BilledTo *billing.Date
+	// AddPeople adds anyone missing, as someone who has left. Admins only.
+	AddPeople bool
+}
+
+// ImportPreview is what saving a file would do.
+type ImportPreview struct {
+	Kind     string          `json:"kind"`
+	File     string          `json:"file"`
+	New      int             `json:"new"`
+	Existing int             `json:"existing"`
+	Wrong    int             `json:"wrong"`
+	Unused   []string        `json:"unused"` // headings
+	Problems []ImportProblem `json:"problems"`
+	Columns  []string        `json:"columns"`
+	Rows     []ImportRow     `json:"rows"` // the first of them
+	// Check stands for exactly this outcome. Saving needs it.
+	Check string `json:"check"`
+	Saved bool   `json:"saved"`
+
+	// For time only.
+	Minutes     billing.Minutes `json:"minutes"`
+	From        *billing.Date   `json:"from"`
+	To          *billing.Date   `json:"to"`
+	Unbillable  int             `json:"unbillable"` // lines that can no longer be billed
+	WillBill    []ImportBill    `json:"willBill"`
+	NewPeople   []string        `json:"newPeople"`
+	CanAdd      int             `json:"canAdd"` // people missing who could be added
+	NewClients  []string        `json:"newClients"`
+	NewProjects [][2]string     `json:"newProjects"` // client and name
+}
+
+// ImportProblem is something wrong with some lines.
+type ImportProblem struct {
+	Where   string `json:"where"`
+	Message string `json:"message"`
+	lines   []int
+}
+
+// ImportRow is one line, as it would be saved.
+type ImportRow struct {
+	Line     int      `json:"line"`
+	Existing bool     `json:"existing"`
+	Cells    []string `json:"cells"`
+	Note     string   `json:"note,omitempty"`
+}
+
+// ImportBill warns that old time would still be billed.
+type ImportBill struct {
+	Agreement string          `json:"agreement"`
+	Minutes   billing.Minutes `json:"minutes"`
+	From      billing.Month   `json:"from"`
+	To        billing.Month   `json:"to"`
+}
+
+// ImportRecord is a file that was imported.
+type ImportRecord struct {
+	ID       int64      `json:"id"`
+	Kind     string     `json:"kind"`
+	File     string     `json:"file"`
+	Added    int32      `json:"added"`
+	By       string     `json:"by"`
+	At       time.Time  `json:"at"`
+	UndoneAt *time.Time `json:"undoneAt"`
+	// Undo is how much time would be taken away, or 0 if it cannot be.
+	Undo   int64 `json:"undo"`
+	Locked bool  `json:"locked"` // some of it is in a closed month
+}
+
+// The columns of each kind of file, and the other names they go by. The first
+// is used in the example, and in messages.
+var importColumns = map[string][]struct {
+	key      string
+	names    []string
+	required bool
+}{
+	ImportClients: {
+		{"name", []string{"Name", "Client", "Client name", "Company", "Company name", "Customer", "Contact organisation"}, true},
+		{"contact", []string{"Contact", "Contact name", "Contact person"}, false},
+		{"email", []string{"Email", "Contact email", "Email address", "E-mail"}, false},
+		{"address", []string{"Address", "Billing address", "Postal address"}, false},
+		{"reference", []string{"Reference", "Purchase order", "PO", "PO number", "Account number"}, false},
+		{"days", []string{"Days to pay", "Payment days", "Payment terms", "Terms"}, false},
+		{"invoices", []string{"Email for invoices", "Invoice email", "Invoices to", "Accounts email", "Billing email"}, false},
+	},
+	ImportProjects: {
+		{"client", []string{"Client", "Client name", "Customer", "Company"}, false},
+		{"name", []string{"Project", "Project name", "Name"}, true},
+		{"agreement", []string{"Agreement", "Billed under", "Retainer"}, false},
+		{"people", []string{"People", "Members", "Team", "Assigned to"}, false},
+	},
+	ImportTime: {
+		{"date", []string{"Date", "Day", "Start date", "Worked on", "Spent date"}, true},
+		{"person", []string{"Person", "User", "Name", "Who", "Staff", "Team member", "Employee", "Consultant"}, false},
+		{"first", []string{"First name"}, false},
+		{"last", []string{"Last name", "Surname"}, false},
+		{"email", []string{"Email", "Email address", "User email"}, false},
+		{"client", []string{"Client", "Client name", "Customer", "Company"}, false},
+		{"project", []string{"Project", "Project name"}, true},
+		{"hours", []string{"Hours", "Time", "Duration", "Duration (h)", "Duration (decimal)", "Time (h)", "Time (decimal)", "Hours worked"}, false},
+		{"minutes", []string{"Minutes", "Mins"}, false},
+		{"description", []string{"Description", "Notes", "Note", "Details", "Task", "What", "Work done"}, true},
+		{"billable", []string{"Billable", "Billable?", "Chargeable"}, false},
+	},
+}
+
+// ImportExample is a file to start from.
+func ImportExample(kind string) ([][]string, error) {
+	switch kind {
+	case ImportClients:
+		return [][]string{
+			{"Name", "Contact", "Email", "Address", "Reference", "Days to pay", "Email for invoices"},
+			{"Harbour Hotels", "Ruth Adeyemi", "ruth@harbour.example", "4 Quay Street, Bristol BS1 4DB", "PO-1182", "30", "accounts@harbour.example"},
+			{"Northfold", "", "", "", "", "", ""},
+		}, nil
+	case ImportProjects:
+		return [][]string{
+			{"Client", "Project", "Agreement", "People"},
+			{"Harbour Hotels", "Website", "Support", "sam@example.com; tom@example.com"},
+			{"", "Training", "", ""},
+		}, nil
+	case ImportTime:
+		return [][]string{
+			{"Date", "Person", "Client", "Project", "Hours", "Description", "Billable"},
+			{"02/03/2026", "sam@example.com", "Harbour Hotels", "Website", "1.5", "Fixed the booking form", "Yes"},
+			{"03/03/2026", "Sam Okoro", "", "Training", "0:45", "Read about accessibility", "No"},
+		}, nil
+	}
+	return nil, errNoImport
+}
+
+var errNoImport = &Error{NotFound, "Choose clients, projects or time."}
+
+// reading is a file being made sense of.
+type reading struct {
+	out      *ImportPreview
+	column   map[string]int
+	problems map[string]int // where each message is in out.Problems
+	hidden   int
+	shown    map[bool]int
+	check    hash.Hash
+}
+
+func read(kind, file string, raw []byte) (*reading, []sheet.Row, error) {
+	columns, ok := importColumns[kind]
+	if !ok {
+		return nil, nil, errNoImport
+	}
+	if len(raw) > MostImported {
+		return nil, nil, invalid("That file is larger than 5 MB. Split it into several.")
+	}
+	most := mostOtherLines
+	if kind == ImportTime {
+		most = mostTimeLines
+	}
+	table, err := sheet.Read(raw, most)
+	if err != nil {
+		return nil, nil, &Error{Invalid, err.Error()}
+	}
+	r := &reading{column: map[string]int{}, problems: map[string]int{}, shown: map[bool]int{}, check: sha256.New()}
+	r.out = &ImportPreview{
+		Kind: kind, File: file, Unused: []string{}, Problems: []ImportProblem{}, Columns: []string{}, Rows: []ImportRow{},
+		WillBill: []ImportBill{}, NewPeople: []string{}, NewClients: []string{}, NewProjects: [][2]string{},
+	}
+	used := map[int]bool{}
+	for _, c := range columns {
+		// The best name first, so that "Name" is only used if nothing fits better.
+		for _, name := range c.names {
+			i := slices.IndexFunc(table.Headings, func(h string) bool { return same(h, name) })
+			if i >= 0 && !used[i] {
+				r.column[c.key], used[i] = i, true
+				break
+			}
+		}
+		if _, found := r.column[c.key]; !found && c.required {
+			return nil, nil, invalid("There is no column called %s. The first line of the file should be headings.", c.names[0])
+		}
+	}
+	for i, h := range table.Headings {
+		if !used[i] && h != "" {
+			r.out.Unused = append(r.out.Unused, shorten(h, 60))
+		}
+	}
+	return r, table.Rows, nil
+}
+
+func (r *reading) has(key string) bool { _, ok := r.column[key]; return ok }
+
+func (r *reading) cell(row sheet.Row, key string) string {
+	if i, ok := r.column[key]; ok && i < len(row.Cells) {
+		return row.Cells[i]
+	}
+	return ""
+}
+
+// wrong notes a problem with a line, beside others with the same one.
+func (r *reading) wrong(line int, err error) {
+	message := err.Error()
+	r.out.Wrong++
+	r.decide(line, "wrong", message)
+	if i, ok := r.problems[message]; ok {
+		r.out.Problems[i].lines = append(r.out.Problems[i].lines, line)
+		return
+	}
+	if len(r.out.Problems) == mostProblems {
+		r.hidden++
+		return
+	}
+	r.problems[message] = len(r.out.Problems)
+	r.out.Problems = append(r.out.Problems, ImportProblem{Message: message, lines: []int{line}})
+}
+
+func (r *reading) show(line int, existing bool, note string, cells ...string) {
+	if r.out.New++; existing {
+		r.out.New--
+		r.out.Existing++
+	}
+	if r.shown[existing]++; r.shown[existing] <= mostShown {
+		r.out.Rows = append(r.out.Rows, ImportRow{line, existing, cells, note})
+	}
+}
+
+// decide adds to what the preview's check stands for.
+func (r *reading) decide(parts ...any) { fmt.Fprintf(r.check, "%q\n", parts) }
+
+func (r *reading) finish() {
+	for i := range r.out.Problems {
+		r.out.Problems[i].Where = sheet.Lines(r.out.Problems[i].lines)
+	}
+	if r.hidden > 0 {
+		r.out.Problems = append(r.out.Problems, ImportProblem{Where: "Others", Message: fmt.Sprintf("%d more lines have problems of their own.", r.hidden)})
+	}
+	r.out.Check = hex.EncodeToString(r.check.Sum(nil))
+}
+
+// same compares names as a person would.
+func same(a, b string) bool { return plainly(a) == plainly(b) }
+
+func plainly(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+
+// Import shows what a file would add, and adds it if o.Save is set. Then
+// everything new in it is saved, or nothing is.
+func (a *App) Import(ctx context.Context, u User, raw []byte, o ImportOptions) (ImportPreview, error) {
+	o.File = shorten(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return -1
+		}
+		return c
+	}, path.Base(strings.ReplaceAll(o.File, `\`, "/"))), 100)
+	if o.AddPeople && !u.Can(ScopeAdmin) {
+		return ImportPreview{}, &Error{Forbidden, "Only an admin can add people."}
+	}
+	r, rows, err := read(o.Kind, o.File, raw)
+	if err != nil {
+		return ImportPreview{}, err
+	}
+	err = a.tx(ctx, func(q *store.Queries) error {
+		if o.Save != "" {
+			if err := q.LockImports(ctx); err != nil {
+				return err
+			}
+		}
+		var save func(int64) error
+		var err error
+		switch o.Kind {
+		case ImportClients:
+			save, err = a.planClients(ctx, q, r, rows)
+		case ImportProjects:
+			save, err = a.planProjects(ctx, q, r, rows)
+		default:
+			save, err = a.planTime(ctx, q, r, rows, u, o)
+		}
+		if r.finish(); err != nil || o.Save == "" {
+			return err
+		}
+		switch {
+		case r.out.Check != o.Save:
+			return conflict("Something has changed since you looked at this file. Look again, then save it.")
+		case r.out.Wrong > 0:
+			return conflict("Nothing can be saved while there are problems in the file.")
+		case r.out.New == 0:
+			return conflict("There is nothing new in this file.")
+		}
+		id, err := q.AddImport(ctx, store.AddImportParams{Kind: o.Kind, File: o.File, Added: int32(r.out.New), ByName: u.Name, CreatedAt: a.now()})
+		if err != nil {
+			return err
+		}
+		if err := save(id); err != nil {
+			return err
+		}
+		r.out.Saved = true
+		area, what := AreaClients, plural(r.out.New, strings.TrimSuffix(o.Kind, "s"))
+		if o.Kind == ImportTime {
+			area, what = AreaTime, plural(r.out.New, "line")+" of time"
+		}
+		return a.record(ctx, q, area, "Imported %s from %s", what, o.File)
+	})
+	return *r.out, busy(err)
+}
+
+// busy turns two transactions that waited for each other into something to try
+// again.
+func busy(err error) error {
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == "40P01" {
+		return conflict("Somebody was changing the same things. Try again.")
+	}
+	return err
+}
+
+func (a *App) planClients(ctx context.Context, q *store.Queries, r *reading, rows []sheet.Row) (func(int64) error, error) {
+	have, err := q.ListClients(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, c := range have {
+		names[plainly(c.Name)] = true
+	}
+	r.out.Columns = []string{"Name", "Contact", "Email", "Address", "Reference", "Days to pay", "Email for invoices"}
+	seen := map[string]Client{}
+	line := map[string]int{}
+	var list []Client
+	for _, row := range rows {
+		c := Client{
+			Name: strings.Join(strings.Fields(r.cell(row, "name")), " "), ContactName: r.cell(row, "contact"), ContactEmail: r.cell(row, "email"),
+			Address: r.cell(row, "address"), Reference: r.cell(row, "reference"), InvoiceEmail: r.cell(row, "invoices"),
+		}
+		days := strings.TrimSuffix(strings.ToLower(r.cell(row, "days")), " days")
+		if days != "" {
+			var n int32
+			if _, err := fmt.Sscanf(days, "%d", &n); err != nil || fmt.Sprint(n) != days {
+				r.wrong(row.Line, invalid("%s is not a number of days to pay.", shorten(r.cell(row, "days"), 40)))
+				continue
+			}
+			c.PaymentDays = &n
+		}
+		if err := c.check(); err != nil {
+			r.wrong(row.Line, err)
+			continue
+		}
+		key := plainly(c.Name)
+		first, twice := seen[key]
+		note := ""
+		switch {
+		case names[key]:
+		case twice && !sameClient(first, c):
+			r.wrong(row.Line, invalid("%s is on line %d too, with different details.", c.Name, line[key]))
+			continue
+		case twice:
+			note = fmt.Sprintf("The same as line %d", line[key])
+		default:
+			seen[key], line[key] = c, row.Line
+			list = append(list, c)
+		}
+		existing := names[key] || twice
+		r.decide(row.Line, existing, c.Name, c.ContactName, c.ContactEmail, c.Address, c.Reference, days, c.InvoiceEmail)
+		r.show(row.Line, existing, note, c.Name, c.ContactName, c.ContactEmail, c.Address, c.Reference, days, c.InvoiceEmail)
+	}
+	return func(int64) error {
+		for _, c := range list {
+			id, err := q.CreateClient(ctx, store.CreateClientParams{
+				Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address,
+				Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail,
+			})
+			if err != nil {
+				return taken(err, clientTaken)
+			}
+			if err := a.announce(ctx, q, ClientAdded, about{Client: &id}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
+}
+
+func sameClient(a, b Client) bool {
+	days := equalPtr(a.PaymentDays, b.PaymentDays)
+	a.PaymentDays, b.PaymentDays = nil, nil
+	return days && a == b
+}
+
+// directory finds clients, projects and people by what a file calls them.
+type directory struct {
+	clients  map[string][]store.Client
+	projects map[string][]store.ListProjectsRow // by client and name
+	emails   map[string]store.User
+	names    map[string][]store.User
+}
+
+func loadDirectory(ctx context.Context, q *store.Queries) (*directory, error) {
+	d := &directory{map[string][]store.Client{}, map[string][]store.ListProjectsRow{}, map[string]store.User{}, map[string][]store.User{}}
+	clients, err := q.ListClients(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range clients {
+		d.clients[plainly(c.Name)] = append(d.clients[plainly(c.Name)], c)
+	}
+	projects, err := q.ListProjects(ctx, store.ListProjectsParams{})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range projects {
+		key := projectKey(p.ClientID, p.Name)
+		d.projects[key] = append(d.projects[key], p)
+	}
+	users, err := q.ListUsers(ctx)
+	for _, u := range users {
+		d.emails[strings.ToLower(u.Email)] = u
+		d.names[plainly(u.Name)] = append(d.names[plainly(u.Name)], u)
+	}
+	return d, err
+}
+
+func projectKey(client *int64, name string) string {
+	id := int64(0)
+	if client != nil {
+		id = *client
+	}
+	return fmt.Sprintf("%d %s", id, plainly(name))
+}
+
+// client returns nil for internal work.
+func (d *directory) client(name string) (*store.Client, error) {
+	found := d.clients[plainly(name)]
+	switch {
+	case name == "" || len(found) == 0 && same(name, "internal"):
+		return nil, nil
+	case len(found) == 0:
+		return nil, invalid("There is no client called %s. Import or add them first.", shorten(name, 100))
+	case len(found) > 1:
+		return nil, invalid("There are %d clients called %s.", len(found), found[0].Name)
+	}
+	return &found[0], nil
+}
+
+func (d *directory) person(who string) (store.User, error) {
+	if u, ok := d.emails[strings.ToLower(who)]; ok {
+		return u, nil
+	}
+	found := d.names[plainly(who)]
+	switch {
+	case len(found) == 1:
+		return found[0], nil
+	case len(found) > 1:
+		return store.User{}, invalid("There are %d people called %s. Use their email address.", len(found), found[0].Name)
+	case strings.Contains(who, "@"):
+		return store.User{}, invalid("Nobody here has the email address %s. Ask an admin to add them.", shorten(who, 100))
+	}
+	return store.User{}, invalid("Nobody here is called %s. Use their email address, or ask an admin to add them.", shorten(who, 100))
+}
+
+func (a *App) planProjects(ctx context.Context, q *store.Queries, r *reading, rows []sheet.Row) (func(int64) error, error) {
+	d, err := loadDirectory(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	agreements, err := q.ListAgreements(ctx, store.ListAgreementsParams{})
+	if err != nil {
+		return nil, err
+	}
+	r.out.Columns = []string{"Client", "Project", "Agreement", "People"}
+	type project struct {
+		name              string
+		client, agreement *int64
+		people            []int64
+	}
+	var list []project
+	line, said := map[string]int{}, map[string]string{}
+rows:
+	for _, row := range rows {
+		p := project{name: strings.Join(strings.Fields(r.cell(row, "name")), " "), people: []int64{}}
+		if err := text(&p.name, "a name for the project", 100); err != nil {
+			r.wrong(row.Line, err)
+			continue
+		}
+		client, err := d.client(r.cell(row, "client"))
+		if err != nil {
+			r.wrong(row.Line, err)
+			continue
+		}
+		clientName := "Internal"
+		if client != nil {
+			p.client, clientName = &client.ID, client.Name
+		}
+		agreement := "None, so time cannot be billed"
+		if name := r.cell(row, "agreement"); name != "" {
+			var found []store.Agreement
+			for _, g := range agreements {
+				if client != nil && g.Agreement.ClientID == client.ID && same(g.Agreement.Name, name) {
+					found = append(found, g.Agreement)
+				}
+			}
+			if len(found) != 1 {
+				if len(found) == 0 {
+					err = invalid("%s has no agreement called %s. Add it first, or leave this empty.", clientName, shorten(name, 100))
+				} else {
+					err = invalid("%s has %d agreements called %s. Leave this empty, and choose one afterwards.", clientName, len(found), found[0].Name)
+				}
+				r.wrong(row.Line, err)
+				continue
+			}
+			p.agreement, agreement = &found[0].ID, found[0].Name
+		}
+		var names []string
+		for _, who := range strings.FieldsFunc(r.cell(row, "people"), func(c rune) bool { return c == ',' || c == ';' || c == '\n' }) {
+			if who = strings.TrimSpace(who); who == "" {
+				continue
+			}
+			u, err := d.person(who)
+			if err != nil {
+				r.wrong(row.Line, err)
+				continue rows
+			}
+			if !slices.Contains(p.people, u.ID) {
+				p.people, names = append(p.people, u.ID), append(names, u.Name)
+			}
+		}
+		key := projectKey(p.client, p.name)
+		there := len(d.projects[key]) > 0
+		first, twice := line[key]
+		note, all := "", agreement+strings.Join(names, ",")
+		switch {
+		case there:
+		case twice && said[key] != all:
+			r.wrong(row.Line, invalid("%s, %s is on line %d too, with different details.", clientName, p.name, first))
+			continue
+		case twice:
+			note = fmt.Sprintf("The same as line %d", first)
+		default:
+			line[key], said[key] = row.Line, all
+			list = append(list, p)
+		}
+		r.decide(row.Line, there || twice, key, p.name, agreement, p.people)
+		r.show(row.Line, there || twice, note, clientName, p.name, agreement, strings.Join(names, ", "))
+	}
+	return func(int64) error {
+		for _, p := range list {
+			id, err := q.CreateProject(ctx, store.CreateProjectParams{Name: p.name, ClientID: p.client, AgreementID: p.agreement})
+			if err != nil {
+				return err
+			}
+			if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.people}); err != nil {
+				return err
+			}
+			if err := a.announce(ctx, q, ProjectAdded, about{Project: &id}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
+}
+
+// lineOfTime is one entry from a file.
+type lineOfTime struct {
+	line        int
+	user        int64 // below zero for somebody who is to be added
+	person      string
+	project     store.ListProjectsRow
+	day         billing.Date
+	minutes     billing.Minutes
+	description string
+	billable    bool
+	nth         int // among lines that say the same
+	note        string
+}
+
+// key stands for what the line says. It must never change, or files that were
+// imported before would be imported again.
+func (l *lineOfTime) key() []byte {
+	h := sha256.New()
+	for _, part := range []string{
+		"time", formatID(l.user), formatID(l.project.ID), l.day.String(), formatID(int64(l.minutes)), l.description, formatID(int64(l.nth)),
+	} {
+		_ = binary.Write(h, binary.BigEndian, uint32(len(part)))
+		h.Write([]byte(part))
+	}
+	return h.Sum(nil)
+}
+
+type contentOfTime struct {
+	user, project int64
+	day           billing.Date
+	minutes       billing.Minutes
+	description   string
+}
+
+func (l *lineOfTime) content() contentOfTime {
+	return contentOfTime{l.user, l.project.ID, l.day, l.minutes, l.description}
+}
+
+type newPerson struct{ email, name string }
+
+// planTime reads every line first, then locks the agreements they touch, so
+// that no month can be closed before the time is in.
+func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows []sheet.Row, u User, o ImportOptions) (func(int64) error, error) {
+	if !r.has("hours") && !r.has("minutes") {
+		return nil, invalid("There is no column called Hours.")
+	}
+	if !r.has("person") && !r.has("email") && !r.has("first") {
+		return nil, invalid("There is no column called Person.")
+	}
+	if o.Save != "" {
+		// A project cannot move to another agreement meanwhile.
+		if _, err := q.ShareProjects(ctx); err != nil {
+			return nil, err
+		}
+	}
+	d, err := loadDirectory(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	r.out.Columns = []string{"Day", "Person", "Client", "Project", "Time", "Description", "Billable"}
+
+	var lines []*lineOfTime
+	var joining []newPerson
+	missingClients, missingProjects, missingPeople := map[string]string{}, map[string][2]string{}, map[string]bool{}
+	for _, row := range rows {
+		l, err := a.readTime(r, d, row)
+		if who, ok := errors.AsType[*stranger](err); ok {
+			if who.email != "" {
+				missingPeople[strings.ToLower(who.email)] = true
+			}
+			if err = who.error; o.AddPeople && who.email != "" {
+				i := slices.IndexFunc(joining, func(p newPerson) bool { return strings.EqualFold(p.email, who.email) })
+				if i < 0 {
+					i = len(joining)
+					joining = append(joining, newPerson{who.email, who.name})
+				}
+				l.user, l.person, err = -int64(i)-1, joining[i].name, nil
+			}
+		}
+		if err == nil {
+			err = a.findProject(r, d, row, l, missingClients, missingProjects)
+		}
+		if err != nil {
+			r.wrong(row.Line, err)
+			continue
+		}
+		lines = append(lines, l)
+	}
+
+	ids := map[int64]bool{}
+	for _, l := range lines {
+		if l.project.AgreementID != nil {
+			ids[*l.project.AgreementID] = true
+		}
+	}
+	list := slices.Sorted(maps.Keys(ids))
+	if o.Save != "" {
+		if _, err := q.LockAgreements(ctx, list); err != nil {
+			return nil, err
+		}
+	}
+	found, err := q.ListAgreements(ctx, store.ListAgreementsParams{Ids: list})
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := loadLedgers(ctx, q, found)
+	if err != nil {
+		return nil, err
+	}
+	ledgers := map[int64]*ledger{}
+	for _, l := range loaded {
+		ledgers[l.row.ID] = l
+	}
+	add, keep, err := a.matchTime(ctx, q, r, lines, ledgers, o)
+	if err != nil {
+		return nil, err
+	}
+
+	r.out.CanAdd = len(missingPeople)
+	if o.AddPeople {
+		r.out.CanAdd = 0
+	}
+	if !u.Can(ScopeAdmin) {
+		r.out.CanAdd = 0
+	}
+	for _, p := range joining {
+		r.out.NewPeople = append(r.out.NewPeople, p.email)
+		r.decide("joining", p.email, p.name)
+	}
+	r.out.NewClients = slices.Sorted(maps.Values(missingClients))
+	for _, k := range slices.Sorted(maps.Keys(missingProjects)) {
+		r.out.NewProjects = append(r.out.NewProjects, missingProjects[k])
+	}
+	if r.out.NewClients == nil {
+		r.out.NewClients = []string{}
+	}
+	return func(id int64) error { return a.saveTime(ctx, q, id, joining, add, keep) }, nil
+}
+
+// stranger is a line for a person who is not here. Email is empty if the file
+// does not give one that could be used to add them.
+type stranger struct {
+	error
+	email, name string
+}
+
+func (a *App) readTime(r *reading, d *directory, row sheet.Row) (*lineOfTime, error) {
+	l := &lineOfTime{line: row.Line, description: r.cell(row, "description")}
+	var ok bool
+	if l.day, ok = sheet.Day(r.cell(row, "date")); !ok {
+		return l, invalid("%s is not a date. Dates are read day first, such as 25/03/2026.", orNothing(r.cell(row, "date")))
+	}
+	if l.day.After(a.today()) {
+		return l, invalid("%s is in the future.", formatDate(l.day))
+	}
+	typed, ofMinutes := r.cell(row, "hours"), false
+	if typed == "" && r.has("minutes") {
+		typed, ofMinutes = r.cell(row, "minutes"), true
+	}
+	if l.minutes, ok = sheet.Minutes(typed, ofMinutes); !ok {
+		return l, invalid("%s is not a length of time. Use 1.5 or 1:30.", orNothing(typed))
+	}
+	in := TimeInput{WorkedOn: l.day, Minutes: l.minutes, Description: l.description}
+	if err := in.check(); err != nil {
+		return l, err
+	}
+	l.description = in.Description
+
+	name, email := r.cell(row, "person"), r.cell(row, "email")
+	if name == "" {
+		name = strings.TrimSpace(r.cell(row, "first") + " " + r.cell(row, "last"))
+	}
+	who := email
+	if who == "" {
+		who = name
+	}
+	if who == "" {
+		return l, invalid("There is no person on this line.")
+	}
+	person, err := d.person(who)
+	if err != nil {
+		none := &stranger{error: err}
+		if address, bad := checkEmail(who); bad == nil && isProblem(err) {
+			if none.email, none.name = address, shorten(name, 100); name == "" || strings.Contains(name, "@") {
+				none.name, _, _ = strings.Cut(address, "@")
+			}
+		}
+		return l, none
+	}
+	l.user, l.person = person.ID, person.Name
+	return l, nil
+}
+
+func orNothing(s string) string {
+	if s == "" {
+		return "An empty cell"
+	}
+	return shorten(s, 40)
+}
+
+func (a *App) findProject(r *reading, d *directory, row sheet.Row, l *lineOfTime, clients map[string]string, projects map[string][2]string) error {
+	name := r.cell(row, "project")
+	client, err := d.client(r.cell(row, "client"))
+	if err != nil {
+		if typed := r.cell(row, "client"); len(d.clients[plainly(typed)]) == 0 {
+			clients[plainly(typed)] = typed
+			if name != "" {
+				projects[plainly(typed)+"\n"+plainly(name)] = [2]string{typed, name}
+			}
+		}
+		return err
+	}
+	var id *int64
+	of, clientName := "internal work", ""
+	if client != nil {
+		id, of, clientName = &client.ID, client.Name, client.Name
+	}
+	if name == "" {
+		return invalid("There is no project on this line.")
+	}
+	switch found := d.projects[projectKey(id, name)]; {
+	case len(found) == 0:
+		projects[plainly(clientName)+"\n"+plainly(name)] = [2]string{clientName, name}
+		return invalid("There is no project called %s for %s. Import or add it first.", shorten(name, 100), of)
+	case len(found) > 1:
+		return invalid("There are %d projects called %s for %s. Rename one of them.", len(found), found[0].Name, of)
+	default:
+		l.project = found[0]
+	}
+	switch yes, ok := sheet.YesNo(r.cell(row, "billable")); {
+	case r.cell(row, "billable") == "":
+		l.billable = l.project.AgreementID != nil
+	case !ok:
+		return invalid("%s is not yes or no, for whether time is billable.", shorten(r.cell(row, "billable"), 40))
+	default:
+		l.billable = yes
+	}
+	return nil
+}
+
+// billable says why time cannot be billed any more, if it cannot.
+func (l *ledger) stillBills(d billing.Date) error {
+	start, end := billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate)
+	switch {
+	case d.Before(start):
+		return invalid("%s started on %s, so earlier time cannot be billed.", l, formatDate(start))
+	case end != nil && d.After(*end):
+		return invalid("%s ended on %s, so later time cannot be billed.", l, formatDate(*end))
+	case l.closed(d.In()):
+		return invalid("%s is closed for %s, so its time cannot be billed.", formatMonth(d.In()), l)
+	}
+	return nil
+}
+
+// matchTime decides what is new. It returns the lines to add, and the entries
+// that are there already but do not have a key yet.
+func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines []*lineOfTime, ledgers map[int64]*ledger, o ImportOptions) ([]*lineOfTime, map[int64][]byte, error) {
+	// Which of several lines that say the same each one is.
+	nth, first := map[contentOfTime]int{}, map[contentOfTime]int{}
+	projects := map[int64]bool{}
+	keys := [][]byte{}
+	var from, to billing.Date
+	for i, l := range lines {
+		c := l.content()
+		if l.nth = nth[c]; l.nth > 0 {
+			l.note = fmt.Sprintf("The same as line %d", first[c])
+		} else {
+			first[c] = l.line
+		}
+		nth[c]++
+		projects[l.project.ID] = true
+		keys = append(keys, l.key())
+		if i == 0 || l.day.Before(from) {
+			from = l.day
+		}
+		if i == 0 || l.day.After(to) {
+			to = l.day
+		}
+	}
+	imported := map[string]bool{}
+	if len(lines) > 0 {
+		list, err := q.ListImportKeys(ctx, keys)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, k := range list {
+			imported[string(k)] = true
+		}
+	}
+	typed := map[contentOfTime][]int64{}
+	if len(lines) > 0 {
+		list, err := q.ListUnkeyedTime(ctx, store.ListUnkeyedTimeParams{Projects: slices.Sorted(maps.Keys(projects)), FromDate: from.Time(), ToDate: to.Time()})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range list {
+			c := contentOfTime{t.UserID, t.ProjectID, billing.DateOf(t.WorkedOn), billing.Minutes(t.Minutes), strings.TrimSpace(t.Description)}
+			typed[c] = append(typed[c], t.ID)
+		}
+	}
+
+	var add []*lineOfTime
+	keep, bills := map[int64][]byte{}, map[int64]*ImportBill{}
+	for i, l := range lines {
+		c, existing := l.content(), imported[string(keys[i])]
+		if !existing && len(typed[c]) > 0 {
+			keep[typed[c][0]] = keys[i]
+			typed[c], existing = typed[c][1:], true
+			l.note = "Typed in by hand"
+		}
+		if !existing && l.billable {
+			var err error
+			ledger := (*ledger)(nil)
+			if l.project.AgreementID != nil {
+				ledger = ledgers[*l.project.AgreementID]
+				err = ledger.stillBills(l.day)
+			} else {
+				err = invalid("%s has no agreement, so its time cannot be billed.", l.project.Name)
+			}
+			switch {
+			case o.BilledTo != nil && !l.day.After(*o.BilledTo):
+				l.billable, l.note = false, joinNotes(l.note, "Already billed")
+			case err != nil:
+				r.out.Unbillable++
+				if !o.NotBillable {
+					r.wrong(l.line, err)
+					continue
+				}
+				l.billable, l.note = false, joinNotes(l.note, "It can no longer be billed")
+			case ledger.row.Kind != Fixed && l.day.In().Before(a.today().In()):
+				b := bills[ledger.row.ID]
+				if b == nil {
+					b = &ImportBill{Agreement: ledger.String(), From: l.day.In(), To: l.day.In()}
+					bills[ledger.row.ID] = b
+				}
+				b.Minutes += l.minutes
+				if l.day.In().Before(b.From) {
+					b.From = l.day.In()
+				}
+				if l.day.In().After(b.To) {
+					b.To = l.day.In()
+				}
+			}
+		}
+		client, billable := "Internal", "No"
+		if l.project.ClientID != nil {
+			client = l.project.ClientName
+		}
+		if l.billable {
+			billable = "Yes"
+		}
+		if !existing {
+			add = append(add, l)
+			r.out.Minutes += l.minutes
+			if r.out.From == nil || l.day.Before(*r.out.From) {
+				r.out.From = new(l.day)
+			}
+			if r.out.To == nil || l.day.After(*r.out.To) {
+				r.out.To = new(l.day)
+			}
+		}
+		agreement := int64(0)
+		if l.billable && l.project.AgreementID != nil {
+			agreement = *l.project.AgreementID
+		}
+		r.decide(l.line, existing, l.person, l.user, l.project.ID, agreement, l.day, l.minutes, l.description, l.nth)
+		r.show(l.line, existing, l.note, formatDate(l.day), l.person, client, l.project.Name, shortTime(l.minutes), l.description, billable)
+	}
+	for _, b := range bills {
+		r.out.WillBill = append(r.out.WillBill, *b)
+	}
+	slices.SortFunc(r.out.WillBill, func(a, b ImportBill) int { return strings.Compare(a.Agreement, b.Agreement) })
+	return add, keep, nil
+}
+
+func joinNotes(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + ". " + b
+}
+
+func shortTime(m billing.Minutes) string { return fmt.Sprintf("%d:%02d", m/60, m%60) }
+
+func (a *App) saveTime(ctx context.Context, q *store.Queries, id int64, joining []newPerson, add []*lineOfTime, keep map[int64][]byte) error {
+	ids := []int64{}
+	for _, p := range joining {
+		row, err := q.CreateUser(ctx, store.CreateUserParams{Email: p.email, Name: p.name, Role: Member})
+		if err != nil {
+			return taken(err, "Somebody with the address "+p.email+" has just been added. Look again.")
+		}
+		if err := q.UpdateUserAccess(ctx, store.UpdateUserAccessParams{ID: row.ID, Role: Member, Active: false}); err != nil {
+			return err
+		}
+		if err := a.record(ctx, q, AreaPeople, "Added %s as somebody who has left, while importing time", p.email); err != nil {
+			return err
+		}
+		ids = append(ids, row.ID)
+	}
+	p := store.ImportTimeParams{ImportID: id}
+	for _, l := range add {
+		if l.user < 0 {
+			l.user = ids[-l.user-1]
+		}
+		agreement := int64(0)
+		if l.billable {
+			agreement = *l.project.AgreementID
+		}
+		p.Users, p.Projects, p.Agreements = append(p.Users, l.user), append(p.Projects, l.project.ID), append(p.Agreements, agreement)
+		p.Days, p.Minutes = append(p.Days, l.day.Time()), append(p.Minutes, int64(l.minutes))
+		p.Descriptions, p.Keys = append(p.Descriptions, l.description), append(p.Keys, l.key())
+	}
+	if err := q.ImportTime(ctx, p); err != nil {
+		return err
+	}
+	if len(keep) == 0 {
+		return nil
+	}
+	k := store.SetImportKeysParams{}
+	for _, entry := range slices.Sorted(maps.Keys(keep)) {
+		k.Ids, k.Keys = append(k.Ids, entry), append(k.Keys, keep[entry])
+	}
+	return q.SetImportKeys(ctx, k)
+}
+
+// Imports lists the latest files.
+func (a *App) Imports(ctx context.Context) ([]ImportRecord, error) {
+	rows, err := a.q.ListImports(ctx)
+	out := []ImportRecord{}
+	for _, r := range rows {
+		i := ImportRecord{ID: r.ID, Kind: r.Kind, File: r.File, Added: r.Added, By: r.ByName, At: r.CreatedAt, UndoneAt: r.UndoneAt, Locked: r.Locked}
+		if r.Kind == ImportTime && r.UndoneAt == nil && !r.Locked {
+			i.Undo = r.Remaining
+		}
+		out = append(out, i)
+	}
+	return out, err
+}
+
+// UndoImport takes away the time from one file, unless some of it is in a
+// closed month.
+func (a *App) UndoImport(ctx context.Context, id int64) error {
+	return busy(a.tx(ctx, func(q *store.Queries) error {
+		i, err := q.LockImport(ctx, id)
+		if err != nil {
+			return missing(err, "import")
+		}
+		if i.Kind != ImportTime {
+			return invalid("Only time can be undone.")
+		}
+		if i.UndoneAt != nil {
+			return conflict("This has already been undone.")
+		}
+		agreements, err := q.ListImportedAgreements(ctx, &id)
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockAgreements(ctx, agreements); err != nil {
+			return err
+		}
+		if locked, err := q.ImportIsLocked(ctx, &id); err != nil {
+			return err
+		} else if locked {
+			return conflict("Some of this time is in a month that has been closed, so it cannot be undone.")
+		}
+		n, err := q.DeleteImportedTime(ctx, &id)
+		if err != nil {
+			return err
+		}
+		if err := q.SetImportUndone(ctx, store.SetImportUndoneParams{ID: id, UndoneAt: new(a.now())}); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaTime, "Undid the import of %s, and deleted %s of time", i.File, plural(int(n), "line"))
+	}))
+}

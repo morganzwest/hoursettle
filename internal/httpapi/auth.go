@@ -182,7 +182,7 @@ func (s *server) begin(ctx context.Context, user app.User, method string) error 
 	if err := s.sessions.RenewToken(ctx); err != nil {
 		return err
 	}
-	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey, contactKey, contactVersionKey} {
+	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey, contactKey, contactVersionKey, accountingKey, accountingNoticeKey} {
 		s.sessions.Remove(ctx, key)
 	}
 	s.sessions.Put(ctx, userKey, user.ID)
