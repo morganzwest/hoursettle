@@ -357,6 +357,10 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 
 	var user User
 	err = a.tx(ctx, func(q *store.Queries) error {
+		// First, as whoever turns an account off does, and then deletes its links.
+		if err := q.LockUsers(ctx); err != nil {
+			return err
+		}
 		row, err := q.TakeLink(ctx, store.TakeLinkParams{TokenHash: hashSecret(secret), ExpiresAt: a.now()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errLink
