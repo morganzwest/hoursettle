@@ -27,7 +27,7 @@ func (s calendarSite) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func timeSettings(changes obj) obj {
 	in := obj{
-		"approval": "off", "approvalFrom": "2026-03-02", "weekMinutes": nil, "nudges": true, "skipNext": false, "timers": false, "calendars": false, "people": []obj{},
+		"approval": "off", "approvalFrom": "2026-03-02", "weekMinutes": nil, "nudges": true, "skip": nil, "timers": false, "calendars": false, "people": []obj{},
 	}
 	for k, v := range changes {
 		in[k] = v
@@ -264,6 +264,19 @@ func TestLeadsApproveTheirTeam(t *testing.T) {
 	maya.submit(204, "2026-03-09")
 	maya.approve(maya, "2026-03-09", 404)
 	w.expect("a manager's list", listed(at(priya.get("/api/approvals"), "submitted")), []string{maya.is("2026-03-09"), tom.is("2026-03-09")})
+
+	// What was approved is easy to find for a while. A lead sees only theirs.
+	priya.approve(tom, "2026-03-09", 204)
+	priya.approve(maya, "2026-03-09", 204)
+	w.expect("a manager sees all", len(at(priya.get("/api/approvals"), "approved").([]any)), 3)
+	w.expect("a lead sees theirs", listed(at(maya.get("/api/approvals"), "approved")), []string{sam.is("2026-03-09")})
+	w.expect("a member sees none", listed(at(sam.get("/api/approvals"), "approved")), []string{})
+	noMoney(t, "/api/approvals", maya.get("/api/approvals"))
+	maya.sendBack(sam, "2026-03-09", "A mistake", 204)
+	w.expect("sent back", listed(at(maya.get("/api/approvals"), "approved")), []string{})
+	w.travel("2026-04-10")
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	w.expect("not for ever", listed(at(priya.get("/api/approvals"), "approved")), []string{})
 }
 
 func TestApprovalAtMonthEnd(t *testing.T) {
@@ -290,7 +303,9 @@ func TestApprovalAtMonthEnd(t *testing.T) {
 	// Only weeks with time in the month, from the first week on.
 	w.expect("unapproved", unapproved(), []string{"2026-02-09", "2026-02-23"})
 	w.expect("blocked", at(item(), "blocked"), true)
-	w.expect("may be missing", len(at(item(), "unsubmitted").([]any)), 1) // Tom. Sam is listed already
+	w.expect("may be missing", listed(at(item(), "unsubmitted")), []string{ // Sam's others are listed already
+		sam.is("2026-02-16"), tom.is("2026-02-09"), tom.is("2026-02-16"), tom.is("2026-02-23"),
+	})
 	priya.call("POST", closeEnd, closing("2026-02", 180, -420), 409)
 	priya.approve(sam, "2026-02-09", 204)
 
@@ -431,10 +446,12 @@ func TestTimeSettings(t *testing.T) {
 	w.expect("on a project", at(priya.get("/api/week?day=2026-03-18"), "expectedMinutes"), 2250)
 	priya.setTime(obj{"weekMinutes": 2250, "people": []obj{{"userId": sam.id, "weekMinutes": 0}}})
 	w.expect("none", at(sam.get("/api/week?day=2026-03-18"), "expectedMinutes"), nil)
-	priya.setTime(obj{"skipNext": true})
-	w.expect("skipped", at(priya.get("/api/time-settings"), "skipNext"), true)
+	priya.setTime(obj{"skip": "2026-03-20"})
+	w.expect("skipped", at(priya.get("/api/time-settings"), "skip"), "2026-03-20")
 	w.travel("2026-03-21")
-	w.expect("not the one after", at(priya.get("/api/time-settings"), "skipNext"), false)
+	w.expect("not the one after", at(priya.get("/api/time-settings"), "skip"), nil)
+	priya.setTime(obj{"skip": "2026-03-20"}) // from a page that was open since before then
+	w.expect("still not", at(priya.get("/api/time-settings"), "skip"), nil)
 }
 
 func TestMissingTimeEmails(t *testing.T) {
@@ -486,11 +503,11 @@ func TestMissingTimeEmails(t *testing.T) {
 	w.expect("not on a Saturday", recipients(w.deliver(smtp)), []string{})
 
 	// Skipped, off, and just turned on.
-	priya.setTime(obj{"weekMinutes": 1200, "skipNext": true})
+	priya.setTime(obj{"weekMinutes": 1200, "skip": "2026-03-27"})
 	friday("2026-03-27", 17)
 	w.expect("skipped", recipients(w.deliver(smtp)), []string{})
 	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
-	priya.setTime(obj{"weekMinutes": 1200, "skipNext": true}) // the next one, by now
+	priya.setTime(obj{"weekMinutes": 1200, "skip": "2026-04-03"}) // the next one, by now
 	w.expect("still skipped", recipients(w.deliver(smtp)), []string{})
 	priya.setTime(obj{"weekMinutes": 1200, "nudges": false})
 	friday("2026-04-03", 17)
@@ -529,6 +546,47 @@ func TestMissingTimeEmails(t *testing.T) {
 	priya.setTime(obj{"weekMinutes": 1200, "people": []obj{{"userId": owen.id, "weekMinutes": 0}}})
 	priya.setTime(obj{"weekMinutes": 1200})
 	w.expect("not on the day it changes", recipients(w.deliver(smtp)), []string{})
+}
+
+// The last days of a month can be closed before the Friday of their week.
+func TestMissingTimeAfterClosing(t *testing.T) {
+	w := newWorld(t, "2026-02-20")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, obj{"start": "2026-03-01", "kind": "monthly"}, sam)
+	smtp := priya.mail(nil)
+	priya.setTime(obj{"weekMinutes": 1200, "approval": "warn", "approvalFrom": "2026-03-02"})
+	sam.add("/api/time", entry(project, "2026-03-30", 60))
+	w.travel("2026-04-01")
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	sam.call("POST", "/api/login", obj{"email": "sam@example.com", "password": password}, 200)
+	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-03", 60, -540), 200)
+	sam.submit(409, "2026-03-30")
+	sam.submit(204, "2026-04-01")
+	w.travel("2026-04-03")
+	w.now = w.now.Add(8 * time.Hour)
+	w.expect("they have said all they can", recipients(w.deliver(smtp)), []string{})
+}
+
+// A change to a very old week does not bring back all of the time since.
+func TestOneOldChange(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	project := priya.add("/api/projects", obj{"name": "Research", "memberIds": []int64{sam.id}})
+	work := func(day string) obj {
+		e := entry(project, day, 60)
+		e["billable"] = false
+		return e
+	}
+	sam.add("/api/time", work("2025-06-04"))
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-09"})
+	old := sam.add("/api/time", work("2024-01-03"))
+	sam.add("/api/time", work("2026-03-10"))
+	missing := func() []string { return listed(at(priya.get("/api/approvals"), "missing")) }
+	w.expect("only what changed", missing(), []string{sam.is("2024-01-01"), sam.is("2026-03-09")})
+	sam.call("DELETE", "/api/time/"+old, nil, 204)
+	w.expect("nor that, once it is undone", missing(), []string{sam.is("2026-03-09")})
 }
 
 func TestSentBackEmail(t *testing.T) {
@@ -829,6 +887,29 @@ func TestCalendar(t *testing.T) {
 	))
 	w.now = w.now.Add(11 * time.Minute)
 	w.expect("nothing twice", titles(), []string{"03-10 10:30 Stand-up known", "03-17 10:30 Stand-up known"})
+
+	// One that was ignored before it repeated can be suggested again.
+	serve(ical("UID:lunch\nDTSTART:20260316T120000Z\nDURATION:PT1H\nSUMMARY:Lunch"))
+	w.now = w.now.Add(11 * time.Minute)
+	sam.call("POST", "/api/calendar/ignore", obj{"key": key(0), "series": false}, 204)
+	serve(ical("UID:lunch\nDTSTART:20260316T120000Z\nDURATION:PT1H\nRRULE:FREQ=WEEKLY\nSUMMARY:Lunch"))
+	w.now = w.now.Add(11 * time.Minute)
+	w.expect("ignored", titles(), []string{"03-16 12:00 Lunch ignored one"})
+	sam.call("POST", "/api/calendar/restore", obj{"key": key(0), "series": false}, 204)
+	w.expect("restored", titles(), []string{"03-16 12:00 Lunch"})
+
+	// In a series that is there every day, one that went says nothing about the
+	// others. A private one that they logged in the same words is not offered.
+	serve(ical("UID:daily\nDTSTART:20260316T083000Z\nDURATION:PT15M\nRRULE:FREQ=DAILY\nSUMMARY:Daily", "UID:gp\nDTSTART:20260317T140000Z\nDURATION:PT1H\nCLASS:PRIVATE\nSUMMARY:Budget Review"))
+	w.now = w.now.Add(11 * time.Minute)
+	w.expect("a private one logged by hand", titles(), []string{"03-16 08:30 Daily", "03-17 08:30 Daily", "03-18 08:30 Daily"})
+	daily := entry(project, "2026-03-16", 15)
+	daily["meeting"], daily["description"] = key(0), "Daily"
+	gone := sam.add("/api/time", daily)
+	serve(ical("UID:daily\nDTSTART:20260316T083000Z\nDURATION:PT15M\nRRULE:FREQ=DAILY\nEXDATE:20260316T083000Z,20260318T083000Z\nSUMMARY:Daily"))
+	w.now = w.now.Add(11 * time.Minute)
+	w.expect("the others stay", titles(), []string{"03-17 08:30 Daily known"})
+	sam.call("DELETE", "/api/time/"+gone, nil, 204)
 	for _, id := range []string{id, logged, byHand} {
 		sam.call("DELETE", "/api/time/"+id, nil, 204)
 	}

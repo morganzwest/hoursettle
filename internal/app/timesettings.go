@@ -15,9 +15,10 @@ type TimeSettings struct {
 	ApprovalFrom billing.Date     `json:"approvalFrom"` // a Monday
 	WeekMinutes  *billing.Minutes `json:"weekMinutes"`  // expected of everyone on a project
 	Nudges       bool             `json:"nudges"`
-	SkipNext     bool             `json:"skipNext"` // no email this Friday
-	Timers       bool             `json:"timers"`
-	Calendars    bool             `json:"calendars"`
+	// Skip is the next Friday, if no email goes then.
+	Skip      *billing.Date `json:"skip"`
+	Timers    bool          `json:"timers"`
+	Calendars bool          `json:"calendars"`
 	// People have a figure of their own. 0 is none.
 	People []ExpectedHours `json:"people"`
 }
@@ -50,6 +51,14 @@ func (a *App) nextFriday() billing.Date {
 	return friday
 }
 
+// skips returns a Friday, if it is the one to skip.
+func skips(s store.TimeSetting, friday billing.Date) *billing.Date {
+	if s.NudgesSkip == nil || billing.DateOf(*s.NudgesSkip) != friday {
+		return nil
+	}
+	return &friday
+}
+
 // TimePanel returns the time settings.
 func (a *App) TimePanel(ctx context.Context) (TimePanel, error) {
 	s, err := a.q.GetTimeSettings(ctx)
@@ -62,7 +71,7 @@ func (a *App) TimePanel(ctx context.Context) (TimePanel, error) {
 	}
 	next := a.nextFriday()
 	out := TimePanel{TimeSettings: toTimeSettings(s, own), NextNudge: next}
-	out.SkipNext = s.NudgesSkip != nil && billing.DateOf(*s.NudgesSkip) == next
+	out.Skip = skips(s, next)
 	if s.Approval == approvalOff {
 		out.ApprovalFrom = billing.Monday(a.today())
 	}
@@ -148,15 +157,17 @@ func (a *App) UpdateTimeSettings(ctx context.Context, in TimeSettings) error {
 		if in.Nudges && !old.Nudges || !equalPtr(in.WeekMinutes, old.WeekMinutes) {
 			p.NudgesFrom = *a.tomorrow()
 		}
-		next := a.nextFriday().Time()
-		skipped := row.NudgesSkip != nil && row.NudgesSkip.Equal(next)
-		if in.SkipNext != skipped {
+		skipped := skips(row, a.nextFriday())
+		if in.Skip != nil && *in.Skip != a.nextFriday() {
+			in.Skip = skipped // that Friday has gone since they opened the page
+		}
+		if !equalPtr(in.Skip, skipped) {
 			if row.NudgesSkip != nil && billing.DateOf(*row.NudgesSkip) == a.today() {
 				p.NudgesFrom = *a.tomorrow() // today is still skipped
 			}
 			p.NudgesSkip = nil
-			if in.SkipNext {
-				p.NudgesSkip = &next
+			if in.Skip != nil {
+				p.NudgesSkip = new(in.Skip.Time())
 			}
 		}
 		if err := q.UpdateTimeSettings(ctx, p); err != nil {
@@ -200,7 +211,7 @@ func (a *App) UpdateTimeSettings(ctx context.Context, in TimeSettings) error {
 		var what changes
 		what.add(old.Approval != approvalOff && in.Approval != approvalOff && old.ApprovalFrom != in.ApprovalFrom, "first week to approve")
 		what.add(!equalPtr(old.WeekMinutes, in.WeekMinutes) || people, "expected hours")
-		what.add(in.SkipNext != skipped, "next email about missing time")
+		what.add(!equalPtr(in.Skip, skipped), "next email about missing time")
 		if len(what) == 0 {
 			return nil
 		}

@@ -45,6 +45,7 @@ type keptCalendar struct {
 	at       time.Time
 	meetings []calendar.Meeting
 	err      error
+	drop     *time.Timer // which forgets it
 }
 
 func newCalendarReader(transport http.RoundTripper) *calendarReader {
@@ -57,20 +58,32 @@ func newCalendarReader(transport http.RoundTripper) *calendarReader {
 func (r *calendarReader) forget(user int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.kept, user)
+	r.remove(user)
+}
+
+// remove forgets what is kept for a user. Its timer holds on to the meetings
+// until it stops.
+func (r *calendarReader) remove(user int64) {
+	if k := r.kept[user]; k != nil {
+		k.drop.Stop()
+		delete(r.kept, user)
+	}
 }
 
 func (r *calendarReader) forgetAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	clear(r.kept)
+	for user := range r.kept {
+		r.remove(user)
+	}
 }
 
 func (r *calendarReader) keep(user int64, k *keptCalendar) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.remove(user)
 	r.kept[user] = k
-	time.AfterFunc(meetingsKept, func() {
+	k.drop = time.AfterFunc(meetingsKept, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.kept[user] == k {
@@ -150,12 +163,13 @@ func timeZone(name string) (*time.Location, error) {
 	return nil, invalid("This device has a time zone that Hoursettle does not know.")
 }
 
-// window is this week and the four before, for a person in a time zone.
+// window is this week and the four before, for a person in a time zone. All of
+// this week, or a series would seem to be missing the days still to come.
 func (a *App) window(u User, zone *time.Location) calendar.Window {
-	today := billing.DateOf(a.now().In(zone))
+	monday := billing.Monday(billing.DateOf(a.now().In(zone)))
 	at := func(d billing.Date) time.Time { return time.Date(d.Year, d.Month, d.Day, 0, 0, 0, 0, zone) }
 	return calendar.Window{
-		From: at(billing.Monday(today).AddDays(-7 * meetingWeeks)), To: at(today.AddDays(1)), Zone: zone, Me: []string{u.Email},
+		From: at(monday.AddDays(-7 * meetingWeeks)), To: at(monday.AddDays(7)), Zone: zone, Me: []string{u.Email},
 	}
 }
 
@@ -283,6 +297,8 @@ type Meeting struct {
 	Ignored string          `json:"ignored,omitempty"` // "one" or "series"
 	// was is its key from before it repeated, if it is the first of a series.
 	was MeetingKey
+	// words is its title in lower case, even if it is private.
+	words string
 
 	// What it would be logged as. The description is empty for a private one.
 	ProjectID   *int64 `json:"projectId"`
@@ -331,57 +347,61 @@ func (a *App) Meetings(ctx context.Context, u User, zoneName string) (Meetings, 
 		}
 	}
 	series, titles := [][]byte{}, []string{}
-	current := map[MeetingKey]bool{}
+	now := inCalendar{map[MeetingKey]bool{}, map[seriesWeek]int{}}
 	for _, m := range all {
 		key, was := meetingKey(u.ID, m), MeetingKey{}
-		current[key] = true
+		now.keys[key] = true
 		if m.First {
 			was = keyOf(u.ID, m.UID, once)
-			current[was] = true
+			now.keys[was] = true
 		}
 		start, end := m.Start.In(zone), m.End.In(zone)
 		day := billing.DateOf(start)
+		now.weeks[seriesWeek{key.series, billing.Monday(day)}]++
 		if start.After(a.now()) || approved[billing.StretchOf(day).First] {
 			continue
 		}
 		v := Meeting{
 			Key: key, was: was, Day: day, Start: start.Format("15:04"), End: end.Format("15:04"),
 			Minutes: billing.Minutes(m.End.Sub(m.Start) / time.Minute), Title: m.Title, Private: m.Private, Repeats: m.Repeats,
+			words: strings.ToLower(m.Title),
 		}
 		if !m.Private {
 			v.Description = m.Title
-			titles = append(titles, strings.ToLower(m.Title))
 		}
+		titles = append(titles, v.words)
 		out.Meetings = append(out.Meetings, v)
 		series = append(series, v.Key.series[:])
 	}
-	return out, a.recogniseMeetings(ctx, u, &out, billing.DateOf(w.From), current, series, titles)
+	return out, a.recogniseMeetings(ctx, u, &out, billing.DateOf(w.From), now, series, titles)
+}
+
+// seriesWeek is one week of a series.
+type seriesWeek struct {
+	series [32]byte
+	monday billing.Date
+}
+
+// inCalendar is everything in a calendar, whether or not it is suggested.
+type inCalendar struct {
+	keys  map[MeetingKey]bool
+	weeks map[seriesWeek]int // how many
 }
 
 // recogniseMeetings leaves out the meetings already logged, marks those
 // ignored, and fills in the project that the others were logged on before.
-// Current is the keys of everything in the calendar.
-func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, since billing.Date, current map[MeetingKey]bool, series [][]byte, titles []string) error {
+func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, since billing.Date, now inCalendar, series [][]byte, titles []string) error {
 	known, err := a.q.ListMeetings(ctx, store.ListMeetingsParams{UserID: u.ID, Series: series})
 	if err != nil {
 		return err
 	}
-	type seriesWeek struct {
-		series [32]byte
-		monday billing.Date
-	}
 	logged, ignored := map[MeetingKey]bool{}, map[MeetingKey]bool{}
-	moved, left := map[seriesWeek]int{}, map[seriesWeek]int{}
+	gone := map[seriesWeek]int{} // logged, and no longer in the calendar
 	for _, k := range known {
 		key := MeetingKey{[32]byte(k.Series), [32]byte(k.Meeting)}
 		logged[key], ignored[key] = k.EntryID != nil, k.EntryID == nil
-		if k.EntryID != nil && !current[key] {
-			moved[seriesWeek{key.series, billing.Monday(billing.DateOf(k.WorkedOn))}]++
-		}
-	}
-	for _, m := range out.Meetings {
-		if !logged[m.Key] && !logged[m.was] {
-			left[seriesWeek{m.Key.series, billing.Monday(m.Day)}]++
+		if k.EntryID != nil && !now.keys[key] {
+			gone[seriesWeek{key.series, billing.Monday(billing.DateOf(k.WorkedOn))}]++
 		}
 	}
 	// Time that they logged themselves, in the same words.
@@ -421,23 +441,25 @@ func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, sinc
 		if logged[m.Key] || logged[m.was] {
 			continue
 		}
-		// A series that moved to another day of the week has what was logged of
-		// it on the old one.
-		if w := (seriesWeek{m.Key.series, billing.Monday(m.Day)}); moved[w] >= left[w] {
+		// A weekly series that moved to another day has what was logged of it on
+		// the old one. If it happens more often, nobody can tell which is which.
+		if w := (seriesWeek{m.Key.series, billing.Monday(m.Day)}); gone[w] == 1 && now.weeks[w] == 1 {
 			continue
 		}
-		if w := (worded{m.Day, strings.ToLower(m.Description)}); m.Description != "" && byHand[w] > 0 {
+		if w := (worded{m.Day, m.words}); m.words != "" && byHand[w] > 0 {
 			byHand[w]--
 			continue
 		}
 		if ignored[MeetingKey{series: m.Key.series}] {
 			m.Ignored = "series"
-		} else if ignored[m.Key] || ignored[m.was] {
+		} else if ignored[m.Key] {
 			m.Ignored = "one"
+		} else if ignored[m.was] {
+			m.Ignored, m.Key = "one", m.was // which is what to restore
 		}
 		if p, ok := bySeries[m.Key.series]; ok {
 			m.ProjectID, m.Billable = &p.ProjectID, p.Billable
-		} else if p, ok := byTitle[strings.ToLower(m.Description)]; ok && m.Description != "" {
+		} else if p, ok := byTitle[m.words]; ok && m.Description != "" {
 			m.ProjectID, m.Billable = &p.ProjectID, p.Billable
 		}
 		keep = append(keep, m)
@@ -447,7 +469,7 @@ func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, sinc
 }
 
 func (a *App) readCalendar(ctx context.Context, u User, row store.Calendar, w calendar.Window) ([]calendar.Meeting, error) {
-	day := billing.DateOf(w.To)
+	day := billing.DateOf(w.From)
 	same := func(k *keptCalendar) bool { return k.zone == w.Zone.String() && k.day == day }
 	k, done, err := a.calendars.recent(ctx, u.ID, func(k *keptCalendar) bool {
 		age := meetingsKept
@@ -460,7 +482,7 @@ func (a *App) readCalendar(ctx context.Context, u User, row store.Calendar, w ca
 		return nil, err
 	}
 	if k != nil && !same(k) {
-		return nil, calendar.Problem("Your calendar was read a moment ago, for another time zone or day. Try again in a minute.")
+		return nil, calendar.Problem("Your calendar was read a moment ago, for another time zone or week. Try again in a minute.")
 	} else if k != nil {
 		return k.meetings, k.err
 	}

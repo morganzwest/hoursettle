@@ -372,7 +372,7 @@ func (a *App) SubmitWeek(ctx context.Context, u User, in WeekInput) error {
 			if w.Status == weekApproved {
 				continue // the other half of the week is what they mean
 			}
-			if s.Approval != approvalOff && finished(w) {
+			if needsApproval(s, w) && finished(w) {
 				return conflict("%s is closed, so there is nothing to submit.", formatMonth(d.In()))
 			}
 			p := store.PutTimesheetParams{
@@ -401,7 +401,12 @@ type Approvals struct {
 	// Beyond counts weeks with time in them for clients that this lead does
 	// not see, which a manager approves.
 	Beyond int `json:"beyond"`
+	// Approved is what was approved lately, in case one was a mistake.
+	Approved []PersonWeek `json:"approved"`
 }
+
+// approvedLately is for how many days an approved week is easy to find again.
+const approvedLately = 14
 
 // ApprovalWeek is one person's week.
 type ApprovalWeek struct {
@@ -449,9 +454,24 @@ func (u User) approves() bool {
 	return u.Can(ScopeBilling) || slices.ContainsFunc(u.Teams, func(m Membership) bool { return m.Lead })
 }
 
-// Approvals lists the weeks that the user can approve, oldest first.
+// Approvals lists the weeks that the user can approve, oldest first, and those
+// that were approved lately, newest first. A lead sees only what they approved.
 func (a *App) Approvals(ctx context.Context, u User) (Approvals, error) {
-	out := Approvals{Submitted: []ApprovalWeek{}, Missing: []ApprovalWeek{}}
+	out, err := a.toApprove(ctx, u)
+	if err != nil || !u.approves() {
+		return out, err
+	}
+	rows, err := a.q.ListApprovedLately(ctx, store.ListApprovedLatelyParams{
+		Since: new(a.now().AddDate(0, 0, -approvedLately)), Viewer: u.ID, Anybody: u.Can(ScopeBilling),
+	})
+	for _, r := range rows {
+		out.Approved = append(out.Approved, personWeek(r.UserID, r.Name, r.FirstDay, weekApproved))
+	}
+	return out, err
+}
+
+func (a *App) toApprove(ctx context.Context, u User) (Approvals, error) {
+	out := Approvals{Submitted: []ApprovalWeek{}, Missing: []ApprovalWeek{}, Approved: []PersonWeek{}}
 	if !u.approves() {
 		return out, nil
 	}
@@ -519,7 +539,7 @@ func (a *App) Todo(ctx context.Context, u User) (Todo, error) {
 	if err != nil {
 		return out, err
 	}
-	list, err := a.Approvals(ctx, u)
+	list, err := a.toApprove(ctx, u)
 	return Todo{len(mine), len(list.Submitted)}, err
 }
 
@@ -680,25 +700,29 @@ func (a *App) ReturnWeek(ctx context.Context, u User, d Decision) error {
 	return err
 }
 
-// UnapprovedWeek is a week that a month is waiting for.
-type UnapprovedWeek struct {
+// PersonWeek names a week, and whose it is.
+type PersonWeek struct {
 	WeekRef
 	UserID   int64  `json:"userId"`
 	UserName string `json:"userName"`
 }
 
+func personWeek(person int64, name string, first time.Time, status string) PersonWeek {
+	part := billing.StretchOf(billing.DateOf(first))
+	return PersonWeek{WeekRef{part.First, part.Last, status}, person, name}
+}
+
 // unapproved lists the weeks with time in an agreement's month that nobody has
 // approved, and whether that stops the month from closing.
-func (a *App) unapproved(ctx context.Context, q *store.Queries, agreement int64, m billing.Month) ([]UnapprovedWeek, bool, error) {
-	out := []UnapprovedWeek{}
+func (a *App) unapproved(ctx context.Context, q *store.Queries, agreement int64, m billing.Month) ([]PersonWeek, bool, error) {
+	out := []PersonWeek{}
 	s, err := q.GetTimeSettings(ctx)
 	if err != nil || s.Approval == approvalOff {
 		return out, false, err
 	}
 	rows, err := q.ListUnapproved(ctx, store.ListUnapprovedParams{AgreementID: &agreement, Month: m.First().Time(), Starts: s.ApprovalFrom})
 	for _, r := range rows {
-		part := billing.StretchOf(billing.DateOf(r.FirstDay))
-		out = append(out, UnapprovedWeek{WeekRef{part.First, part.Last, r.Status}, r.UserID, r.Name})
+		out = append(out, personWeek(r.UserID, r.Name, r.FirstDay, r.Status))
 	}
 	return out, s.Approval == approvalBlock && len(out) > 0, err
 }
@@ -726,8 +750,9 @@ func (a *App) checkMonth(ctx context.Context, item *MonthEndItem) error {
 	}
 	rows, err := a.q.ListUnsubmitted(ctx, store.ListUnsubmittedParams{AgreementID: &item.Agreement.ID, FirstDay: first, LastDay: last})
 	for _, r := range rows {
-		if !slices.ContainsFunc(item.Unapproved, func(w UnapprovedWeek) bool { return w.UserID == r.ID }) {
-			item.Unsubmitted = append(item.Unsubmitted, r.Name)
+		w := personWeek(r.ID, r.Name, r.FirstDay, weekOpen)
+		if !slices.ContainsFunc(item.Unapproved, func(u PersonWeek) bool { return u.UserID == w.UserID && u.First == w.First }) {
+			item.Unsubmitted = append(item.Unsubmitted, w)
 		}
 	}
 	return err

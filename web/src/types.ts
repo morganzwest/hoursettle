@@ -315,9 +315,9 @@ export interface MonthEndItem {
     late: boolean
   }[]
   /** Weeks with time in this month that nobody has approved. */
-  unapproved: (WeekRef & { userId: number; userName: string })[]
-  /** People whose time may be missing. */
-  unsubmitted: string[]
+  unapproved: PersonWeek[]
+  /** Other weeks that nobody submitted, so time may be missing. */
+  unsubmitted: PersonWeek[]
   /** It cannot be closed until they are approved. */
   blocked: boolean
 }
@@ -695,6 +695,11 @@ export interface WeekRef {
   status: WeekStatus
 }
 
+export interface PersonWeek extends WeekRef {
+  userId: number
+  userName: string
+}
+
 export interface WeekPart extends WeekRef {
   minutes: number
   /** Since it was approved. */
@@ -722,9 +727,7 @@ export interface WeekView {
   overdue: WeekRef[]
 }
 
-export interface ApprovalWeek extends WeekRef {
-  userId: number
-  userName: string
+export interface ApprovalWeek extends PersonWeek {
   active: boolean
   minutes: number
   billableMinutes: number
@@ -748,6 +751,8 @@ export interface Approvals {
   missing: ApprovalWeek[]
   /** Weeks on their team that only a manager can approve. */
   beyond: number
+  /** In the last two weeks. */
+  approved: PersonWeek[]
 }
 
 export interface Timer {
@@ -794,7 +799,8 @@ export interface TimeSettings {
   approvalFrom: string
   weekMinutes: number | null
   nudges: boolean
-  skipNext: boolean
+  /** The next Friday, if no email goes then. */
+  skip: string | null
   timers: boolean
   calendars: boolean
   people: { userId: number; weekMinutes: number }[]

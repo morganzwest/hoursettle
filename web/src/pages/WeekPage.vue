@@ -154,14 +154,14 @@ const shownBalances = computed(() => {
 })
 
 const { busy, error, run } = useAction()
-const refresh = () => {
+/** Waits for the meetings only if asked. A calendar can be slow, and the time is saved already. */
+const refresh = async (meetingsToo = false) => {
   elsewhere.value = {}
   void loadTodo()
-  // A calendar can be slow, and the time is saved already.
-  void reloadMeetings()
-  return Promise.all([reload(), reloadBalances(), reloadWeek()])
+  const meetings = reloadMeetings()
+  await Promise.all([reload(), reloadBalances(), reloadWeek(), meetingsToo && meetings])
 }
-watch(timeLogged, refresh)
+watch(timeLogged, () => refresh())
 
 // The timer links to what it added.
 watch([entries, () => route.query.entry], () => {
@@ -223,7 +223,7 @@ const addMeeting = async (m: Meeting) => {
   if (!m.projectId || !m.description) return changeMeeting(m)
   await decide(m, async () => {
     await api.post('/time', { projectId: m.projectId, workedOn: m.day, minutes: m.minutes, description: m.description, billable: m.billable, meeting: m.key })
-    await Promise.all([refresh(), reloadMeetings()])
+    await refresh(true)
   })
 }
 const restoreMeeting = (m: Meeting, series = m.ignored === 'series') =>
@@ -265,12 +265,13 @@ const remove = () =>
     await api.delete(`/time/${form.id}`)
     clear()
     await refresh()
+    keepFocus()
   })
 </script>
 
 <template>
   <PageHeader :title="phone ? shortWeekRange(from) : weekRange(from)" :tab="`Time, ${weekRange(from)}`">
-    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span>{{ week?.expectedMinutes ? ` of ${clock(week.expectedMinutes)}` : '' }}<span class="max-md:hidden"> logged</span></span></template>
+    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span><span v-if="week?.expectedMinutes" class="max-[24rem]:hidden"> of {{ clock(week.expectedMinutes) }}</span><span class="max-md:hidden"> logged</span></span></template>
     <AppCombobox v-if="users" :model-value="personId" :options="asOptions(users)" search="Search people" aria-label="Whose time" class="w-40" @update:model-value="go(from, $event ?? undefined)" />
     <div class="flex">
       <Button variant="outline" size="icon" class="rounded-r-none" aria-label="Previous week" @click="go(addDays(from, -7))"><ChevronLeftIcon /></Button>
@@ -286,7 +287,7 @@ const remove = () =>
     <Card ref="board" class="gap-0 py-0 max-md:order-last md:grid" :style="{ gridTemplateColumns: columns }">
       <section v-for="d in days" :key="d.date" class="flex min-w-0 flex-col border-t first:border-0 md:border-t-0 md:border-l" :class="{ 'bg-muted/40': d.date === form.date }">
         <button
-          class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm md:h-8 md:py-0 outline-none hover:bg-muted/60 focus-visible:bg-muted"
+          class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm whitespace-nowrap md:h-8 md:py-0 md:max-lg:px-1 outline-none hover:bg-muted/60 focus-visible:bg-muted"
           :class="[d.date === form.date && 'shadow-[inset_0_-2px_0_var(--primary)]', d.slim && 'text-muted-foreground']"
           :aria-label="`Log time on ${longDate(d.date)}`"
           :aria-pressed="d.date === form.date"
@@ -342,7 +343,7 @@ const remove = () =>
       <button v-if="ignored" type="button" class="underline underline-offset-4" @click="showIgnored = !showIgnored">{{ showIgnored ? 'Hide' : 'Show' }} {{ ignored }} ignored {{ ignored === 1 ? 'meeting' : 'meetings' }}</button>
     </p>
     <!-- What there is to do about the week comes before the form. -->
-    <WeekLine v-if="week" :class="{ 'max-md:order-last': !week.parts.some((p) => p.status === 'returned' || (p.asked && nearlyOver(p.first))) }" :week="week" @changed="refresh" />
+    <WeekLine v-if="week" :class="{ 'max-md:order-last': !week.parts.some((p) => p.status === 'returned' || (p.asked && nearlyOver(p.first))) }" :week="week" :refresh="refresh" />
 
     <form v-if="own || form.id" ref="composer" @submit.prevent="save">
       <Card>

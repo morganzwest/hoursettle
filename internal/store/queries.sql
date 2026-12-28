@@ -1030,9 +1030,11 @@ WITH worked AS (
     LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
     WHERE (sqlc.narg(user_id)::bigint IS NULL OR t.user_id = sqlc.narg(user_id))
       AND t.worked_on BETWEEN sqlc.arg(from_day)::date AND sqlc.arg(to_day)::date
-      -- Years of approved weeks, before they are added up.
-      AND (NOT sqlc.arg(waiting)::boolean OR NOT EXISTS (SELECT 1 FROM timesheets a WHERE a.user_id = t.user_id AND a.status = 'approved'
-          AND a.first_day = greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date))
+      -- What cannot be waiting, such as years of weeks from before one late change, is left out before it is added up.
+      AND (NOT sqlc.arg(waiting)::boolean OR (
+          (t.worked_on >= sqlc.arg(starts)::date
+              OR (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) IN (SELECT l.user_id, l.first_day FROM timesheets l WHERE l.late))
+          AND (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) NOT IN (SELECT a.user_id, a.first_day FROM timesheets a WHERE a.status = 'approved')))
     GROUP BY 1, 2
 ), weeks AS (
     SELECT coalesce(w.user_id, s.user_id) AS user_id, coalesce(w.first_day, s.first_day) AS first_day,
@@ -1054,7 +1056,16 @@ WHERE (sqlc.narg(user_id)::bigint IS NULL OR w.user_id = sqlc.narg(user_id))
 ORDER BY w.first_day, lower(u.name), u.id;
 
 -- name: EarliestLateWeek :one
-SELECT coalesce(min(first_day), '9999-12-31'::date)::date AS first_day FROM timesheets WHERE late AND status <> 'approved';
+SELECT coalesce(min(s.first_day), '9999-12-31'::date)::date AS first_day FROM timesheets s
+WHERE s.late AND s.status <> 'approved' AND (s.status <> 'open' OR EXISTS (SELECT 1 FROM time_entries t
+    WHERE t.user_id = s.user_id AND t.worked_on BETWEEN s.first_day AND s.first_day + 6));
+
+-- name: ListApprovedLately :many
+SELECT s.user_id, u.name, s.first_day FROM timesheets s
+JOIN users u ON u.id = s.user_id
+WHERE s.status = 'approved' AND s.decided_at >= sqlc.arg(since) AND s.user_id <> sqlc.arg(viewer)
+  AND (sqlc.arg(anybody)::boolean OR s.decided_by = sqlc.arg(viewer))
+ORDER BY s.decided_at DESC, lower(u.name), s.first_day LIMIT 60;
 
 -- name: ListTimesheets :many
 SELECT user_id, first_day, status FROM timesheets
@@ -1100,7 +1111,7 @@ ORDER BY 3, 2, 1;
 -- People on an agreement's projects with a week in the month they have not
 -- submitted. A week whose billable time is all in closed months is finished.
 -- name: ListUnsubmitted :many
-SELECT DISTINCT u.id, u.name
+SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day
 FROM projects p
 JOIN project_members m ON m.project_id = p.id
 JOIN users u ON u.id = m.user_id
@@ -1115,7 +1126,7 @@ WHERE p.agreement_id = sqlc.arg(agreement_id) AND p.active AND u.active AND extr
         AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
             AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
       HAVING bool_and(x.month IS NOT NULL))
-ORDER BY 2, 1;
+ORDER BY 1, 2, 4;
 
 -- name: MinutesByDay :many
 SELECT worked_on, sum(minutes)::bigint AS minutes FROM time_entries

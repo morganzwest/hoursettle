@@ -26,6 +26,7 @@ const (
 	mostTitle    = 200
 	mostUID      = 200
 	mostHead     = 1 << 10  // of a line, before its value
+	mostParts    = 20       // of that
 	mostExcept   = 50_000   // dates left out, in all of a calendar
 	mostEvent    = 64 << 10 // of what is read of an event
 	mostEvents   = 20_000   // that could matter
@@ -197,11 +198,10 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 	var end time.Time
 	for _, line := range lines {
 		head := valueAt(line)
-		if head < 0 || head > mostHead {
+		// The library takes very long over a line with a lot before its value.
+		if head < 0 || head > mostHead || strings.Count(line[:head], ";")+strings.Count(line[:head], ",") > mostParts {
 			continue
 		}
-		// Only what comes before the value, as the library takes very long over
-		// a line with thousands of parameters.
 		prop, err := ics.ParseProperty(ics.ContentLine(line[:head] + "-"))
 		if err != nil || prop == nil {
 			continue
@@ -426,6 +426,7 @@ func (p *parser) meetings(ctx context.Context) ([]Meeting, error) {
 		if e.ignored || e.allDay || e.length < time.Minute || e.length >= longest || start.Before(p.w.From) || !start.Before(p.w.To) {
 			return
 		}
+		start = start.In(p.w.Zone) // and let go of the calendar's own zones
 		out = append(out, Meeting{
 			UID: e.uid, Repeats: occurrence != "", Occurrence: occurrence,
 			First: occurrence != "" && start.Equal(e.start) && e.replaces.IsZero(), Start: start, End: start.Add(e.length), Title: e.title, Private: e.private,

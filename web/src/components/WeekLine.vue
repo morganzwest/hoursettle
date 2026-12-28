@@ -12,8 +12,7 @@ import ErrorNote from './ErrorNote.vue'
 import TextField from './TextField.vue'
 
 // Where the week stands, in one line for each part of it.
-const props = defineProps<{ week: WeekView }>()
-const emit = defineEmits<{ changed: [] }>()
+const props = defineProps<{ week: WeekView; refresh: () => Promise<unknown> }>()
 
 const missing = computed(() => Math.max(0, (props.week.expectedMinutes ?? 0) - props.week.minutes))
 const late = computed(() => nearlyOver(props.week.parts[0]!.first))
@@ -45,7 +44,7 @@ const submit = () =>
     asking.value = false
     note.value = ''
     toast.success(approves.value ? (props.week.approvers.length ? 'Submitted' : 'Approved') : 'Thanks. You will not get an email about this week.')
-    emit('changed')
+    await props.refresh() // which takes the button away
     keepFocus()
   })
 const early = computed(() => !late.value && chosen.value.some((p) => p.last >= today()))

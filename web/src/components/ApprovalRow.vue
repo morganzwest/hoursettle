@@ -99,7 +99,7 @@ const ask = () => {
         </span>
       </button>
       <p class="text-sm whitespace-nowrap tabular-nums max-sm:pl-6"><span class="font-medium">{{ clock(shown.minutes) }}</span>{{ ' ' }}<span class="text-muted-foreground">{{ shown.expectedMinutes ? `of ${clock(shown.expectedMinutes)}` : 'logged' }}</span></p>
-      <div v-if="canApprove || canReturn" class="flex flex-wrap justify-end gap-2 max-[22rem]:col-span-full sm:w-44">
+      <div v-if="canApprove || canReturn" class="flex flex-wrap justify-end gap-2 max-[22rem]:col-span-full sm:w-48">
         <Button v-if="canReturn" variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Send back ${week.userName}, ${range(week)}`" @click="ask">Send back</Button>
         <Button v-if="canApprove" size="sm" :variant="submitted ? 'default' : 'outline'" :aria-disabled="busy" :aria-label="`Approve ${week.userName}, ${range(week)}`" @click="approve">Approve</Button>
       </div>

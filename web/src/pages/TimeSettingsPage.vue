@@ -26,9 +26,9 @@ const form = reactive({
 const saved = ref('')
 const { data: panel, error: loadError, reload } = useLoad(async () => {
   const p = await api.get<TimePanel>('/time-settings')
-  const { approval, approvalFrom, nudges, skipNext, timers, calendars } = p
+  const { approval, approvalFrom, nudges, timers, calendars } = p
   Object.assign(form, {
-    approval, approvalFrom, nudges, skipNext, timers, calendars, hours: p.weekMinutes ? clock(p.weekMinutes) : '',
+    approval, approvalFrom, nudges, skipNext: !!p.skip, timers, calendars, hours: p.weekMinutes ? clock(p.weekMinutes) : '',
     people: p.people.map((e) => ({ userId: e.userId, hours: clock(e.weekMinutes) })),
   })
   saved.value = JSON.stringify(form)
@@ -76,7 +76,7 @@ const save = () => {
   hoursError.value = ''
   return run(async () => {
     const { approval, approvalFrom, nudges, skipNext, timers, calendars } = form
-    await api.put('/time-settings', { approval, approvalFrom, nudges, skipNext, timers, calendars, weekMinutes: weekMinutes || null, people })
+    await api.put('/time-settings', { approval, approvalFrom, nudges, skip: skipNext ? panel.value!.nextNudge : null, timers, calendars, weekMinutes: weekMinutes || null, people })
     await Promise.all([reload(), reloadFeatures()])
     void loadTodo()
     toast.success('Time settings saved')

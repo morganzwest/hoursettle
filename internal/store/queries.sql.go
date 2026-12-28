@@ -1417,7 +1417,9 @@ func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) (int64
 }
 
 const earliestLateWeek = `-- name: EarliestLateWeek :one
-SELECT coalesce(min(first_day), '9999-12-31'::date)::date AS first_day FROM timesheets WHERE late AND status <> 'approved'
+SELECT coalesce(min(s.first_day), '9999-12-31'::date)::date AS first_day FROM timesheets s
+WHERE s.late AND s.status <> 'approved' AND (s.status <> 'open' OR EXISTS (SELECT 1 FROM time_entries t
+    WHERE t.user_id = s.user_id AND t.worked_on BETWEEN s.first_day AND s.first_day + 6))
 `
 
 func (q *Queries) EarliestLateWeek(ctx context.Context) (time.Time, error) {
@@ -2597,6 +2599,46 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 			&i.Agreement.EstimateMinutes,
 			&i.ClientName,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listApprovedLately = `-- name: ListApprovedLately :many
+SELECT s.user_id, u.name, s.first_day FROM timesheets s
+JOIN users u ON u.id = s.user_id
+WHERE s.status = 'approved' AND s.decided_at >= $1 AND s.user_id <> $2
+  AND ($3::boolean OR s.decided_by = $2)
+ORDER BY s.decided_at DESC, lower(u.name), s.first_day LIMIT 60
+`
+
+type ListApprovedLatelyParams struct {
+	Since   *time.Time
+	Viewer  int64
+	Anybody bool
+}
+
+type ListApprovedLatelyRow struct {
+	UserID   int64
+	Name     string
+	FirstDay time.Time
+}
+
+func (q *Queries) ListApprovedLately(ctx context.Context, arg ListApprovedLatelyParams) ([]ListApprovedLatelyRow, error) {
+	rows, err := q.db.Query(ctx, listApprovedLately, arg.Since, arg.Viewer, arg.Anybody)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListApprovedLatelyRow{}
+	for rows.Next() {
+		var i ListApprovedLatelyRow
+		if err := rows.Scan(&i.UserID, &i.Name, &i.FirstDay); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -4439,7 +4481,7 @@ func (q *Queries) ListUninvoiced(ctx context.Context, after time.Time) ([]ListUn
 }
 
 const listUnsubmitted = `-- name: ListUnsubmitted :many
-SELECT DISTINCT u.id, u.name
+SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day
 FROM projects p
 JOIN project_members m ON m.project_id = p.id
 JOIN users u ON u.id = m.user_id
@@ -4454,7 +4496,7 @@ WHERE p.agreement_id = $3 AND p.active AND u.active AND extract(isodow FROM d.da
         AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
             AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
       HAVING bool_and(x.month IS NOT NULL))
-ORDER BY 2, 1
+ORDER BY 1, 2, 4
 `
 
 type ListUnsubmittedParams struct {
@@ -4464,8 +4506,10 @@ type ListUnsubmittedParams struct {
 }
 
 type ListUnsubmittedRow struct {
-	ID   int64
-	Name string
+	Sorted   string
+	ID       int64
+	Name     string
+	FirstDay time.Time
 }
 
 // People on an agreement's projects with a week in the month they have not
@@ -4479,7 +4523,12 @@ func (q *Queries) ListUnsubmitted(ctx context.Context, arg ListUnsubmittedParams
 	items := []ListUnsubmittedRow{}
 	for rows.Next() {
 		var i ListUnsubmittedRow
-		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+		if err := rows.Scan(
+			&i.Sorted,
+			&i.ID,
+			&i.Name,
+			&i.FirstDay,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -4542,9 +4591,11 @@ WITH worked AS (
     LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
     WHERE ($2::bigint IS NULL OR t.user_id = $2)
       AND t.worked_on BETWEEN $3::date AND $4::date
-      -- Years of approved weeks, before they are added up.
-      AND (NOT $5::boolean OR NOT EXISTS (SELECT 1 FROM timesheets a WHERE a.user_id = t.user_id AND a.status = 'approved'
-          AND a.first_day = greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date))
+      -- What cannot be waiting, such as years of weeks from before one late change, is left out before it is added up.
+      AND (NOT $5::boolean OR (
+          (t.worked_on >= $6::date
+              OR (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) IN (SELECT l.user_id, l.first_day FROM timesheets l WHERE l.late))
+          AND (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) NOT IN (SELECT a.user_id, a.first_day FROM timesheets a WHERE a.status = 'approved')))
     GROUP BY 1, 2
 ), weeks AS (
     SELECT coalesce(w.user_id, s.user_id) AS user_id, coalesce(w.first_day, s.first_day) AS first_day,

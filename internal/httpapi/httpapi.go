@@ -131,7 +131,7 @@ func New(c Config) http.Handler {
 				r.Delete("/timer", s.discardTimer)
 				r.Post("/timer/stop", s.stopTimer)
 				r.Get("/calendar", s.calendar)
-				r.With(s.slowDownEach(10)).Put("/calendar", s.saveCalendar) // each one has the server fetch it
+				r.With(slowDownPerson(10)).Put("/calendar", s.saveCalendar) // each one has the server fetch it
 				r.Delete("/calendar", s.removeCalendar)
 				r.With(s.slowDownEach(60)).Get("/calendar/meetings", s.meetings)
 				r.With(s.slowDownEach(60)).Post("/calendar/ignore", s.ignoreMeeting)
@@ -270,6 +270,11 @@ func slowDown(limit int) func(http.Handler) http.Handler {
 // address do not hold each other up.
 func (s *server) slowDownEach(limit int) func(http.Handler) http.Handler {
 	return limitBy(limit, func(r *http.Request) (string, error) { return s.sessions.Token(r.Context()), nil })
+}
+
+// slowDownPerson limits a person, however many times they are signed in.
+func slowDownPerson(limit int) func(http.Handler) http.Handler {
+	return limitBy(limit, func(r *http.Request) (string, error) { return strconv.FormatInt(currentUser(r).ID, 10), nil })
 }
 
 func limitBy(limit int, key httprate.KeyFunc) func(http.Handler) http.Handler {

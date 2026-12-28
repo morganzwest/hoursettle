@@ -17,12 +17,16 @@ func read(t *testing.T, events ...string) string {
 		}
 		body += "BEGIN:VEVENT\n" + strings.TrimSpace(e) + "\nEND:VEVENT\n"
 	}
-	got, err := parse(t.Context(), strings.NewReader(body+"END:VCALENDAR\n"), march(t))
+	w := march(t)
+	got, err := parse(t.Context(), strings.NewReader(body+"END:VCALENDAR\n"), w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := []string{}
 	for _, m := range got {
+		if m.Start.Location() != w.Zone {
+			t.Error("holds on to a zone of the calendar's")
+		}
 		s := m.Start.In(london(t)).Format("Jan 2 15:04") + m.End.In(london(t)).Format("-15:04") + " " + m.Title
 		if m.Private {
 			s += " (private)"
@@ -161,6 +165,7 @@ func TestSlowCalendars(t *testing.T) {
 	for name, body := range map[string]string{
 		"changes":    changes.String(),
 		"zone":       "BEGIN:VEVENT\nDTSTART;TZID=" + strings.Repeat("a/", 31_000) + ":20260318T090000\nEND:VEVENT\n",
+		"many lines": strings.Repeat("BEGIN:VEVENT\n"+nine+strings.Repeat("SUMMARY;"+strings.Repeat("A=b;", 200)+"A=b:x\n", 75)+"END:VEVENT\n", 40),
 		"parameters": "BEGIN:VEVENT\nDTSTART;" + strings.Repeat("A=b;", 15_000) + "A=b:20260318T090000\nSUMMARY;A=\"x\"y\":\"" + strings.Repeat("A=b;", 200) + ":x\nEND:VEVENT\n",
 	} {
 		started := time.Now()

@@ -44,9 +44,9 @@ type MonthEndItem struct {
 
 	// Unapproved is the weeks with time in this month that nobody has approved,
 	// and Unsubmitted the people whose time may be missing from it.
-	Unapproved  []UnapprovedWeek `json:"unapproved"`
-	Unsubmitted []string         `json:"unsubmitted"`
-	Blocked     bool             `json:"blocked"` // until they are approved
+	Unapproved  []PersonWeek `json:"unapproved"`
+	Unsubmitted []PersonWeek `json:"unsubmitted"`
+	Blocked     bool         `json:"blocked"` // until they are approved
 }
 
 // MonthTime is an entry that counts in a month being reviewed.
@@ -123,7 +123,7 @@ func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 }
 
 func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (MonthEndItem, error) {
-	item := MonthEndItem{Agreement: l.summary(), Month: m, Closed: l.closed(m), Time: []MonthTime{}, Unapproved: []UnapprovedWeek{}, Unsubmitted: []string{}}
+	item := MonthEndItem{Agreement: l.summary(), Month: m, Closed: l.closed(m), Time: []MonthTime{}, Unapproved: []PersonWeek{}, Unsubmitted: []PersonWeek{}}
 	w, _, err := l.month(m)
 	if err != nil {
 		return item, err

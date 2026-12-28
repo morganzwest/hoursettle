@@ -12,8 +12,8 @@ defineEmits<{ add: []; change: []; ignore: [series: boolean]; restore: [] }>()
 
 <template>
   <div class="rounded-md px-2 py-1 text-xs leading-snug text-muted-foreground max-md:flex max-md:items-center max-md:gap-2 max-md:py-1.5">
-    <component :is="meeting.ignored ? 'div' : 'button'" class="block w-full min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50" :title="meeting.ignored ? undefined : `${meeting.title || 'No title'}. Change it, then add it.`" @click="meeting.ignored || $emit('change')">
-      <span class="flex items-center gap-1"><CalendarIcon class="size-3 shrink-0" aria-label="From your calendar" /><span class="truncate">{{ meeting.start }} to {{ meeting.end }}</span></span>
+    <component :is="meeting.ignored ? 'div' : 'button'" class="block w-full min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50" :title="meeting.ignored ? undefined : `${meeting.start} to ${meeting.end}, ${meeting.title || 'No title'}. Change it, then add it.`" @click="meeting.ignored || $emit('change')">
+      <span class="flex items-start gap-1"><CalendarIcon class="mt-0.5 size-3 shrink-0" aria-label="From your calendar" /><span class="min-w-0">{{ meeting.start }} <span class="whitespace-nowrap">to {{ meeting.end }}</span></span></span>
       <span class="line-clamp-2 break-words" :class="{ 'text-foreground': !meeting.ignored }">{{ meeting.title || 'No title' }}</span>
       <span v-if="project" class="block truncate">{{ project }}</span>
     </component>

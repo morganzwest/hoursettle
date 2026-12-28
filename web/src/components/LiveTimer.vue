@@ -48,7 +48,9 @@ const form = reactive({ projectId: 0, description: '', billable: true, time: '' 
 const body = () => ({ projectId: form.projectId || null, description: form.description, billable: form.billable && (!project.value || !!project.value.agreementId) })
 /** What the server has. Whatever differs from it was changed here, and is not saved yet. */
 let kept = { projectId: 0, description: '', billable: true }
-const unsaved = () => form.projectId !== kept.projectId || form.description !== kept.description || form.billable !== kept.billable
+// The server leaves out spaces at the end, which is no reason to take one from somebody who is typing.
+const retold = () => form.description.trim() !== kept.description
+const unsaved = () => form.projectId !== kept.projectId || retold() || form.billable !== kept.billable
 watch(timer, (t, before) => {
   if (t && !projects.value) void loadProjects()
   const next = { projectId: t?.projectId ?? 0, description: t?.description ?? '', billable: t?.billable ?? true }
@@ -56,7 +58,7 @@ watch(timer, (t, before) => {
   else {
     // Changed on another device, perhaps. What they are typing here stays.
     if (form.projectId === kept.projectId) form.projectId = next.projectId
-    if (form.description === kept.description) form.description = next.description
+    if (!retold() && next.description !== kept.description) form.description = next.description
     if (form.billable === kept.billable) form.billable = next.billable
   }
   kept = next
@@ -78,7 +80,7 @@ async function keep() {
   if (!timer.value || !unsaved()) return
   await reload() // so that this does not undo a change from another device
   if (!timer.value || !unsaved()) return
-  const sent = { projectId: form.projectId, description: form.description, billable: form.billable }
+  const sent = { projectId: form.projectId, description: form.description.trim(), billable: form.billable }
   // If it fails, stopping sends it again, and says what is wrong.
   await api.put('/timer', { id: timer.value.id, ...body() }).then(() => (kept = sent), () => {})
 }
@@ -118,7 +120,7 @@ const keepPlace = () =>
   }, 300) // once a dialog has closed
 
 const missing = computed(() => {
-  const list = [!form.projectId && 'choose a project', !form.description.trim() && 'say what you were doing', long.value && !parseTime(form.time) && 'say how long you worked'].filter((s) => s !== false)
+  const list = [!form.projectId && 'choose a project', !form.description.trim() && 'say what you were doing', long.value && !parseTime(form.time) && 'say how long you worked, like 1:30 or 45m'].filter((s) => s !== false)
   return list.length ? `To add this, ${listed(list)}.` : ''
 })
 const pressed = ref(false)
@@ -130,12 +132,19 @@ async function quickStop() {
   if (!timer.value) return
   await checkWeek()
   if (!missing.value && !reopens.value && (await stop())) return
-  const problem = error.value || missing.value
+  const problem = missing.value ? '' : error.value
   open.value = true
   await nextTick()
   pressed.value = true
   error.value = problem
   void focusNext()
+}
+/** The button in the panel. */
+function add() {
+  pressed.value = true
+  error.value = ''
+  if (missing.value) void focusNext()
+  else void stop()
 }
 async function stop() {
   const t = timer.value
@@ -143,12 +152,7 @@ async function stop() {
   let length: number | undefined
   if (form.time || long.value) {
     length = parseTime(form.time) || undefined
-    if (!length) {
-      pressed.value = true
-      error.value = 'Enter how long you worked, like 1:30, 1.5 or 45m.'
-      panel.value?.querySelector<HTMLElement>('[data-field=time]')?.focus()
-      return false
-    }
+    if (!length) return false // what is missing says so
   }
   clearTimeout(saving)
   await reload()
@@ -198,10 +202,10 @@ watch(discarding, (now) => now || keepPlace())
         <PopoverTrigger as-child>
           <Button variant="outline" size="sm" class="rounded-r-none" :aria-label="`Timer, ${words(minutes)}, ${label}${long ? '. Still running?' : ''}`">
             <TriangleAlertIcon v-if="long" class="text-destructive" />
-            <span v-else class="size-2 rounded-full bg-foreground motion-safe:animate-pulse" aria-hidden="true" />
-            <span class="max-w-32 truncate font-normal max-md:hidden">{{ label }}</span>
+            <span v-else class="size-2 rounded-full bg-foreground motion-safe:animate-pulse max-[22rem]:hidden" aria-hidden="true" />
+            <span class="max-w-32 truncate font-normal max-lg:hidden">{{ label }}</span>
             <span class="tabular-nums">{{ clock(minutes) }}</span>
-            <span v-if="long" class="max-md:hidden">Still running?</span>
+            <span v-if="long" class="max-lg:hidden">Still running?</span>
           </Button>
         </PopoverTrigger>
         <Button variant="outline" size="icon-sm" class="-ml-px rounded-l-none" aria-label="Stop the timer" title="Stop the timer" :aria-disabled="busy" @click="quickStop"><SquareIcon class="size-3 fill-current" /></Button>
@@ -210,22 +214,22 @@ watch(discarding, (now) => now || keepPlace())
       <PopoverTrigger v-else as-child>
         <Button variant="ghost" size="sm" aria-label="Start the timer" title="Start the timer" :aria-disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
       </PopoverTrigger>
-      <PopoverContent align="end" :collision-padding="12" class="w-88 max-w-[calc(100vw-1.5rem)]" @open-auto-focus="(e) => { if (timer) { e.preventDefault(); void focusNext() } }">
-        <form v-if="timer" ref="panel" class="space-y-3.5" @submit.prevent="stop">
+      <PopoverContent align="end" :collision-padding="12" class="max-h-(--reka-popover-content-available-height) w-88 max-w-[calc(100vw-1.5rem)] overflow-y-auto" @open-auto-focus="(e) => { if (timer) { e.preventDefault(); void focusNext() } }">
+        <form v-if="timer" ref="panel" class="space-y-3.5" @submit.prevent="add">
           <div class="flex items-baseline justify-between gap-3">
             <p class="text-xl font-semibold tabular-nums">{{ clock(minutes) }}</p>
             <p class="text-xs text-muted-foreground">Started {{ moment(timer.startedAt) }}</p>
           </div>
           <FormField v-slot="{ id }" label="Project">
-            <AppCombobox :id="id" v-model="form.projectId" :options="options" placeholder="Choose a project" search="Search projects" @update:model-value="form.billable = !!project?.agreementId" />
+            <AppCombobox :id="id" v-model="form.projectId" :options="options" placeholder="Choose a project" search="Search projects" :aria-invalid="pressed && !form.projectId" @update:model-value="form.billable = !!project?.agreementId" />
           </FormField>
-          <TextField v-model="form.description" label="What you are doing" data-field="description" maxlength="500" autocomplete="off" />
+          <TextField v-model="form.description" label="What you are doing" data-field="description" :aria-invalid="pressed && !form.description.trim()" maxlength="500" autocomplete="off" />
           <label class="flex items-center gap-2 text-sm" :class="{ 'text-muted-foreground': project && !project.agreementId }">
             <Checkbox v-model="form.billable" :disabled="!!project && !project.agreementId" />Billable
           </label>
           <TextField v-if="long" v-model="form.time" label="How long you worked" hint="It has been running for a long time, so check before you add it." placeholder="0:00" data-field="time" :aria-invalid="pressed && !parseTime(form.time)" autocomplete="off" />
           <p v-if="reopens" class="text-xs text-muted-foreground">That week is approved. Adding this sends it back for approval.</p>
-          <ErrorNote :message="error" />
+          <ErrorNote :message="error || (pressed ? missing : '')" />
           <div class="flex flex-wrap gap-2">
             <Button type="submit" size="sm" :aria-disabled="busy">Stop and add</Button>
             <Button type="button" size="sm" variant="outline" @click="open = false">Keep running</Button>

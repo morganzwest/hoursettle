@@ -7,7 +7,7 @@ import ApprovalRow from '../components/ApprovalRow.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { features, loadTodo } from '../time'
+import { features, loadTodo, range } from '../time'
 import type { ApprovalDetail, Approvals, ApprovalWeek } from '../types'
 
 const key = (w: { userId: number; first: string }) => `${w.userId} ${w.first}`
@@ -33,10 +33,15 @@ const { data, error, reload } = useLoad(async () => {
   }
   return { ...list, other: other as ApprovalDetail | null }
 })
-watch(wanted, (one) => {
+watch(wanted, async (one) => {
   if (one) open.value.add(key(one))
-  void reload()
+  await reload()
+  await nextTick()
+  if (one) rows().find((r) => r.dataset.week === key(one))?.querySelector('button')?.focus()
 })
+const few = 8
+const all = ref(false)
+const approved = computed(() => data.value?.approved.slice(0, all.value ? undefined : few) ?? [])
 const empty = computed(() => data.value && !data.value.submitted.length && !data.value.missing.length && !data.value.other)
 const page = useTemplateRef<HTMLElement>('page')
 const rows = () => [...(page.value?.querySelectorAll<HTMLElement>('[data-week]') ?? [])]
@@ -79,6 +84,18 @@ async function decided(w: ApprovalWeek) {
       </CardHeader>
       <CardContent>
         <ul><ApprovalRow v-for="w in data.missing" :key="key(w)" :data-week="key(w)" :week="w" :open="open.has(key(w))" @update:open="toggle(w, $event)" @decided="decided(w)" /></ul>
+      </CardContent>
+    </Card>
+    <Card v-if="approved.length" class="gap-1">
+      <CardHeader>
+        <CardTitle>Approved lately</CardTitle>
+        <CardDescription>If one was a mistake, open it and send it back.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          <li v-for="w in approved" :key="key(w)"><RouterLink :to="{ path: '/approvals', query: { person: w.userId, week: w.first } }" class="underline underline-offset-4">{{ w.userName }}, {{ range(w) }}</RouterLink></li>
+          <li v-if="data.approved.length > few"><button type="button" class="text-muted-foreground underline underline-offset-4" :aria-expanded="all" @click="all = !all">{{ all ? 'Show fewer' : `Show ${data.approved.length - few} more` }}</button></li>
+        </ul>
       </CardContent>
     </Card>
     <p v-if="data.beyond" class="text-sm text-muted-foreground">{{ data.beyond === 1 ? '1 more week from your team has' : `${data.beyond} more weeks from your team have` }} time for clients you do not look after, so a manager approves {{ data.beyond === 1 ? 'it' : 'them' }}.</p>

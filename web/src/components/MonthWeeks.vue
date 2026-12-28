@@ -1,17 +1,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { listed, monday, monthName, shortDate } from '../format'
+import { monday, monthName, shortDate } from '../format'
 import { user } from '../session'
-import type { MonthEndItem } from '../types'
+import type { MonthEndItem, PersonWeek } from '../types'
 
 // What approval has to say about a month to close.
 const props = defineProps<{ item: MonthEndItem; id?: string }>()
 const n = computed(() => props.item.unapproved.length)
 const shown = computed(() => props.item.unapproved.slice(0, 5))
-type Week = MonthEndItem['unapproved'][number]
+/** By person, as it is them to ask. */
+const people = computed(() => {
+  const out = new Map<number, PersonWeek[]>()
+  for (const w of props.item.unsubmitted) out.set(w.userId, [...(out.get(w.userId) ?? []), w])
+  return [...out.values()]
+})
 const states = { open: 'not submitted', returned: 'sent back', submitted: 'to approve', approved: '' }
 /** Nobody approves their own, so theirs opens the board. */
-const link = (w: Week) =>
+const link = (w: PersonWeek) =>
   w.userId === user.value?.id ? { path: '/week', query: { week: monday(w.first) } } : { path: '/approvals', query: { person: w.userId, week: w.first } }
 </script>
 
@@ -27,6 +32,14 @@ const link = (w: Week) =>
         <li v-if="n > shown.length"><RouterLink to="/approvals" class="underline underline-offset-4">{{ n - shown.length }} more</RouterLink></li>
       </ul>
     </template>
-    <p v-if="item.unsubmitted.length" class="text-muted-foreground">{{ listed(item.unsubmitted.slice(0, 5)) }}{{ item.unsubmitted.length > 5 ? ` and ${item.unsubmitted.length - 5} more` : '' }} {{ item.unsubmitted.length === 1 ? 'has' : 'have' }} not submitted every week in {{ monthName(item.month) }}, so some time may be missing.</p>
+    <template v-if="people.length">
+      <p class="text-muted-foreground">Some time may be missing. These weeks were not submitted:</p>
+      <ul class="flex flex-wrap gap-x-4 gap-y-0.5 text-muted-foreground">
+        <li v-for="weeks in people.slice(0, 5)" :key="weeks[0]!.userId">
+          {{ weeks[0]!.userName }}<template v-for="w in weeks" :key="w.first">, <RouterLink :to="link(w)" class="whitespace-nowrap underline underline-offset-4" :aria-label="`${w.userName}, ${shortDate(w.first)}`">{{ shortDate(w.first) }}</RouterLink></template>
+        </li>
+        <li v-if="people.length > 5">and {{ people.length - 5 }} more {{ people.length === 6 ? 'person' : 'people' }}</li>
+      </ul>
+    </template>
   </div>
 </template>

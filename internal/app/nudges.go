@@ -2,11 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
 	"github.com/morganzwest/hoursettle/internal/store"
@@ -123,15 +120,18 @@ func (a *App) shortWeek(ctx context.Context, q *store.Queries, person int64, mon
 		if !part.HasWorkday() {
 			continue
 		}
-		sheet, err := q.GetTimesheet(ctx, store.GetTimesheetParams{UserID: person, FirstDay: part.First.Time()})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		w, err := a.week(ctx, q, person, store.User{ID: person}, part)
+		if err != nil {
 			return nil, err
 		}
-		if sheet.Status != weekSubmitted && sheet.Status != weekApproved {
+		if needsApproval(s, w) && finished(w) {
+			continue // too late to submit it
+		}
+		if w.Status != weekSubmitted && w.Status != weekApproved {
 			return out, nil
 		}
 	}
-	return nil, nil // they have said that this is all
+	return nil, nil // they have said that this is all, or cannot any more
 }
 
 // weekEmailFits reports whether an email about a week is still true.
