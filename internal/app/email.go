@@ -311,7 +311,7 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			return err
 		}
 		if old.Enabled && !s.Enabled {
-			if err := q.StopEmails(ctx); err != nil {
+			if err := q.StopEmails(ctx, "Email was turned off before it went."); err != nil {
 				return err
 			}
 		}
@@ -463,13 +463,17 @@ func (a *App) AskForLink(ctx context.Context, email string, contact bool) error 
 		kind = askedByContact
 	}
 	n, err := a.q.CountAsking(ctx)
-	if err != nil || n >= mostAsking {
+	if err != nil {
 		return err
+	}
+	if n >= mostAsking {
+		a.log.Warn("too many requests for links at once, so one was dropped")
+		return nil
 	}
 	if err := a.q.AddEmail(ctx, store.AddEmailParams{Kind: kind, Recipient: email, NextAt: a.now()}); err != nil {
 		return err
 	}
-	a.wake()
+	wake(a.asked)
 	return nil
 }
 

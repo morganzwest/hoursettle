@@ -14,8 +14,13 @@ const sent = computed(() => sendings(props.emails.history))
 const reached = computed(() => sent.value.filter((s) => s.kind === 'invoice' && s.sent.length))
 const reminded = computed(() => sent.value.filter((s) => s.kind === 'reminder' && s.sent.length).map((s) => moment(s.sent[0]!.sentAt!)).reverse())
 const waiting = computed(() => sent.value.filter((s) => s.waiting.length))
-/** Only the latest sending can still need something done. */
-const failed = computed(() => (sent.value[0]?.failed.length ? sent.value[0] : undefined))
+/** Whoever was missed the last time the invoice was sent, and by a reminder since, if that was the latest. */
+const failed = computed(() => {
+  const invoice = sent.value.find((s) => s.kind === 'invoice')?.failed ?? []
+  const reminder = sent.value[0]?.kind === 'reminder' ? sent.value[0].failed.filter((r) => !invoice.some((i) => i.to === r.to)) : []
+  const all = [...invoice, ...reminder]
+  return all.length ? { kind: invoice.length ? 'invoice' : 'reminder', failed: all } : undefined
+})
 const to = (list: SentEmail[]) => listed(list.map((e) => e.to))
 const held = (list: SentEmail[]) => {
   const e = list.find((e) => e.problem && e.nextAt)

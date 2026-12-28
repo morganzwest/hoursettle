@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/smtptest"
 )
 
@@ -254,6 +255,37 @@ func TestAlertsWhenThisVersionArrives(t *testing.T) {
 	w.wait(6*time.Minute, smtp)
 	w.expect("the next one", subjects(w.wait(16*time.Minute, smtp)), []string{"Harbour, Support: 94% of hours used"})
 	_ = agreement
+}
+
+// While the server runs without email, nothing is saved up for later.
+func TestAlertsHeldBack(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	_, project := harbour(priya, nil)
+	smtp := priya.mail(obj{"staffAlerts": true})
+	priya.call("POST", "/api/time", entry(project, "2026-02-02", 1400), 200)
+	w.wait(6*time.Minute, smtp) // the first alert is waiting
+	options := app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }}
+	work := func(off bool) int {
+		t.Helper()
+		options.EmailOff = off
+		w.now = w.now.Add(20 * time.Minute)
+		a, err := app.New(w.pool, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Work(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return len(smtp.Take())
+	}
+	w.expect("held back", work(true), 0)
+	priya.call("POST", "/api/time", entry(project, "2026-02-03", 300), 200)
+	w.expect("let go", work(false), 0)
+	w.expect("what was passed meanwhile is left out", work(false), 0)
+	priya.call("POST", "/api/time", entry(project, "2026-02-03", 200), 200)
+	work(false)
+	w.expect("the next one goes", work(false), 1)
 }
 
 // prepaid sets up a client with 50 prepaid hours, and returns as harbour does.

@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -168,7 +166,7 @@ const (
 )
 
 func (a *App) alertWay(ctx context.Context, q *store.Queries, s store.EmailSetting, client store.Client) (alertWay, error) {
-	on := s.Enabled && a.canSend() == nil && client.Active
+	on := s.Enabled && !s.Held && a.canSend() == nil && client.Active
 	w := alertWay{staff: on && s.StaffAlerts, client: alertsOff}
 	switch {
 	case !on || !s.ClientAlerts:
@@ -375,37 +373,32 @@ func (a *App) quietly(ctx context.Context, q *store.Queries, l *ledger, fn func(
 	return a.noteAlerts(ctx, q, l, true)
 }
 
-// checkAlerts looks at every agreement now and then. A fault with one is
-// logged, and keeps neither the others nor any other mail waiting.
-func (a *App) checkAlerts(ctx context.Context) {
+// checkAlerts looks at every agreement now and then, whether or not email is
+// on: what is passed while it is off never goes.
+func (a *App) checkAlerts(ctx context.Context) error {
 	a.mu.Lock()
 	due := !a.now().Before(a.alertsNext)
 	if due {
 		a.alertsNext = a.now().Add(alertsEvery)
 	}
 	a.mu.Unlock()
-	if due {
-		a.catchUp(ctx)
+	if !due {
+		return nil
 	}
+	defer a.wake() // there may be some to send
+	return a.lookAtAll(ctx)
 }
 
 // catchUp notes every threshold passed so far, as things stand. Call it before
 // a change that lets alerts out, so that those from before it stay out.
 func (a *App) catchUp(ctx context.Context) {
-	if err := a.guard(func() error { return a.lookAtAll(ctx) }); err != nil && ctx.Err() == nil {
+	if err := safely(ctx, a.lookAtAll); err != nil && ctx.Err() == nil {
 		a.log.Error("could not check for alerts", "error", err)
 	}
 }
 
-func (a *App) guard(fn func() error) (err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
-		}
-	}()
-	return fn()
-}
-
+// lookAtAll brings every agreement's alerts up to date. A fault with one is
+// logged, and does not keep the others waiting.
 func (a *App) lookAtAll(ctx context.Context) error {
 	s, err := a.q.GetEmailSettings(ctx)
 	if err != nil {
@@ -430,7 +423,7 @@ func (a *App) lookAtAll(ctx context.Context) error {
 		return err
 	}
 	for _, l := range ledgers {
-		err := a.guard(func() error {
+		err := safely(ctx, func(ctx context.Context) error {
 			p, err := a.planAlerts(l, known[l.row.ID], ways[l.row.ClientID], !l.row.AlertsReady)
 			if err != nil || p.empty() && l.row.AlertsReady {
 				return err
