@@ -16,6 +16,11 @@ function about({ usedMinutes: used, allowedMinutes: allowed }: ClientAlert) {
   if (used > allowed) return `${words(used - allowed)} over`
   return used === allowed ? `all ${words(allowed)} used` : `${Math.floor((used / allowed) * 100)}% of hours used`
 }
+/** What they will still hear after this one is stopped. */
+function next({ agreementName, usedMinutes: used, allowedMinutes: allowed }: ClientAlert) {
+  if (used >= allowed) return 'Nothing else will be sent to them about these hours.'
+  return `They still hear if ${agreementName} passes the next mark, at ${used * 100 >= allowed * 90 ? '' : '90% or '}100%.`
+}
 const picked = ref<ClientAlert>()
 const stopping = ref(false)
 function ask(a: ClientAlert) {
@@ -40,6 +45,6 @@ async function stop() {
   </ul>
   <ConfirmDialog
     v-if="picked" v-model:open="stopping" title="Do not send this email?"
-    :description="`${picked.clientName} will not be told about this. They still hear if ${picked.agreementName} passes the next mark, at 90% or 100%.`" confirm="Do not send" :action="stop"
+    :description="`${picked.clientName} will not be told about this. ${next(picked)}`" confirm="Do not send" :action="stop"
   />
 </template>
