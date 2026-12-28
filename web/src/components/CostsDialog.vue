@@ -51,7 +51,7 @@ function save() {
   if (hourPence === null) error.value = 'Enter money in pounds, like 40 or 41.50.'
   else
     void run(async () => {
-      await api.put(`/costs/${chosen.value}`, { from: from.value || null, hourPence })
+      await api.put(`/costs/${chosen.value}`, { from: (person.value?.costs.length && from.value) || null, hourPence })
       await changed()
       await back()
     })

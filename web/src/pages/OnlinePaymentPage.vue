@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { CircleAlertIcon } from '@lucide/vue'
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { api, useAction, useLoad, useWatching } from '../api'
+import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyField from '../components/CopyField.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -36,11 +37,18 @@ const save = async () => {
   })
   if (saved) toast.success(checked ? 'The key works' : 'Online payment settings saved')
 }
+const removing = ref(false)
+const remove = async () => {
+  await api.put('/online-payment', { enabled: false, key: '', webhookSecret: '', remove: true })
+  await reload()
+  fill()
+  keepFocus()
+}
 const status = computed(() => {
   const p = panel.value!
   if (!p.enabled) return p.unfinished ? `${p.unfinished === 1 ? 'One payment is' : `${p.unfinished} payments are`} not finished. ${p.unfinished === 1 ? 'It is' : 'They are'} still followed to the end.` : ''
   if (!p.heardAt) return 'Nothing has come from Stripe yet. A message should arrive within a minute of saving. If it does not, check the address and the signing secret of the webhook.'
-  return `The webhook works. Stripe last sent a message ${moment(p.heardAt)}.`
+  return `Stripe last sent a message ${moment(p.heardAt)}.`
 })
 </script>
 
@@ -56,6 +64,8 @@ const status = computed(() => {
       <CircleAlertIcon /><AlertTitle>{{ panel.portalOff ? 'Clients cannot see their invoices' : 'Most clients cannot see their invoices' }}</AlertTitle>
       <AlertDescription>{{ panel.portalOff ? 'They pay in the client portal, which is off.' : 'They pay in the client portal, which does not show invoices unless a client has settings of its own.' }} <RouterLink to="/client-portal">Open portal settings</RouterLink></AlertDescription>
     </Alert>
+    <Alert v-else-if="!panel.enabled && panel.problem && panel.unfinished" class="mb-3"><CircleAlertIcon /><AlertTitle>Payments made before cannot be followed</AlertTitle><AlertDescription>{{ panel.problem }}</AlertDescription></Alert>
+    <Alert v-if="panel.enabled && panel.missed" class="mb-3"><CircleAlertIcon /><AlertTitle>Stripe has stopped sending messages</AlertTitle><AlertDescription>Something was paid since the last one, and none came about it. Check the address and the signing secret of the webhook in Stripe. Until then, a payment that fails after some days is only noticed after two weeks.</AlertDescription></Alert>
     <div class="grid items-start gap-3 lg:grid-cols-2">
       <Card>
         <CardHeader><CardTitle>Stripe</CardTitle><CardDescription>Card details go to Stripe and never reach Hoursettle.</CardDescription></CardHeader>
@@ -66,6 +76,7 @@ const status = computed(() => {
             <TextField v-model="form.webhookSecret" label="Webhook signing secret" type="password" autocomplete="off" spellcheck="false" :placeholder="panel.hasSecret ? 'Saved. Type to replace it' : ''" hint="It starts with whsec_." :required="form.enabled && !panel.hasSecret" />
             <p v-if="panel.enabled && !panel.live" class="rounded-lg border bg-muted/50 px-3 py-2"><span class="font-medium">Test mode.</span> This key only tries the connection. Clients see nothing until you use a live one.</p>
             <p v-if="status" role="status" class="text-muted-foreground">{{ status }}</p>
+            <Button v-if="!panel.enabled && panel.hasKey && !panel.unfinished" type="button" variant="outline" size="sm" @click="removing = true">Remove the keys</Button>
           </form>
         </CardContent>
       </Card>
@@ -96,5 +107,6 @@ const status = computed(() => {
         </CardContent>
       </Card>
     </div>
+    <ConfirmDialog v-model:open="removing" title="Remove the Stripe keys?" description="To take payments online again, you need to paste them again. Delete the key and the webhook in Stripe as well, if nothing else uses them." confirm="Remove keys" :action="remove" />
   </template>
 </template>

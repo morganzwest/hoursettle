@@ -65,6 +65,27 @@ func TestAgreedHoursFixThePrice(t *testing.T) {
 	}
 }
 
+func TestFollows(t *testing.T) {
+	m := Month{2026, 3}
+	extra := func(included, hours int64) Extra { return Extra{m, Hours(included), Hours(hours), 100_00} }
+	for name, c := range map[string]struct {
+		included int64
+		extras   []Extra
+		want     Minutes
+	}{
+		"none":                {included: 10},
+		"as it was":           {included: 10, extras: []Extra{extra(10, 8), extra(10, 5)}, want: Hours(13)},
+		"more included now":   {included: 12, extras: []Extra{extra(10, 8)}, want: Hours(8)},
+		"fewer included now":  {included: 8, extras: []Extra{extra(10, 8)}},
+		"agreed again since":  {included: 8, extras: []Extra{extra(10, 8), extra(8, 1)}, want: Hours(9)},
+		"only the first does": {included: 10, extras: []Extra{extra(10, 2), extra(14, 3)}, want: Hours(2)},
+	} {
+		if got := Follows(Hours(c.included), c.extras); got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 // Two prices are rounded each by itself, and the window's amount is what the
 // invoice's lines add up to.
 func TestAmountIsTheSumOfItsParts(t *testing.T) {

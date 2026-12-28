@@ -297,6 +297,8 @@ func TestSlowPayments(t *testing.T) {
 	// It is past due, but nobody is chased for it.
 	w.travel("2026-05-06")
 	w.expect("not called late", at(priya.get("/api/invoices"), 0, "overdue"), false)
+	owed := priya.get("/api/reports/invoices?from=2026-01-01&to=2026-12-31")
+	w.expect("nor in reports", at(owed, "owedTotal", "latePence"), []int{1000_00, 0, 0, 0, 0})
 	w.expect("no reminder", recipients(w.deliver(smtp)), []string{})
 	w.expect("slow", priya.problems(), []string{"slow"})
 
@@ -401,6 +403,100 @@ func TestStripeComesBack(t *testing.T) {
 	w.now = w.now.Add(16 * time.Minute)
 	w.work()
 	w.expect("fine again", at(priya.get("/api/payment-status"), "problem"), nil)
+
+	// It can come back and say that something else is wrong.
+	w.stripe.SetDown(true)
+	rhea.call("POST", "/api/portal/invoices/"+invoice+"/pay", nil, 409)
+	w.stripe.SetDown(false)
+	w.stripe.Revoke(true)
+	w.now = w.now.Add(16 * time.Minute)
+	w.work()
+	w.expect("a new problem", strings.Contains(str(priya.get("/api/payment-status")), "does not accept the key"), true)
+}
+
+// That Stripe answers about a page does not show that it opens new ones.
+func TestStripeOpensNoMorePages(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	client, other := priya.issued(obj{"name": "Northfold"})
+	ana := priya.contact(client, "ana@example.com")
+	rhea.pay(invoice)
+	w.stripe.Refuse(true)
+	refused := func(when string, want bool) {
+		t.Helper()
+		w.expect(when, strings.Contains(str(priya.get("/api/payment-status")), "cannot currently make live charges"), want)
+	}
+	ana.call("POST", "/api/portal/invoices/"+other+"/pay", nil, 409)
+	refused("managers are told", true)
+	w.now = w.now.Add(3 * time.Minute)
+	w.stripe.Calls()
+	w.work()
+	w.expect("asked about the open page", w.stripe.Calls(), []string{"GET"})
+	refused("still", true)
+	again := obj{"enabled": true, "key": "", "webhookSecret": ""}
+	priya.call("PUT", "/api/online-payment", again, 409)
+	w.stripe.Refuse(false)
+	priya.call("PUT", "/api/online-payment", again, 204)
+	refused("mended", false)
+}
+
+// Nobody waits for ever for money, even if Stripe can no longer be asked.
+func TestSlowPaymentsAfterStripeIsLeft(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	rhea.pay(invoice)
+	session := w.stripe.Last()
+	w.stripe.Pay(session, "rhea@example.com", true)
+	w.event(session, "completed")
+	priya.call("PUT", "/api/online-payment", obj{"enabled": false, "key": "", "webhookSecret": "", "remove": true}, 409)
+	priya.call("PUT", "/api/online-payment", obj{"enabled": false, "key": "", "webhookSecret": ""}, 204)
+	w.expect("nothing yet", str(priya.get("/api/payment-status")), str(obj{"payments": []obj{}}))
+	w.stripe.Revoke(true)
+	w.travel("2026-05-06")
+	w.work()
+	w.expect("told", priya.problems(), []string{"slow"})
+	status := priya.get("/api/payment-status")
+	w.expect("and why", strings.Contains(str(at(status, "unfollowed")), "does not accept the key"), true)
+	w.expect("no way to pay again", at(status, "payments", 0, "canPay"), false)
+	priya.call("POST", "/api/payments/"+at(status, "payments", 0, "id").(string)+"/dealt-with", obj{"problem": "slow"}, 204)
+	w.expect("over", str(priya.get("/api/payment-status")), str(obj{"payments": []obj{}}))
+
+	// Then nothing needs the keys.
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.call("PUT", "/api/online-payment", obj{"enabled": true, "key": "", "webhookSecret": "", "remove": true}, 422)
+	priya.call("PUT", "/api/online-payment", obj{"enabled": false, "key": "", "webhookSecret": "", "remove": true}, 204)
+	panel := priya.get("/api/online-payment")
+	w.expect("removed", []any{at(panel, "hasKey"), at(panel, "hasSecret"), at(panel, "keyHint")}, []any{false, false, ""})
+	priya.call("PUT", "/api/online-payment", obj{"enabled": true, "key": "", "webhookSecret": ""}, 422)
+}
+
+// A slow payment fails after a manager has marked the invoice as paid.
+func TestAPaymentFailsAfterTheInvoiceWasMarked(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	rhea.pay(invoice)
+	session := w.stripe.Last()
+	w.stripe.Pay(session, "rhea@example.com", true)
+	w.event(session, "completed")
+	priya.call("PUT", "/api/invoices/"+invoice+"/status", obj{"status": "paid"}, 204)
+	w.event(session, "async_payment_failed")
+	w.expect("told", priya.problems(), []string{"marked"})
+	priya.call("PUT", "/api/invoices/"+invoice+"/status", obj{"status": "issued"}, 204)
+	w.expect("that was what to do", priya.problems(), []string{})
+}
+
+// A webhook that stops working shows, as payments go through without it.
+func TestAWebhookThatStops(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	rhea.pay(invoice)
+	w.event(w.stripe.Last(), "open")
+	w.expect("fine", at(priya.get("/api/online-payment"), "missed"), false)
+	w.stripe.Pay(w.stripe.Last(), "rhea@example.com", false)
+	w.now = w.now.Add(3 * time.Minute)
+	w.work()
+	w.expect("paid", priya.invoiceStatus(invoice), "paid")
+	w.expect("it may still come", at(priya.get("/api/online-payment"), "missed"), false)
+	w.now = w.now.Add(6 * time.Minute)
+	w.expect("it did not", at(priya.get("/api/online-payment"), "missed"), true)
+	w.event(w.stripe.Last(), "completed")
+	w.expect("it did after all", at(priya.get("/api/online-payment"), "missed"), false)
 }
 
 func TestAPageThatClosesByItself(t *testing.T) {

@@ -5,7 +5,6 @@ import type { ExtraRequest } from '../types'
 
 // What became of a request for extra hours, as the company sees it.
 const props = defineProps<{ request: ExtraRequest; client: string }>()
-const answered = computed(() => props.request.status === 'agreed' || props.request.status === 'declined')
 const said = computed((): [string, string] => {
   const r = props.request
   const hours = extra(r.minutes)
@@ -21,7 +20,7 @@ const said = computed((): [string, string] => {
 </script>
 
 <template>
-  <div class="rounded-lg border bg-muted/50 px-3 py-2 text-sm" :class="{ 'text-muted-foreground': request.status === 'withdrawn' || request.status === 'closed' }">
+  <div class="rounded-lg border bg-card px-3 py-2 text-sm" :class="{ 'text-muted-foreground': request.status === 'withdrawn' || request.status === 'closed' }">
     <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
       <div class="min-w-0 flex-1 basis-56">
         <p class="wrap-anywhere"><span class="font-medium">{{ said[0] }}</span>{{ said[1] }}</p>
@@ -30,10 +29,10 @@ const said = computed((): [string, string] => {
         <p v-if="request.status !== 'waiting' && request.note" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.note }}”</p>
       </div>
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <p v-if="request.status === 'agreed' || request.status === 'waiting'" class="text-muted-foreground">{{ money(request.ratePence) }} an hour, up to {{ money(request.costPence) }}</p>
+        <p class="text-muted-foreground">{{ money(request.ratePence) }} an hour, up to {{ money(request.costPence) }}</p>
         <slot />
       </div>
     </div>
-    <p v-if="answered && request.answeredByEmail" class="text-xs wrap-anywhere text-muted-foreground">Signed in as {{ request.answeredByEmail }}. Asked by {{ request.askedBy }}: “{{ request.message }}”</p>
+    <p v-if="request.status !== 'waiting'" class="text-xs wrap-anywhere text-muted-foreground">{{ request.answeredByEmail ? `Signed in as ${request.answeredByEmail}. ` : '' }}Asked by {{ request.askedBy }}: “{{ request.message }}”</p>
   </div>
 </template>

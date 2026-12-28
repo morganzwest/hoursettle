@@ -181,6 +181,7 @@ type ProfitRow struct {
 	// here and invoiced in others, or invoiced here with work in others as well.
 	Elsewhere billing.Pence `json:"fixedElsewherePence"`
 	Overlap   billing.Pence `json:"fixedOverlapPence"`
+	Unsettled int           `json:"unsettled"` // agreements over so far, which charge for it after these months
 }
 
 // MissingCost is time by a person with no cost.
@@ -306,6 +307,7 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 		out.Total.Fixed += r.Fixed
 		out.Total.Elsewhere += r.Elsewhere
 		out.Total.Overlap += r.Overlap
+		out.Total.Unsettled += r.Unsettled
 		out.Clients = append(out.Clients, *r)
 	}
 	slices.SortFunc(out.Clients, func(a, b ProfitRow) int {
@@ -372,6 +374,15 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 		for m := p.From; !m.After(p.To) && !m.After(p.Today); m = m.Add(1) {
 			if l.agreement().Covers(m) && !l.closed(m) || loose[key{l.row.ID, m}] {
 				row(l.row.ClientID).Months++
+			}
+		}
+		if l.row.WindowMonths > 1 && l.row.BillOverage && l.agreement().Covers(p.To) {
+			windows, err := l.settle(p.To)
+			if err != nil {
+				return err
+			}
+			if w := windows[len(windows)-1]; !w.Settled && w.Balance > 0 {
+				row(l.row.ClientID).Unsettled++
 			}
 		}
 	}

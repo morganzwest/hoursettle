@@ -176,6 +176,18 @@ func TestRequestsNobodyAnswers(t *testing.T) {
 	w.expect("not any more", at(priya.get(path), "requests", 0, "blocked"), "client")
 	w.expect("on the dashboard too", at(priya.get("/api/extra"), 0, "blocked"), "client")
 
+	// A period that grows, as the end is taken away.
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": true, "view": nil}, 204)
+	path = "/api/agreements/" + priya.add("/api/agreements", obj{
+		"clientId": json.RawMessage(client), "name": "Quarterly", "kind": "averaged", "windowMonths": 3, "start": "2026-04-01", "billOverage": true,
+		"terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00},
+	})
+	priya.call("PUT", path+"/end", obj{"end": "2026-05-31"}, 204)
+	priya.add(path+"/extra", in)
+	w.expect("two months", at(priya.get(path), "requests", 0, "includedMinutes"), 20*60)
+	priya.call("PUT", path+"/end", obj{"end": nil}, 204)
+	w.expect("three now", at(priya.get(path), "requests", 0, "status"), "withdrawn")
+
 	// There is nothing to agree to in the other kinds.
 	for _, kind := range []string{"payg", "retainer"} {
 		other := priya.add("/api/agreements", obj{
@@ -259,4 +271,28 @@ func TestAnsweringAtTheSameTime(t *testing.T) {
 	if a, b := <-statuses, <-statuses; a+b != 204+409 {
 		t.Errorf("got %d and %d, want one 204 and one 409", a, b)
 	}
+}
+
+// Lowering the hours a period includes leaves some that nobody agreed to
+// before the extra ones begin, and using them is going over.
+func TestHoursLeftOnceFewerAreIncluded(t *testing.T) {
+	w := newWorld(t, "2026-02-10")
+	priya := w.admin()
+	agreement, _, client, rhea := withPortal(priya, obj{"kind": "monthly"})
+	path := "/api/agreements/" + agreement
+	priya.call("POST", path+"/close", closing("2026-01", 0, -600), 200)
+	in := asking(5)
+	in["month"] = "2026-02"
+	rhea.call("POST", "/api/portal/extra/"+priya.add(path+"/extra", in), obj{"agree": true}, 204)
+	extra := func() any {
+		for _, c := range priya.get("/api/clients").([]any) {
+			if str(at(c, "id")) == client {
+				return at(c, "extraMinutes")
+			}
+		}
+		return "no such client"
+	}
+	w.expect("agreed", extra(), 300)
+	priya.call("PUT", path+"/allowance", obj{"month": "2026-02", "minutes": 480}, 204)
+	w.expect("not what comes next", extra(), nil)
 }

@@ -113,6 +113,7 @@ Optional, through your own mail server:
 
 - Issue an invoice and email it with a PDF in one step.
 - Send invites and password links, and let people who forget a password ask for a new link.
+- Email a client a request for extra hours. Whoever asked gets the answer.
 - Remind clients about late invoices on the days you choose. You can pause it for a client, stop it for one invoice, and check the list before each one goes.
 
 Everything that was sent, or failed, is listed. Without email, invites and password links are ones you copy and share yourself.

@@ -525,16 +525,20 @@ export interface Payment {
   payerEmail: string
   reference: string
   at: string
-  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed'
+  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked'
   invoiceId: number | null
   number: number | null
   clientName: string
   dealtWithBy?: string
+  /** The client could pay online after this one. */
+  canPay: boolean
 }
 
 export interface PaymentStatus {
   /** Why clients cannot pay online now. */
   problem?: string
+  /** Why nobody can tell what becomes of payments made before it was turned off. */
+  unfollowed?: string
   payments: Payment[]
 }
 
@@ -547,6 +551,8 @@ export interface StripePanel {
   webhook: string
   events: string[]
   heardAt: string | null
+  /** Something was paid since, and no message came about it. */
+  missed: boolean
   problem?: string
   /** Why it cannot be turned on. */
   blocked?: string
@@ -582,6 +588,8 @@ export interface ProfitRow {
   fixedElsewherePence: number
   /** Invoiced in these months, and worked on in others as well. */
   fixedOverlapPence: number
+  /** Agreements over so far, which charge for it after these months. */
+  unsettled: number
 }
 
 export interface Profit {

@@ -383,13 +383,30 @@ func (a *App) EndAgreement(ctx context.Context, id int64, end *billing.Date) err
 				return err
 			}
 		}
+		request := l.waiting()
+		var asked billing.Window
+		if request != nil {
+			var err error
+			if asked, _, err = l.wholeWindow(monthOf(request.FirstMonth)); err != nil {
+				return err
+			}
+		}
+		cut := l.row.EndDate == nil || end != nil && end.Before(billing.DateOf(*l.row.EndDate))
 		if err := q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: id, EndDate: timePtr(end)}); err != nil {
 			return err
 		}
-		// If its period is cut short, a request asks for the wrong thing now.
-		if r := l.waiting(); r != nil && end != nil && end.Before(monthOf(r.LastMonth).Last()) && (l.row.EndDate == nil || end.Before(billing.DateOf(*l.row.EndDate))) {
-			if err := a.withdraw(ctx, q, l, *r); err != nil {
+		l.row.EndDate = timePtr(end)
+		if request != nil {
+			// If its period is now another one, a request asks for the wrong thing.
+			now, ok, err := l.wholeWindow(monthOf(request.FirstMonth))
+			if err != nil {
 				return err
+			}
+			short := cut && end != nil && end.Before(now.Last.Last())
+			if !ok || short || now.Last != asked.Last {
+				if err := a.withdraw(ctx, q, l, *request); err != nil {
+					return err
+				}
 			}
 		}
 		if end == nil {
@@ -647,6 +664,6 @@ func (l *ledger) balance(today billing.Date) (Balance, bool, error) {
 		return b, false, err
 	}
 	w := windows[len(windows)-1]
-	b.Last, b.Allowed, b.Used, b.Extra = &last, w.Included(), used(w), l.agreedExtra(w)
+	b.Last, b.Allowed, b.Used, b.Extra = &last, w.Included(), used(w), billing.Follows(w.Included(), l.extrasIn(w))
 	return b, true, nil
 }

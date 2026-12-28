@@ -44,7 +44,7 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
   <ErrorNote :message="error" />
   <div v-if="home" class="space-y-3">
     <p v-if="home.welcome" class="max-w-prose whitespace-pre-line text-muted-foreground">{{ home.welcome }}</p>
-    <PortalRequests v-if="home.requests" :home="home" :preview="preview" @changed="refresh" />
+    <PortalRequests v-if="home.requests" :home="home" :preview="preview" :refresh="refresh" />
     <div v-if="home.hours || chart.length" class="grid gap-3" :class="{ 'md:grid-cols-2': home.hours && chart.length }">
       <Card v-if="home.hours">
         <CardHeader><CardTitle>Your hours</CardTitle></CardHeader>

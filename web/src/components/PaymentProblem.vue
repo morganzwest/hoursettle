@@ -13,6 +13,7 @@ const props = defineProps<{ payment: Payment; here?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 /** Nothing has come, as far as Hoursettle knows. */
 const missing = computed(() => props.payment.problem === 'slow' || props.payment.problem === 'lost')
+const never = computed(() => props.payment.problem === 'failed' || props.payment.problem === 'marked')
 const amount = computed(() => amountIn(props.payment.amountPence, props.payment.currency))
 const invoice = computed(() => (props.payment.number ? `invoice ${invoiceNumber(props.payment.number)}` : 'an invoice'))
 /** What comes before the invoice, what comes after it, and what to do. */
@@ -23,17 +24,20 @@ const said = computed((): [string, string, string] => {
     case 'twice': return [`${a} arrived for`, 'when it was already marked as paid.', 'If it was paid twice, send one back in Stripe. If it was marked because of this payment, there is nothing to send back.']
     case 'mismatch': return [`${a} arrived for`, 'and that is not what was asked for.', 'The invoice is as it was. Look at the payment in Stripe.']
     case 'unknown': return [`${a} arrived in Stripe for`, 'but there is no record of asking for it.', 'This can happen after going back to a backup. Find out in Stripe what it was for, then mark that invoice as paid.']
-    case 'slow': return [`${a} for`, 'has been on its way for over two weeks.', 'Look at it in Stripe. If it failed, say so here, and the client can pay again.']
-    case 'failed': return [`${a} for`, 'did not go through.', 'Nothing was taken. The client can pay again, but only sees this in the portal, so you may want to tell them.']
+    case 'slow': return [`${a} for`, 'has been on its way for over two weeks.', `Look at it in Stripe. If it failed, say so here, and ${then.value}.`]
+    case 'marked': return [`${a} for`, 'did not go through, but it is marked as paid.', 'If nothing else came, mark it as unpaid.']
+    case 'failed': return [`${a} for`, 'did not go through.', props.payment.canPay ? 'Nothing was taken. The client can pay again, but only sees this in the portal, so you may want to tell them.' : 'Nothing was taken. Tell the client, and ask them to pay another way.']
   }
-  return [`Stripe does not know about ${a} for`, 'which somebody began to pay.', 'Look in Stripe. If it is not there, say so here, and the client can pay again.']
+  return [`Stripe does not know about ${a} for`, 'which somebody began to pay.', `Look in Stripe. If it is not there, say so here, and ${then.value}.`]
 })
+/** What the client can do about money that did not come. */
+const then = computed(() => (props.payment.canPay ? 'the client can pay again' : 'ask the client to pay another way'))
 const details = computed(() => {
   const p = props.payment
-  const by = missing.value || p.problem === 'failed' ? 'Begun' : 'Paid'
+  const by = missing.value || never.value ? 'Begun' : 'Paid'
   return [!props.here && p.clientName, p.payerEmail && `${by} by ${p.payerEmail}`, p.reference && `Stripe reference ${p.reference}`].filter(Boolean).join('. ')
 })
-const label = computed(() => (missing.value ? 'It did not arrive' : props.payment.problem === 'failed' ? 'Dismiss' : 'Dealt with'))
+const label = computed(() => (missing.value ? 'It did not arrive' : never.value ? 'Dismiss' : 'Dealt with'))
 
 const sure = ref(false)
 const { busy, error, run } = useAction()
@@ -59,6 +63,6 @@ async function settle() {
       <Button variant="outline" size="sm" :aria-disabled="busy" :aria-label="`${label}: ${amount} for ${invoice}`" @click="missing ? (sure = true) : run(settle)">{{ label }}</Button>
     </div>
     <ErrorNote :message="error" class="mt-2" />
-    <ConfirmDialog v-model:open="sure" :title="`Mark ${amount} as not arrived?`" description="The client can then pay again. Check in Stripe first, so that nobody pays twice." confirm="It did not arrive" :action="settle" />
+    <ConfirmDialog v-model:open="sure" :title="`Mark ${amount} as not arrived?`" :description="`${payment.canPay ? 'The client can then pay again' : 'The invoice is then unpaid'}. Check in Stripe first, so that nobody pays twice.`" confirm="It did not arrive" :action="settle" />
   </div>
 </template>

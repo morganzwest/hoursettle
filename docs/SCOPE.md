@@ -203,6 +203,7 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Off by default. An admin enters the company's own mail server, so nothing goes through anyone else.
 - Mail waits in a queue in the database. A slow or broken server holds nobody up, and a restart loses nothing.
 - Invoices go with a PDF. Invites and password links can be emailed or copied.
+- A request for extra hours can be emailed to the client, and whoever asked gets the answer.
 - Late payment reminders go out on up to three chosen days, counted from the due date, in office hours, and stop once an invoice is paid.
 
 ## Extra hours, online payment and profit

@@ -1536,6 +1536,16 @@ func (q *Queries) FixDiscount(ctx context.Context, arg FixDiscountParams) error 
 	return err
 }
 
+const flagSlowPayments = `-- name: FlagSlowPayments :exec
+UPDATE payments SET problem = 'slow' WHERE status = 'processing' AND problem = '' AND processing_at < $1::timestamptz
+`
+
+// One that has been on its way for too long, whether or not Stripe answers.
+func (q *Queries) FlagSlowPayments(ctx context.Context, before time.Time) error {
+	_, err := q.db.Exec(ctx, flagSlowPayments, before)
+	return err
+}
+
 const getAgreement = `-- name: GetAgreement :one
 SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
@@ -3475,8 +3485,8 @@ func (q *Queries) ListPasskeys(ctx context.Context, userID int64) ([]Passkey, er
 const listPaymentProblems = `-- name: ListPaymentProblems :many
 SELECT p.id, p.invoice_id, p.session_id, p.status, p.amount_pence, p.opened_by_name, p.opened_by_email, p.created_at, p.expires_at, p.processing_at, p.finished_at, p.next_check_at, p.checks_failed, p.received, p.currency, p.reference, p.payer_email, p.problem, p.dealt_with_at, p.dealt_with_by, i.number, coalesce(i.buyer_name, '') AS buyer_name FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
-  -- One that failed matters until the invoice is settled, or somebody tries again.
-  AND (p.problem <> 'failed' OR i.status = 'issued' AND NOT EXISTS (
+  -- One that failed matters until somebody marks the invoice, or tries again.
+  AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (
       SELECT 1 FROM payments n WHERE n.invoice_id = p.invoice_id AND n.created_at > p.created_at AND n.status IN ('processing', 'failed', 'paid')))
 ORDER BY p.created_at
 `
@@ -4947,6 +4957,20 @@ func (q *Queries) LogoVersion(ctx context.Context) (string, error) {
 	var version string
 	err := row.Scan(&version)
 	return version, err
+}
+
+const missedMessage = `-- name: MissedMessage :one
+SELECT EXISTS (SELECT 1 FROM payments p, stripe_settings s
+    WHERE p.status IN ('processing', 'paid') AND greatest(p.processing_at, p.finished_at) > s.heard_at + interval '1 minute' AND greatest(p.processing_at, p.finished_at) < $1::timestamptz)
+`
+
+// Whether anything was paid after Stripe last sent a message, which is noted
+// just before what the message is about.
+func (q *Queries) MissedMessage(ctx context.Context, before time.Time) (bool, error) {
+	row := q.db.QueryRow(ctx, missedMessage, before)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const moveAddedLines = `-- name: MoveAddedLines :exec

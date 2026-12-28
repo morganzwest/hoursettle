@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -12,8 +12,7 @@ import { extra, longDate, money, monthName, period, words } from '../format'
 import type { PortalHome, PortalRequest } from '../types'
 
 // What the company is asking for now. Staff who look at the portal cannot answer.
-const props = defineProps<{ home: PortalHome; preview?: boolean }>()
-const emit = defineEmits<{ changed: [] }>()
+const props = defineProps<{ home: PortalHome; preview?: boolean; refresh: () => Promise<void> }>()
 const waiting = computed(() => props.home.requests?.filter((r) => r.status === 'waiting') ?? [])
 const company = computed(() => props.home.companyName || 'We')
 const tax = computed(() => (props.home.taxLabel ? `, plus ${props.home.taxLabel}` : ''))
@@ -36,9 +35,12 @@ async function answer() {
     open.value = false
     toast.success(`You ${agreeing.value ? 'agreed to' : 'declined'} ${extra(chosen.value!.minutes)}. ${props.home.companyName || 'The people you work with'} can see it.`)
   }
-  emit('changed')
+  await props.refresh()
   if (!open.value) keepFocus()
 }
+/** A colleague was first, or it was withdrawn, so there is nothing left to answer. */
+const gone = computed(() => !!error.value && !waiting.value.some((r) => r.id === chosen.value?.id))
+watch(open, (on) => on || !gone.value || keepFocus())
 </script>
 
 <template>
@@ -64,11 +66,15 @@ async function answer() {
     v-if="chosen"
     v-model:open="open"
     :title="`${agreeing ? 'Agree to' : 'Decline'} ${extra(chosen.minutes)}?`"
-    :description="agreeing
+    :description="gone ? undefined : agreeing
       ? `Up to ${money(chosen.costPence)}${tax}, for ${chosen.agreementName}, ${period(chosen.first, chosen.last)}. Your name, email address and the time are kept with your answer.`
       : `This asks ${company === 'We' ? 'us' : company} not to do them. Hours already over can still be charged, as your agreement says.`"
   >
-    <form class="space-y-4" @submit.prevent="answer">
+    <template v-if="gone">
+      <ErrorNote :message="error" />
+      <DialogFooter><Button @click="open = false">Close</Button></DialogFooter>
+    </template>
+    <form v-else class="space-y-4" @submit.prevent="answer">
       <TextField v-model="note" label="Note" hint="Optional." multiline maxlength="1000" />
       <ErrorNote :message="error" />
       <DialogFooter>

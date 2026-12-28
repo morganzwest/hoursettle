@@ -27,6 +27,29 @@ func (w Window) Included() Minutes {
 	return total
 }
 
+// lowered returns extras with what was included no higher than for a later one.
+func lowered(extras []Extra) []Extra {
+	out := append([]Extra{}, extras...)
+	for i := len(out) - 2; i >= 0; i-- {
+		out[i].Included = min(out[i].Included, out[i+1].Included)
+	}
+	return out
+}
+
+// Follows adds up the extras that come straight after what a window includes
+// now. If more was included when the client agreed, the hours between are ones
+// that nobody agreed to, and going past the window is going over.
+func Follows(included Minutes, extras []Extra) Minutes {
+	var total Minutes
+	for _, e := range lowered(extras) {
+		if e.Included > included+total {
+			break
+		}
+		total += e.Minutes
+	}
+	return total
+}
+
 // Split prices the time that is billed, less any that is waived. Agreed time
 // comes first, oldest agreement first, at the rate agreed or the window's if
 // that is lower. Whatever nobody agreed to is last, and is waived first.
@@ -38,10 +61,7 @@ func (w Window) Split(waived Minutes) []Part {
 	from, used := w.Included(), w.Included()+w.Billed
 	other := w.Billed
 	var parts []Part
-	for i, e := range w.extras {
-		for _, later := range w.extras[i+1:] {
-			e.Included = min(e.Included, later.Included)
-		}
+	for _, e := range lowered(w.extras) {
 		from = max(from, e.Included)
 		n := min(e.Minutes, used-from)
 		if n <= 0 {

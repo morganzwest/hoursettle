@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ const (
 )
 
 // Why a manager should look at a payment. The first four are money to send
-// back, or at least to look at. The next two have not arrived, and the last one
+// back, or at least to look at. The next two have not arrived, and the last two
 // will not.
 const (
 	payVoid     = "void"     // the invoice was voided first
@@ -44,6 +45,7 @@ const (
 	paySlow     = "slow"     // it set off long ago
 	payLost     = "lost"     // Stripe does not know of it
 	payNever    = "failed"   // it took days, and then failed
+	payMarked   = "marked"   // so did this, after the invoice was marked as paid
 )
 
 const (
@@ -52,7 +54,8 @@ const (
 	payOpenCheck   = 2 * time.Minute // between asking about an open page
 	paySlowCheck   = 6 * time.Hour   // and about a slow payment
 	payTooSlow     = 14 * 24 * time.Hour
-	payLeast       = 30 // pence. Stripe takes no less, or more
+	payMessage     = 5 * time.Minute // at most, for a message to come
+	payLeast       = 30              // pence. Stripe takes no less, or more
 	payMost        = 999_999_99
 	stripeKeyUse   = "stripe key"
 	stripeSignUse  = "stripe webhook secret"
@@ -70,6 +73,7 @@ type StripeSettings struct {
 	Enabled bool   `json:"enabled"`
 	Key     string `json:"key"`
 	Secret  string `json:"webhookSecret"`
+	Remove  bool   `json:"remove"` // both, which needs it to be off
 }
 
 // StripePanel is the online payment page.
@@ -82,6 +86,7 @@ type StripePanel struct {
 	Webhook    string     `json:"webhook"` // the address to give Stripe
 	Events     []string   `json:"events"`
 	HeardAt    *time.Time `json:"heardAt"` // when Stripe last sent a message
+	Missed     bool       `json:"missed"`  // something was paid since, and it did not say so
 	Problem    string     `json:"problem,omitempty"`
 	Blocked    string     `json:"blocked,omitempty"` // why it cannot be turned on
 	Unfinished int        `json:"unfinished"`        // payments on their way, or with a page open
@@ -112,6 +117,9 @@ func (a *App) StripePanel(ctx context.Context) (StripePanel, error) {
 		return out, err
 	}
 	out.PortalOff, out.InvoicesHidden = !portal.Enabled, !portal.View.Invoices
+	if out.Missed, err = a.q.MissedMessage(ctx, a.now().Add(-payMessage)); err != nil {
+		return out, err
+	}
 	rows, err := a.q.ListUnfinishedPayments(ctx)
 	out.Unfinished = len(rows)
 	return out, err
@@ -141,7 +149,12 @@ var (
 	stripeSecret = regexp.MustCompile(`^whsec_[A-Za-z0-9+/=_-]{4,250}$`)
 )
 
-var errNoStripe = conflict("Stripe could not be reached. Try again in a few minutes.")
+// What asking Stripe about a payment page can show, and show to be mended.
+var (
+	errNoStripe = conflict("Stripe could not be reached. Try again in a few minutes.")
+	errBadKey   = conflict("Stripe does not accept the key. Copy it again, or make a new one.")
+	errKeyLost  = conflict("The saved key cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter it again.")
+)
 
 // stripeFault turns a problem with Stripe into one that an admin can act on.
 func stripeFault(err error) error {
@@ -151,7 +164,7 @@ func stripeFault(err error) error {
 	}
 	switch p.Reason {
 	case stripe.BadKey:
-		return conflict("Stripe does not accept the key. Copy it again, or make a new one.")
+		return errBadKey
 	case stripe.NotAllowed:
 		return conflict("The key is not allowed to open payment pages. Give it Write for Checkout Sessions in Stripe.")
 	case stripe.Unavailable:
@@ -171,6 +184,8 @@ func isStripe(err error, reason stripe.Reason) bool {
 func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 	in.Key, in.Secret = strings.TrimSpace(in.Key), strings.TrimSpace(in.Secret)
 	switch {
+	case in.Remove && (in.Enabled || in.Key != "" || in.Secret != ""):
+		return invalid("Turn online payment off to remove the keys.")
 	case strings.HasPrefix(in.Key, "pk_"):
 		return invalid("That is the publishable key. Use a restricted key, which starts with rk_, or the secret key.")
 	case in.Key != "" && !stripeKey.MatchString(in.Key):
@@ -201,6 +216,9 @@ func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 			return err
 		}
 	}
+	if in.Remove {
+		next = store.UpdateStripeSettingsParams{}
+	}
 	var trial stripe.Session
 	if in.Enabled {
 		switch {
@@ -213,7 +231,7 @@ func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 		}
 		if in.Key == "" {
 			if client, err = a.storedStripe(old); err != nil {
-				return conflict("The saved key cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter it again.")
+				return errKeyLost
 			}
 			if in.Secret == "" {
 				if _, err := a.vault.open(old.WebhookSecret, stripeSignUse); err != nil {
@@ -240,12 +258,15 @@ func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 		if now.Enabled != old.Enabled || !bytes.Equal(now.ApiKey, old.ApiKey) || !bytes.Equal(now.WebhookSecret, old.WebhookSecret) {
 			return conflict("Somebody else has just changed this. Open the page again.")
 		}
-		if in.Key != "" {
-			// A page that was opened since, with the old key.
+		if in.Key != "" || in.Remove {
 			rows, err := q.ListUnfinishedPayments(ctx)
 			if err != nil {
 				return err
 			}
+			if in.Remove && len(rows) > 0 {
+				return conflict("Some payments have not finished yet. Remove the keys once they are.")
+			}
+			// A page that was opened since, with the old key.
 			for _, p := range rows {
 				if !followed[p.ID] {
 					return conflict("A client is opening a payment page now. Try again in a minute.")
@@ -259,6 +280,9 @@ func (a *App) UpdateStripe(ctx context.Context, in StripeSettings) error {
 			if err := a.record(ctx, q, AreaCompany, "Turned online payment %s", onOff(in.Enabled)); err != nil {
 				return err
 			}
+		}
+		if in.Remove {
+			return a.record(ctx, q, AreaCompany, "Removed the Stripe keys")
 		}
 		var what changes
 		what.add(in.Key != "", "Stripe key")
@@ -508,12 +532,21 @@ func (a *App) stripeTrouble(ctx context.Context, s store.StripeSetting, err erro
 	a.log.Warn("stripe did not work", "error", err)
 	what := stripeFault(err)
 	if !isProblem(what) {
-		what = conflict("The saved key cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter it again.")
+		what = errKeyLost
 	}
 	if err := a.q.SetStripeProblem(ctx, store.SetStripeProblemParams{Problem: what.Error(), ApiKey: s.ApiKey}); err != nil {
 		return err
 	}
 	return errPayLater
+}
+
+// stripeAnswers clears a problem that is over because Stripe answered about a
+// page. That it lets new ones be opened is only known once one is.
+func (a *App) stripeAnswers(ctx context.Context, s store.StripeSetting) error {
+	if s.Enabled && !slices.Contains([]string{errNoStripe.Error(), errBadKey.Error(), errKeyLost.Error()}, s.Problem) {
+		return nil
+	}
+	return a.stripeWorks(ctx, s)
 }
 
 func (a *App) stripeWorks(ctx context.Context, s store.StripeSetting) error {
@@ -632,7 +665,9 @@ func (a *App) settlePayment(ctx context.Context, s stripe.Session, failed bool) 
 			if err := a.paymentFailed(ctx, q, inv, p); err != nil {
 				return err
 			}
-			p.Problem = payNever
+			if p.Problem = payNever; inv != nil && inv.Status == Paid {
+				p.Problem = payMarked
+			}
 		case s.Status == "expired" && waiting:
 			p.Status, p.FinishedAt = payClosed, new(a.now())
 		case s.Status == "complete" && waiting:
@@ -690,8 +725,11 @@ func (a *App) paymentArrived(ctx context.Context, q *store.Queries, inv *store.I
 
 func (a *App) paymentFailed(ctx context.Context, q *store.Queries, inv *store.Invoice, p *store.Payment) error {
 	p.Status, p.FinishedAt, p.Problem = payFailed, new(a.now()), ""
-	if inv == nil || inv.Status != Issued {
+	if inv == nil || inv.Status == Void {
 		return nil
+	}
+	if inv.Status == Paid {
+		return a.record(ctx, q, AreaBilling, "The online payment for invoice %04d to %s did not arrive, but it is marked as paid", *inv.Number, inv.BuyerName)
 	}
 	// Give them a day to see that it is owed after all.
 	if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
@@ -722,6 +760,9 @@ func (a *App) unknownPayment(ctx context.Context, id pgtype.UUID, s stripe.Sessi
 // checkPayments asks Stripe about payments that it has not said enough about,
 // and closes pages that should no longer be used.
 func (a *App) checkPayments(ctx context.Context) error {
+	if err := a.q.FlagSlowPayments(ctx, a.now().Add(-payTooSlow)); err != nil {
+		return err
+	}
 	rows, err := a.q.ListPaymentsToCheck(ctx, a.now())
 	if err != nil || a.canPay() != nil {
 		return err
@@ -766,7 +807,7 @@ func (a *App) checkPayments(ctx context.Context) error {
 			}
 			return nil // the rest would fare no better
 		}
-		if err := a.stripeWorks(ctx, s); err != nil {
+		if err := a.stripeAnswers(ctx, s); err != nil {
 			return err
 		}
 		if err := a.settlePayment(ctx, page, false); err != nil {
@@ -778,9 +819,6 @@ func (a *App) checkPayments(ctx context.Context) error {
 				p.NextCheckAt = a.now().Add(payOpenCheck)
 			case payProcessing:
 				p.NextCheckAt = a.now().Add(paySlowCheck)
-				if p.ProcessingAt.Before(a.now().Add(-payTooSlow)) {
-					p.Problem = paySlow
-				}
 			}
 			return nil
 		}); err != nil {
@@ -805,10 +843,17 @@ func (a *App) reachStripe(ctx context.Context, client stripe.Client, s store.Str
 	if early {
 		return nil
 	}
-	if _, err := client.Get(ctx, "cs_none"); isStripe(err, stripe.Unavailable) || ctx.Err() != nil {
+	_, err := client.Get(ctx, "cs_none")
+	switch {
+	case isStripe(err, stripe.Unavailable) || ctx.Err() != nil:
+		return nil
+	case isStripe(err, stripe.BadKey), isStripe(err, stripe.NotAllowed):
+		if err := a.stripeTrouble(ctx, s, err); !isProblem(err) {
+			return err
+		}
 		return nil
 	}
-	return a.stripeWorks(ctx, s)
+	return a.stripeAnswers(ctx, s)
 }
 
 // askStripe looks a page up, and closes it first if it should not be used.
@@ -865,6 +910,25 @@ type Payment struct {
 	Number     *int32        `json:"number"`
 	ClientName string        `json:"clientName"`
 	DealtWith  string        `json:"dealtWithBy,omitempty"`
+	CanPay     bool          `json:"canPay"` // the client could pay online after this one
+}
+
+// canStillPay reports whether a client sees a way to pay an invoice online, or
+// would if no payment for it were on its way.
+func (a *App) canStillPay(ctx context.Context, s store.StripeSetting, id *int64) (bool, error) {
+	if id == nil || !a.takesPayments(s) {
+		return false, nil
+	}
+	inv, err := a.q.GetInvoice(ctx, *id)
+	if err != nil || inv.Status != Issued || !shownInPortal(inv) {
+		return false, err
+	}
+	client, err := a.q.GetClient(ctx, inv.ClientID)
+	if err != nil {
+		return false, err
+	}
+	p, err := a.portal(ctx, a.q, client)
+	return p.open && p.view.Invoices, err
 }
 
 func toPayment(p store.Payment) Payment {
@@ -889,10 +953,20 @@ func (a *App) InvoicePayments(ctx context.Context, id int64) ([]Payment, error) 
 	if _, err := a.q.GetInvoice(ctx, id); err != nil {
 		return nil, missing(err, "invoice")
 	}
+	s, err := a.q.GetStripeSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	can, err := a.canStillPay(ctx, s, &id)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := a.q.ListInvoicePayments(ctx, &id)
 	out := []Payment{}
 	for _, r := range rows {
-		out = append(out, toPayment(r))
+		p := toPayment(r)
+		p.CanPay = can
+		out = append(out, p)
 	}
 	return out, err
 }
@@ -900,8 +974,11 @@ func (a *App) InvoicePayments(ctx context.Context, id int64) ([]Payment, error) 
 // PaymentStatus is what needs a manager's attention.
 type PaymentStatus struct {
 	// Problem is why clients cannot pay online now, if they should be able to.
-	Problem  string    `json:"problem,omitempty"`
-	Payments []Payment `json:"payments"`
+	Problem string `json:"problem,omitempty"`
+	// Unfollowed is why nobody can tell what becomes of payments made before
+	// online payment was turned off.
+	Unfollowed string    `json:"unfollowed,omitempty"`
+	Payments   []Payment `json:"payments"`
 }
 
 // PaymentStatus returns the payments that need looking at.
@@ -911,10 +988,19 @@ func (a *App) PaymentStatus(ctx context.Context) (PaymentStatus, error) {
 	if err != nil {
 		return out, err
 	}
-	if s.Enabled {
+	if off := a.canPay(); s.Enabled && off == nil {
 		out.Problem = s.Problem
+	} else if rows, err := a.q.ListUnfinishedPayments(ctx); err != nil {
+		return out, err
+	} else if len(rows) > 0 {
+		if out.Unfollowed = s.Problem; off != nil {
+			out.Unfollowed = off.Error()
+		}
 	}
 	rows, err := a.q.ListPaymentProblems(ctx)
+	if err != nil {
+		return out, err
+	}
 	for _, r := range rows {
 		p := toPayment(store.Payment{
 			ID: r.ID, InvoiceID: r.InvoiceID, Status: r.Status, AmountPence: r.AmountPence, OpenedByName: r.OpenedByName, CreatedAt: r.CreatedAt,
@@ -922,9 +1008,12 @@ func (a *App) PaymentStatus(ctx context.Context) (PaymentStatus, error) {
 			PayerEmail: r.PayerEmail, Problem: r.Problem,
 		})
 		p.Number, p.ClientName = r.Number, r.BuyerName
+		if p.CanPay, err = a.canStillPay(ctx, s, r.InvoiceID); err != nil {
+			return out, err
+		}
 		out.Payments = append(out.Payments, p)
 	}
-	return out, err
+	return out, nil
 }
 
 // DealWithPayment notes that somebody has looked into a payment: that the

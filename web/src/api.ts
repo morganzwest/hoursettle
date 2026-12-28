@@ -103,12 +103,23 @@ export function useWatching<T>({ data, reload }: { data: Ref<T | null>; reload: 
   const most = 15
   let left = most
   let timer: ReturnType<typeof setTimeout> | undefined
-  watch(data, (now) => {
+  let gone = false
+  const next = () => {
     clearTimeout(timer)
-    if (now === null || !underWay(now)) left = most
-    else if (left-- > 0) timer = setTimeout(reload, 2000)
+    if (gone) return
+    if (data.value === null || !underWay(data.value)) left = most
+    else if (left-- > 0) timer = setTimeout(look, 2000)
+  }
+  async function look() {
+    const before = data.value
+    await reload()
+    if (data.value === before) next() // it did not get an answer, and the next may
+  }
+  watch(data, next)
+  onScopeDispose(() => {
+    gone = true
+    clearTimeout(timer)
   })
-  onScopeDispose(() => clearTimeout(timer))
   return () => (left = most)
 }
 

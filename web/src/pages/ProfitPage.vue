@@ -46,6 +46,7 @@ const gaps = (r: ProfitRow) =>
     r.fixedPence && `${money(r.fixedPence)} fixed price not invoiced yet`,
     r.fixedElsewherePence && `${money(r.fixedElsewherePence)} fixed price invoiced in other months`,
     r.fixedOverlapPence && `${money(r.fixedOverlapPence)} fixed price also worked on in other months`,
+    r.unsettled && `hours over on ${r.unsettled === 1 ? 'an agreement' : `${r.unsettled} agreements`} to be charged later`,
   ].filter(Boolean)
 const missing = (r: ProfitRow) => [r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`, ...gaps(r)].filter(Boolean).join(', ')
 const noCost = computed(() => profit.value?.noCost ?? [])
@@ -71,7 +72,7 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
     <StatStrip>
       <StatTile label="Invoiced" :value="roughMoney(profit.total.invoicedPence)" note="before tax" />
       <StatTile label="Cost of time" :value="roughMoney(profit.total.costPence)" />
-      <StatTile :label="profit.total.profitPence < 0 ? 'Loss' : 'Profit'" :value="minus(profit.total.profitPence, roughMoney)" />
+      <StatTile label="Profit" :value="minus(profit.total.profitPence, roughMoney)" :bad="profit.total.profitPence < 0" />
       <StatTile label="Margin" :value="margin(profit.total) || 'Not known'" />
       <StatTile label="Hours" :value="short(profit.total.minutes)" />
     </StatStrip>
@@ -90,11 +91,11 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
             </TableRow>
           </TableHeader>
           <TableBody>
-            <TableRow v-for="r in profit.clients" :key="r.clientId ?? 0">
+            <template v-for="r in profit.clients" :key="r.clientId ?? 0">
+            <TableRow class="max-md:border-0">
               <TableCell class="align-top whitespace-normal">
                 <RouterLink v-if="r.clientId" :to="`/clients/${r.clientId}`" class="font-medium hover:underline">{{ r.name }}</RouterLink><span v-else class="font-medium">Internal work</span>
-                <p class="text-xs text-muted-foreground md:hidden">{{ short(r.minutes) }} hours. {{ money(r.invoicedPence) }} less {{ money(r.costPence) }}</p>
-                <p v-if="missing(r)" class="text-xs text-muted-foreground">{{ missing(r) }}</p>
+                <p v-if="missing(r)" class="text-xs text-muted-foreground max-md:hidden">{{ missing(r) }}</p>
               </TableCell>
               <TableCell class="text-right align-top max-md:hidden">{{ short(r.minutes) }}</TableCell>
               <TableCell class="text-right align-top max-md:hidden">{{ r.clientId ? money(r.invoicedPence) : '' }}</TableCell>
@@ -102,6 +103,14 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
               <TableCell class="text-right align-top font-medium" :class="{ 'text-over-text': r.profitPence < 0 }">{{ minus(r.profitPence, money) }}</TableCell>
               <TableCell class="text-right align-top" :class="{ 'text-over-text': r.profitPence < 0 }">{{ margin(r) }}</TableCell>
             </TableRow>
+            <!-- Phones have no room for this beside the figures. -->
+            <TableRow class="hover:bg-transparent md:hidden">
+              <TableCell colspan="6" class="pt-0 text-xs whitespace-normal text-muted-foreground">
+                {{ short(r.minutes) }} hours. {{ money(r.invoicedPence) }} less {{ money(r.costPence) }}
+                <p v-if="missing(r)">{{ missing(r) }}</p>
+              </TableCell>
+            </TableRow>
+            </template>
             <TableRow class="border-t-foreground font-semibold hover:bg-transparent">
               <TableCell>Total</TableCell>
               <TableCell class="text-right max-md:hidden">{{ short(profit.total.minutes) }}</TableCell>

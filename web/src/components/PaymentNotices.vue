@@ -16,9 +16,9 @@ const changed = async () => {
 </script>
 
 <template>
-  <div v-if="status && (status.problem || status.payments.length)" class="mb-3 space-y-2 text-sm">
-    <div v-if="status.problem" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
-      <p class="text-destructive">Clients cannot pay online at the moment. {{ status.problem }} {{ can('admin') ? '' : 'Tell an admin.' }}</p>
+  <div v-if="status && (status.problem || status.unfollowed || status.payments.length)" class="mb-3 space-y-2 text-sm">
+    <div v-if="status.problem || status.unfollowed" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
+      <p class="text-destructive">{{ status.problem ? 'Clients cannot pay online at the moment.' : 'Hoursettle cannot follow a payment that was made before.' }} {{ status.problem || status.unfollowed }} {{ can('admin') ? '' : 'Tell an admin.' }}</p>
       <Button v-if="can('admin')" variant="outline" size="sm" as-child><RouterLink to="/online-payment">Online payment</RouterLink></Button>
     </div>
     <PaymentProblem v-for="p in status.payments" :key="p.id" :payment="p" @changed="changed" />

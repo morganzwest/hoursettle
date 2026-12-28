@@ -1037,6 +1037,16 @@ UPDATE payments SET session_id = $2, status = $3, processing_at = $4, finished_a
     received = $8, currency = $9, reference = $10, payer_email = $11, problem = $12, dealt_with_at = $13, dealt_with_by = $14
 WHERE id = $1;
 
+-- One that has been on its way for too long, whether or not Stripe answers.
+-- name: FlagSlowPayments :exec
+UPDATE payments SET problem = 'slow' WHERE status = 'processing' AND problem = '' AND processing_at < sqlc.arg(before)::timestamptz;
+
+-- Whether anything was paid after Stripe last sent a message, which is noted
+-- just before what the message is about.
+-- name: MissedMessage :one
+SELECT EXISTS (SELECT 1 FROM payments p, stripe_settings s
+    WHERE p.status IN ('processing', 'paid') AND greatest(p.processing_at, p.finished_at) > s.heard_at + interval '1 minute' AND greatest(p.processing_at, p.finished_at) < sqlc.arg(before)::timestamptz);
+
 -- name: ListInvoicePayments :many
 SELECT * FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC;
 
@@ -1060,8 +1070,8 @@ WHERE status = 'open' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id = sq
 -- name: ListPaymentProblems :many
 SELECT p.*, i.number, coalesce(i.buyer_name, '') AS buyer_name FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
-  -- One that failed matters until the invoice is settled, or somebody tries again.
-  AND (p.problem <> 'failed' OR i.status = 'issued' AND NOT EXISTS (
+  -- One that failed matters until somebody marks the invoice, or tries again.
+  AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (
       SELECT 1 FROM payments n WHERE n.invoice_id = p.invoice_id AND n.created_at > p.created_at AND n.status IN ('processing', 'failed', 'paid')))
 ORDER BY p.created_at;
 

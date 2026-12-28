@@ -51,12 +51,13 @@ type Server struct {
 	// Send delivers a message, for ServeHTTP. Tests deliver their own.
 	Send func(body []byte, signature string)
 
-	mu       sync.Mutex
-	sessions map[string]*session
-	order    []string
-	replies  map[string]reply // by idempotency key
-	down     bool
-	calls    []string
+	mu              sync.Mutex
+	sessions        map[string]*session
+	order           []string
+	replies         map[string]reply // by idempotency key
+	down            bool
+	refuse, revoked bool
+	calls           []string
 }
 
 type reply struct {
@@ -68,6 +69,20 @@ type reply struct {
 // New returns one with nothing in it.
 func New(now func() time.Time) *Server {
 	return &Server{Now: now, Site: "https://pay.example", sessions: map[string]*session{}, replies: map[string]reply{}}
+}
+
+// Refuse has it open no more pages, though it still answers about old ones.
+func (s *Server) Refuse(refuse bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refuse = refuse
+}
+
+// Revoke has it accept no key, or all of them again.
+func (s *Server) Revoke(revoke bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revoked = revoke
 }
 
 // SetDown has it fail to answer, or answer again.
@@ -127,7 +142,7 @@ func (s *Server) answer(r *http.Request, body string) (int, any) {
 	switch {
 	case !ours:
 		return 404, problem(invalid, "Unrecognized request URL.")
-	case key != LiveKey && key != TestKey && key != OtherKey && key != WeakKey:
+	case s.revoked || key != LiveKey && key != TestKey && key != OtherKey && key != WeakKey:
 		return 401, problem(invalid, "Invalid API Key provided.")
 	case key == WeakKey:
 		return 403, problem(invalid, "The provided key does not have the required permissions for this endpoint.")
@@ -143,6 +158,9 @@ func (s *Server) answer(r *http.Request, body string) (int, any) {
 				return 400, problem("idempotency_error", "Keys for idempotent requests can only be used with the same parameters they were first used with.")
 			}
 			return old.status, old.body
+		}
+		if s.refuse {
+			return 400, problem(invalid, "Your account cannot currently make live charges.")
 		}
 		status, answer := s.create(key, body)
 		s.replies[once] = reply{body, status, answer}

@@ -73,13 +73,15 @@ func (l *ledger) extras() []billing.Extra {
 	return out
 }
 
+func (l *ledger) extrasIn(w billing.Window) []billing.Extra {
+	return slices.DeleteFunc(l.extras(), func(e billing.Extra) bool { return e.Month.Before(w.First) || e.Month.After(w.Last) })
+}
+
 // agreedExtra adds up the extra hours agreed for a window.
 func (l *ledger) agreedExtra(w billing.Window) billing.Minutes {
 	var total billing.Minutes
-	for _, e := range l.extras() {
-		if !e.Month.Before(w.First) && !e.Month.After(w.Last) {
-			total += e.Minutes
-		}
+	for _, e := range l.extrasIn(w) {
+		total += e.Minutes
 	}
 	return total
 }

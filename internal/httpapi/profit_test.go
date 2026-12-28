@@ -160,3 +160,19 @@ func TestProfitOfACombinedInvoice(t *testing.T) {
 	w.expect("void", month("2026-01", "invoicedPence"), 0)
 	w.expect("not invoiced again", month("2026-01", "openMonths"), 2)
 }
+
+// Hours over in an averaged period are charged when it ends, so a month before
+// that does not show all it will bring in.
+func TestProfitPartwayThroughAPeriod(t *testing.T) {
+	w := newWorld(t, "2026-04-10")
+	priya := w.admin()
+	_, project := harbour(priya, obj{}, priya)
+	priya.costs(priya, 40_00)
+	priya.add("/api/time", entry(project, "2026-01-20", 16*60))
+	unsettled := func(from, to string) any {
+		return at(priya.get("/api/profit?from="+from+"&to="+to), "total", "unsettled")
+	}
+	w.expect("over so far", unsettled("2026-01", "2026-01"), 1)
+	w.expect("evened out by February", unsettled("2026-01", "2026-02"), 0)
+	w.expect("settled", unsettled("2026-01", "2026-03"), 0)
+}
