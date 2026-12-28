@@ -61,6 +61,12 @@ ALTER TABLE agreements
     ADD COLUMN replaces_id  bigint UNIQUE REFERENCES agreements ON DELETE SET NULL,
     ADD COLUMN replaced_end date;
 
+-- Late time could be left counting after the end of its agreement, which then
+-- could not be worked out. It counts in the final month, unless that is closed.
+UPDATE time_entries t SET counts_in = date_trunc('month', a.end_date)::date
+FROM agreements a WHERE a.id = t.agreement_id AND t.counts_in > a.end_date
+    AND NOT EXISTS (SELECT 1 FROM periods p WHERE p.agreement_id = a.id AND p.month >= date_trunc('month', a.end_date)::date);
+
 -- +goose Down
 DELETE FROM emails WHERE kind IN ('hours', 'hours-client');
 ALTER TABLE agreements DROP COLUMN alerts_ready, DROP COLUMN replaces_id, DROP COLUMN replaced_end;

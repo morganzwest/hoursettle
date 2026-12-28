@@ -228,12 +228,17 @@ func (in KeyClientInput) onto(c *Client) {
 
 // KeyUpdateClient changes a client. Their invoices go on to where they went
 // before: a key that could redirect them could have them paid to somebody else,
-// or read them. If they went nowhere, a person has to say where first.
+// or read them. If they went nowhere, a person has to say where first. Alerts
+// about hours stop until a person has looked at the new address.
 func (a *App) KeyUpdateClient(ctx context.Context, id int64, in KeyClientInput) error {
 	return a.changeClient(ctx, id, func(old *Client) (Client, error) {
 		c := *old
 		in.onto(&c)
-		if old.InvoiceEmail != "" || strings.EqualFold(strings.TrimSpace(c.ContactEmail), old.ContactEmail) {
+		if strings.EqualFold(strings.TrimSpace(c.ContactEmail), old.ContactEmail) {
+			return c, nil
+		}
+		c.AlertsPaused = true
+		if old.InvoiceEmail != "" {
 			return c, nil
 		}
 		if old.ContactEmail == "" {

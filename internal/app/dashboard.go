@@ -38,12 +38,15 @@ type ClientTeam struct {
 // anyone who may not see it.
 type ClientCard struct {
 	Client
-	Teams        []ClientTeam    `json:"teams"`
-	Projects     int             `json:"projects"`
-	Agreements   int             `json:"agreements"` // in force today
+	Teams      []ClientTeam `json:"teams"`
+	Projects   int          `json:"projects"`
+	Agreements int          `json:"agreements"` // in force today
+	// Allowed and Used are those of the agreement that is closest to running
+	// out, or furthest over: hours on one cannot make up for another.
 	Allowed      billing.Minutes `json:"allowedMinutes"`
 	Used         billing.Minutes `json:"usedMinutes"`
-	Limited      bool            `json:"limited"` // there are hours to run out of
+	Limits       int             `json:"limits"`  // agreements with hours to run out of
+	Limited      bool            `json:"limited"` // there are any
 	Flags        []string        `json:"flags"`
 	LastWorkedOn *billing.Date   `json:"lastWorkedOn"`
 	EndsOn       *billing.Date   `json:"endsOn"`
@@ -205,9 +208,11 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 		if b.Expires != nil && !b.Expires.After(today.AddDays(endingDays)) {
 			flag(FlagEnding)
 		}
+		if !card.Limited || tighter(b.Balance, Balance{Allowed: card.Allowed, Used: card.Used}) {
+			card.Allowed, card.Used = b.Allowed, b.Used
+		}
 		card.Limited = true
-		card.Allowed += b.Allowed
-		card.Used += b.Used
+		card.Limits++
 		if b.Used > b.Allowed {
 			flag(FlagOver)
 		} else if b.Forecast != nil && b.Forecast.State == ForecastOver {
@@ -222,6 +227,15 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 		flag(FlagQuiet)
 	}
 	return nil
+}
+
+// tighter reports whether more of one agreement's hours are used than of
+// another's.
+func tighter(a, b Balance) bool {
+	if a.Allowed <= 0 || b.Allowed <= 0 {
+		return a.Used-a.Allowed > b.Used-b.Allowed
+	}
+	return a.Used*b.Allowed > b.Used*a.Allowed
 }
 
 // ClientList lists the clients a user can see, current ones first.

@@ -136,7 +136,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
                     <ForecastLine v-if="a.balance.forecast" :of="a.balance.forecast" />
                     <p v-if="a.balance.expiredMinutes" class="mt-1 text-xs text-muted-foreground">{{ words(a.balance.expiredMinutes) }} expired unused.</p>
                   </template>
-                  <ClientAlerts v-if="alertsOf(a).length" :alerts="alertsOf(a)" class="mt-2" @changed="reload" />
+                  <div v-if="alertsOf(a).length" class="mt-2"><ClientAlerts :alerts="alertsOf(a)" @changed="reload" /></div>
                 </li>
               </ul>
               <p v-else class="text-muted-foreground">No retainer is in force.</p>

@@ -322,28 +322,33 @@ func (a *App) RemoveTopUp(ctx context.Context, id, blockID int64) error {
 		if i < 0 {
 			return &Error{NotFound, "That top-up does not exist."}
 		}
-		b := l.blocks[i]
-		if b.invoice != nil {
-			// Look again under a lock, in case it is being issued right now.
-			if _, err := q.LockClient(ctx, l.row.ClientID); err != nil {
-				return err
-			}
-			inv, err := q.LockInvoice(ctx, b.invoice.ID)
-			if err != nil {
-				return err
-			}
-			if inv.Status != Draft {
-				return conflict("This top-up has been invoiced. Void invoice %04d to take its hours back.", *inv.Number)
-			}
-		}
-		if err := q.DeleteBlock(ctx, blockID); err != nil {
+		return a.removeBlock(ctx, q, l, l.blocks[i])
+	})
+}
+
+// removeBlock takes hours off a locked agreement, with the draft that is for
+// them.
+func (a *App) removeBlock(ctx context.Context, q *store.Queries, l *ledger, b block) error {
+	if b.invoice != nil {
+		// Look again under a lock, in case it is being issued right now.
+		if _, err := q.LockClient(ctx, l.row.ClientID); err != nil {
 			return err
 		}
-		if b.invoice != nil {
-			if err := q.DeleteInvoice(ctx, b.invoice.ID); err != nil {
-				return err
-			}
+		inv, err := q.LockInvoice(ctx, b.invoice.ID)
+		if err != nil {
+			return err
 		}
-		return a.record(ctx, q, AreaBilling, "Removed the top-up of %s by %s from %s", l, formatMinutes(b.Minutes), formatDate(b.From))
-	})
+		if inv.Status != Draft {
+			return conflict("This top-up has been invoiced. Void invoice %04d to take its hours back.", *inv.Number)
+		}
+	}
+	if err := q.DeleteBlock(ctx, b.ID); err != nil {
+		return err
+	}
+	if b.invoice != nil {
+		if err := q.DeleteInvoice(ctx, b.invoice.ID); err != nil {
+			return err
+		}
+	}
+	return a.record(ctx, q, AreaBilling, "Removed the top-up of %s by %s from %s", l, formatMinutes(b.Minutes), formatDate(b.From))
 }

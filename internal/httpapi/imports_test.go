@@ -138,7 +138,7 @@ func TestImportTime(t *testing.T) {
 	w.expect("typed in", at(preview, "rows", 0, "note"), "Typed in by hand")
 	w.expect("said twice", at(preview, "rows", 2, "note"), "The same as line 3")
 	w.expect("minutes", at(preview, "minutes"), 225)
-	w.expect("will be billed", at(preview, "willBill"), []obj{{"agreement": "Harbour, Support", "from": "2026-02", "to": "2026-02", "minutes": 180, "prepaid": false}})
+	w.expect("will be billed", at(preview, "willBill"), []obj{{"id": json.RawMessage(agreement), "agreement": "Harbour, Support", "from": "2026-02", "to": "2026-02", "minutes": 180, "prepaid": false}})
 	priya.saveFile("time", file, "")
 	w.expect("entries", len(priya.times("2026-01-01", "2026-04-30")), 4)
 	w.expect("again", counts(priya.upload("time", file, "", 200)), "0 4 0")

@@ -44,6 +44,7 @@ var thresholds = []int32{100, 90, 75}
 type measure struct {
 	period    string // what its alerts are stored under
 	over      bool   // the period is
+	later     bool   // it has not begun
 	staffOnly bool
 	reached   int32 // the highest threshold passed, or 0
 	expiry    bool
@@ -170,7 +171,10 @@ func (l *ledger) laterPools(today billing.Date) []measure {
 	if l.row.Kind == Prepaid {
 		for i, b := range l.blocks {
 			if b.counts() && b.From.After(today) && !slices.ContainsFunc(l.blocks[:i], func(o block) bool { return o.counts() && o.From == b.From }) {
-				out = append(out, l.pool(today, b.From)...)
+				for _, m := range l.pool(today, b.From) {
+					m.later = true
+					out = append(out, m)
+				}
 			}
 		}
 	}
@@ -303,12 +307,10 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, tel
 	if err != nil {
 		return p, err
 	}
-	if tell == tellNone {
-		measures = append(measures, l.laterPools(today)...)
-	}
+	measures = append(measures, l.laterPools(today)...)
 	watched := map[string]bool{}
 	for _, m := range measures {
-		quiet := tell == tellNone || tell == tellNow && m.over
+		quiet := m.later || tell == tellNone || tell == tellNow && m.over
 		for _, audience := range []string{forStaff, forClient} {
 			if audience == forClient && m.staffOnly {
 				continue
@@ -387,32 +389,61 @@ func (a *App) planAlerts(l *ledger, known []store.ListAlertsRow, w alertWay, tel
 // noteAlerts brings an agreement's alerts up to date, and queues the emails
 // that are due. The agreement must be locked.
 func (a *App) noteAlerts(ctx context.Context, q *store.Queries, l *ledger, tell telling) error {
+	return a.noteAll(ctx, q, []*ledger{l}, tell)
+}
+
+// noteAll is noteAlerts for several, which are read together: a file can have
+// time for hundreds, and nobody else can change them meanwhile.
+func (a *App) noteAll(ctx context.Context, q *store.Queries, ledgers []*ledger, tell telling) error {
 	s, err := q.ShareEmailSettings(ctx)
 	if err != nil {
 		return err
 	}
-	client, err := q.GetClient(ctx, l.row.ClientID)
+	ids := []int64{}
+	for _, l := range ledgers {
+		ids = append(ids, l.row.ClientID)
+	}
+	list, err := q.ListClients(ctx, ids)
 	if err != nil {
 		return err
 	}
-	if err := a.withDays(ctx, q, []*ledger{l}); err != nil {
-		return err
+	clients := map[int64]store.Client{}
+	for _, c := range list {
+		clients[c.ID] = c
 	}
-	way, err := a.alertWayOf(ctx, q, s, client)
+	portalOf, err := a.portals(ctx, q)
 	if err != nil {
 		return err
 	}
-	known, err := q.ListAlerts(ctx, []int64{l.row.ID})
+	if err := a.withDays(ctx, q, ledgers); err != nil {
+		return err
+	}
+	known, err := alertsOf(ctx, q, ledgers)
 	if err != nil {
 		return err
 	}
-	if !l.row.AlertsReady {
-		tell = tellNone
+	for _, l := range ledgers {
+		client := clients[l.row.ClientID]
+		p, err := portalOf(client)
+		if err != nil {
+			return err
+		}
+		tell := tell
+		if !l.row.AlertsReady {
+			tell = tellNone
+		}
+		plan, err := a.planAlerts(l, known[l.row.ID], a.alertWay(s, client, p), tell)
+		if err != nil {
+			return err
+		}
+		if err := a.carryOut(ctx, q, l, client, plan); err != nil {
+			return err
+		}
 	}
-	p, err := a.planAlerts(l, known, way, tell)
-	if err != nil {
-		return err
-	}
+	return nil
+}
+
+func (a *App) carryOut(ctx context.Context, q *store.Queries, l *ledger, client store.Client, p alertPlan) error {
 	if !l.row.AlertsReady {
 		if err := q.SetAlertsReady(ctx, l.row.ID); err != nil {
 			return err
@@ -506,16 +537,18 @@ func (a *App) quietly(ctx context.Context, q *store.Queries, l *ledger, fn func(
 // be locked.
 func (a *App) inBulk(ctx context.Context, q *store.Queries, agreements []int64, fn func() error) error {
 	note := func(tell telling) error {
-		for _, id := range agreements {
-			l, err := loadLedger(ctx, q, id)
-			if err != nil {
-				return err
-			}
-			if err := a.noteAlerts(ctx, q, l, tell); err != nil {
-				return err
-			}
+		rows, err := q.ListAgreements(ctx, store.ListAgreementsParams{Ids: agreements})
+		if err != nil {
+			return err
 		}
-		return nil
+		ledgers, err := loadLedgers(ctx, q, rows)
+		if err != nil {
+			return err
+		}
+		return a.noteAll(ctx, q, ledgers, tell)
+	}
+	if len(agreements) == 0 {
+		return fn()
 	}
 	if err := note(tellAll); err != nil { // what time did before this
 		return err
@@ -588,7 +621,7 @@ func (a *App) lookFor(ctx context.Context, ids []int64) (faults []error, err err
 	if err := a.withDays(ctx, a.q, ledgers); err != nil {
 		return nil, err
 	}
-	known, err := a.alertsOf(ctx, ledgers)
+	known, err := alertsOf(ctx, a.q, ledgers)
 	if err != nil {
 		return nil, err
 	}
@@ -615,12 +648,12 @@ func (a *App) lookFor(ctx context.Context, ids []int64) (faults []error, err err
 	return faults, nil
 }
 
-func (a *App) alertsOf(ctx context.Context, ledgers []*ledger) (map[int64][]store.ListAlertsRow, error) {
+func alertsOf(ctx context.Context, q *store.Queries, ledgers []*ledger) (map[int64][]store.ListAlertsRow, error) {
 	ids, out := []int64{}, map[int64][]store.ListAlertsRow{}
 	for _, l := range ledgers {
 		ids = append(ids, l.row.ID)
 	}
-	rows, err := a.q.ListAlerts(ctx, ids)
+	rows, err := q.ListAlerts(ctx, ids)
 	for _, r := range rows {
 		out[r.HourAlert.AgreementID] = append(out[r.HourAlert.AgreementID], r)
 	}
@@ -716,7 +749,7 @@ func (a *App) clientAlerts(ctx context.Context, u User, cards []ClientCard, ledg
 	for _, c := range cards {
 		all = append(all, ledgers[c.ID]...)
 	}
-	known, err := a.alertsOf(ctx, all)
+	known, err := alertsOf(ctx, a.q, all)
 	if err != nil {
 		return out, states, err
 	}

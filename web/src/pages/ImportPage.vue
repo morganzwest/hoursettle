@@ -44,8 +44,8 @@ const path = (what: string, more: Record<string, string> = {}) =>
 const oldTime = computed(() => {
   const all = preview.value?.willBill ?? []
   const boxes: [string, string, typeof all][] = [
-    ['Some of this will be billed', 'It is billable, and from months that have finished but are not closed.', all.filter((b) => !b.prepaid)],
-    ['Some of this uses up prepaid hours', 'It is billable, and from months that have finished.', all.filter((b) => b.prepaid)],
+    ['Some of this will be billed', 'It is billable, and from months that have finished but are not closed. If it has been billed already, say so above.', all.filter((b) => !b.prepaid)],
+    ['Some of this uses up prepaid hours', 'It is billable, and from months that have finished. It comes off what they have bought, whichever day you choose above.', all.filter((b) => b.prepaid)],
   ]
   return boxes.filter(([, , list]) => list.length)
 })
@@ -219,9 +219,9 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         />
         <div v-for="[title, about, list] in oldTime" :key="title" class="rounded-lg border px-3 py-2">
           <p class="font-medium">{{ title }}</p>
-          <p class="text-muted-foreground">{{ about }} If it has been billed already, say so above.</p>
+          <p class="text-muted-foreground">{{ about }}</p>
           <ul class="mt-1">
-            <li v-for="b in list" :key="b.agreement" class="wrap-anywhere">{{ b.agreement }}: {{ words(b.minutes) }}, {{ b.from === b.to ? longMonth(b.from) : `${longMonth(b.from)} to ${longMonth(b.to)}` }}</li>
+            <li v-for="b in list" :key="b.id" class="wrap-anywhere">{{ b.agreement }}: {{ words(b.minutes) }}, {{ b.from === b.to ? longMonth(b.from) : `${longMonth(b.from)} to ${longMonth(b.to)}` }}</li>
           </ul>
         </div>
       </CardContent>

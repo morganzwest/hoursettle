@@ -83,7 +83,7 @@ func (a *App) clientTold(ctx context.Context, n *alertNow) (string, error) {
 		if k.Audience == forClient && k.State == alertWaiting && k.Period == n.row.Period {
 			who := n.client.ContactEmail
 			if n.client.ContactName != "" {
-				who = n.client.ContactName + " at " + n.client.Name
+				who = n.client.ContactName + " at " + n.client.Name + " (" + n.client.ContactEmail + ")"
 			}
 			on := billing.DateOf(k.DueAt.In(a.now().Location()))
 			return who + " will be emailed about these hours on " + on.Time().Format("Monday 2 January") + ". You can stop that on the client's page.", err

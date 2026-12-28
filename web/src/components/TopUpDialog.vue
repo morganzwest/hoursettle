@@ -81,7 +81,7 @@ const save = () =>
         <TextField v-model="form.hours" label="Hours" required />
         <TextField v-model="form.price" label="Price (£)" hint="Before tax. 0 drafts no invoice." inputmode="decimal" required />
         <FormField v-slot="{ id }" label="From"><DatePicker :id="id" v-model="form.from" :min="agreement.start" :max="agreement.end ?? undefined" /></FormField>
-        <FormField v-slot="{ id }" label="Use within" :hint="hint"><AppSelect :id="id" v-model="form.months" :options="lasting" /></FormField>
+        <FormField v-slot="{ id, hintId }" label="Use within" :hint="hint"><AppSelect :id="id" v-model="form.months" :aria-describedby="hintId" :options="lasting" /></FormField>
       </div>
       <p v-if="gone" class="text-over-text">These hours end before today, so they only cover work that was done by then.</p>
       <p v-if="over" class="text-muted-foreground">{{ words(over) }} over {{ over === 60 || over < 2 ? 'comes' : 'come' }} out of these first.</p>

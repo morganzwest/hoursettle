@@ -3252,7 +3252,9 @@ func (q *Queries) ListBlocks(ctx context.Context, ids []int64) ([]ListBlocksRow,
 }
 
 const listBookInvoices = `-- name: ListBookInvoices :many
-SELECT b.book_id, b.invoice_id, b.state, b.problem, b.remedy, b.add_client, b.attempts, b.next_at, b.asked_at, b.asked_contact, b.remote_id, b.seen, b.total_pence, b.our_pence, b.paid_pence, b.seen_at, i.number, i.buyer_name, i.status FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
+SELECT b.book_id, b.invoice_id, b.state, b.problem, b.remedy, b.add_client, b.attempts, b.next_at, b.asked_at, b.asked_contact, b.remote_id, b.seen, b.total_pence, b.our_pence, b.paid_pence, b.seen_at, i.number, i.buyer_name, i.status,
+    EXISTS (SELECT 1 FROM hour_blocks h WHERE h.invoice_id = i.id) AS top_up
+FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
 WHERE b.book_id = $1 AND CASE WHEN i.status = 'void' THEN b.state = 'sent' AND b.seen <> 'void'
     ELSE b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence END
 ORDER BY i.number DESC
@@ -3263,6 +3265,7 @@ type ListBookInvoicesRow struct {
 	Number      *int32
 	BuyerName   string
 	Status      string
+	TopUp       bool
 }
 
 // Those that are not there yet, and those that are not as they should be.
@@ -3295,6 +3298,7 @@ func (q *Queries) ListBookInvoices(ctx context.Context, bookID int64) ([]ListBoo
 			&i.Number,
 			&i.BuyerName,
 			&i.Status,
+			&i.TopUp,
 		); err != nil {
 			return nil, err
 		}
@@ -5734,6 +5738,31 @@ func (q *Queries) LockProject(ctx context.Context, id int64) (Project, error) {
 		&i.Active,
 	)
 	return i, err
+}
+
+const lockProjectsOf = `-- name: LockProjectsOf :many
+SELECT id FROM projects WHERE agreement_id = $1::bigint ORDER BY id FOR NO KEY UPDATE
+`
+
+// Before its agreement, as when time is imported.
+func (q *Queries) LockProjectsOf(ctx context.Context, agreementID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockProjectsOf, agreementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockSettings = `-- name: LockSettings :one

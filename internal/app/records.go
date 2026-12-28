@@ -296,6 +296,17 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 			if p.ClientID == nil || row.Agreement.ClientID != *p.ClientID {
 				return invalid("Choose an agreement that belongs to the project's client.")
 			}
+			// If another has taken over from it, or is about to, new time is for
+			// that one, and earlier time still finds this one.
+			for {
+				next, err := q.ReplacementOf(ctx, p.AgreementID)
+				if noRows(err) {
+					break
+				} else if err != nil {
+					return err
+				}
+				p.AgreementID = &next.ID
+			}
 		}
 		people := slices.Compact(slices.Sorted(slices.Values(p.MemberIDs)))
 		if id != 0 {

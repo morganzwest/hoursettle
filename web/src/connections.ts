@@ -38,7 +38,7 @@ export interface BookLine {
 }
 
 /** How an invoice stands in the accounts, or nothing if there is nothing to say. */
-export function bookLine(inv: Pick<Invoice, 'status' | 'totalPence'>, b: InvoiceBook, now = new Date()): BookLine | undefined {
+export function bookLine(inv: Pick<Invoice, 'status' | 'totalPence' | 'topUpMinutes'>, b: InvoiceBook, now = new Date()): BookLine | undefined {
   const line = (text: string, more = '', bad = false): BookLine => ({ text, more, bad })
   if (!b.service || inv.status === 'draft') return undefined
   switch (b.state) {
@@ -60,7 +60,7 @@ export function bookLine(inv: Pick<Invoice, 'status' | 'totalPence'>, b: Invoice
   if (b.seen === 'void') {
     return inv.status === 'paid'
       ? line(`Paid here, but voided or deleted in ${b.service}. If it was paid, put it back there. If not, mark it as not paid here, then void it.`, checked, true)
-      : line(`It has been voided or deleted in ${b.service}, but not here. Void it here too. If it is still owed, choose Draft again after that.`, checked, true)
+      : line(`It has been voided or deleted in ${b.service}, but not here. Void it here too. If it is still owed, ${inv.topUpMinutes ? 'top up again from the same date, as voiding it takes the hours back' : 'choose Draft again after that'}.`, checked, true)
   }
   const total = b.differs ? ` The total there is ${money(b.totalPence)}, and here it is ${money(inv.totalPence)}.` : ''
   if (b.seen === 'paid') return line(`Paid in ${b.service}${inv.status === 'issued' ? ', but marked as unpaid here' : ''}.${total}`, checked, b.differs)

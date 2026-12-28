@@ -259,7 +259,7 @@ const remove = () =>
         <ul class="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           <li v-for="b in shownBalances" :key="b.agreementId" class="min-w-0">
             <p class="flex justify-between gap-3">
-              <span class="truncate font-medium" :title="`${b.clientName}: ${b.agreementName}`">{{ b.clientName }}: {{ b.agreementName }}</span>
+              <span class="min-w-0 font-medium wrap-anywhere">{{ b.clientName }}: {{ b.agreementName }}</span>
               <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : b.kind === 'prepaid' ? (b.expires ? `by ${shortDate(b.expires)}` : 'prepaid') : 'estimate' }}</span>
             </p>
             <HoursBar :used="b.usedMinutes" :allowed="b.allowedMinutes" />

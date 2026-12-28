@@ -364,6 +364,7 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 	if err != nil {
 		return nil, err
 	}
+	after := succeeded(ledgers)
 	var out []PortalHours
 	for _, l := range ledgers {
 		today, through := a.today(), (*billing.Month)(nil)
@@ -394,9 +395,10 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 		if err != nil {
 			return nil, err
 		}
-		// An agreement that starts later has nothing to show yet, and prepaid
-		// hours have nothing left to show once theirs is over.
-		over := l.row.Kind == Prepaid && !l.inForce(a.today())
+		// An agreement that starts later has nothing to show yet. Once one is
+		// over, its prepaid hours are gone, and if another took over, that has
+		// what is left.
+		over := (l.row.Kind == Prepaid || after[l.row.ID]) && !l.inForce(a.today())
 		if ok && !over && !billing.DateOf(l.row.StartDate).After(a.today()) {
 			out = append(out, PortalHours{b, through})
 		}

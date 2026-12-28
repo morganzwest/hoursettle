@@ -185,6 +185,9 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		return 0, missing(err, "client")
 	}
 	if in.Replaces != nil {
+		if _, err := q.LockProjectsOf(ctx, *in.Replaces); err != nil {
+			return 0, err
+		}
 		before, err := a.endForNext(ctx, q, *in.Replaces, in)
 		if err != nil {
 			return 0, err
@@ -283,6 +286,9 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		}
 		before := row.Agreement.ReplacesID // which cannot change
 		if before != nil {                 // which was there first, so its ID is lower
+			if _, err := q.LockProjectsOf(ctx, id); err != nil {
+				return err
+			}
 			if _, err := q.LockAgreement(ctx, *before); err != nil {
 				return missing(err, "agreement")
 			}
@@ -293,6 +299,18 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		l, err := loadLedger(ctx, q, id)
 		if err != nil {
 			return err
+		}
+		for _, b := range l.blocks {
+			if b.invoice != nil && b.invoice.Status != Draft {
+				message := "Its hours have been invoiced, so it stays on record and cannot be deleted. Set an end date instead."
+				if before != nil {
+					message = "Its hours have been invoiced, so it stays on record and cannot be deleted. To go back to the old terms, add an agreement like the one before and move the projects to it."
+				}
+				return conflict("%s", message)
+			}
+			if err := a.removeBlock(ctx, q, l, b); err != nil {
+				return err
+			}
 		}
 		var moved int
 		if before != nil {
@@ -588,7 +606,7 @@ func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end
 	next, err := q.ReplacementOf(ctx, &l.row.ID)
 	if err == nil {
 		if from := billing.DateOf(next.StartDate); end == nil || !end.Before(from) {
-			return conflict("%s takes over on %s, so this has to end before then. If that one has not been used, deleting it lets this carry on.", next.Name, formatDate(from))
+			return conflict("%s takes over on %s, so this has to end before then. Unless that one has been used or invoiced, deleting it lets this carry on.", next.Name, formatDate(from))
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -688,6 +706,8 @@ type AgreementSummary struct {
 	FixedFee     *billing.Pence   `json:"fixedFeePence"`
 	Estimate     *billing.Minutes `json:"estimateMinutes"`
 	Terms        []Terms          `json:"terms"`
+	// Succeeded is whether another has taken over from it. Only in the list.
+	Succeeded bool `json:"succeeded,omitempty"`
 }
 
 func (l *ledger) summary() AgreementSummary {
@@ -718,11 +738,24 @@ type AgreementDetail struct {
 // Agreements lists every agreement's settings.
 func (a *App) Agreements(ctx context.Context) ([]AgreementSummary, error) {
 	ledgers, err := a.ledgers(ctx, nil)
-	out := []AgreementSummary{}
+	after, out := succeeded(ledgers), []AgreementSummary{}
 	for _, l := range ledgers {
-		out = append(out, l.summary())
+		s := l.summary()
+		s.Succeeded = after[s.ID]
+		out = append(out, s)
 	}
 	return out, err
+}
+
+// succeeded returns the agreements that another of them took over from.
+func succeeded(ledgers []*ledger) map[int64]bool {
+	out := map[int64]bool{}
+	for _, l := range ledgers {
+		if l.row.ReplacesID != nil {
+			out[*l.row.ReplacesID] = true
+		}
+	}
+	return out
 }
 
 // ledgers loads every agreement with the given clients, or with any client if

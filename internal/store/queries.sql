@@ -1012,6 +1012,10 @@ SELECT coalesce(-sum(l.amount_pence), 0)::bigint FROM invoice_lines l
 WHERE l.kind = 'discount' AND l.invoice_id IN (SELECT p.invoice_id FROM invoice_parts p
     WHERE p.agreement_id = $1 AND p.live AND p.month BETWEEN sqlc.arg(first)::date AND sqlc.arg(last)::date);
 
+-- Before its agreement, as when time is imported.
+-- name: LockProjectsOf :many
+SELECT id FROM projects WHERE agreement_id = sqlc.arg(agreement_id)::bigint ORDER BY id FOR NO KEY UPDATE;
+
 -- name: MoveProjects :many
 UPDATE projects SET agreement_id = sqlc.arg(new_id)::bigint WHERE agreement_id = sqlc.arg(old_id)::bigint RETURNING id;
 
@@ -1361,7 +1365,9 @@ ORDER BY b.invoice_id;
 
 -- Those that are not there yet, and those that are not as they should be.
 -- name: ListBookInvoices :many
-SELECT sqlc.embed(b), i.number, i.buyer_name, i.status FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
+SELECT sqlc.embed(b), i.number, i.buyer_name, i.status,
+    EXISTS (SELECT 1 FROM hour_blocks h WHERE h.invoice_id = i.id) AS top_up
+FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
 WHERE b.book_id = $1 AND CASE WHEN i.status = 'void' THEN b.state = 'sent' AND b.seen <> 'void'
     ELSE b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence END
 ORDER BY i.number DESC;

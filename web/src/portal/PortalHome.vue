@@ -50,7 +50,8 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
               <p class="mb-0.5 flex flex-wrap justify-between gap-x-3"><span class="font-medium">{{ h.agreementName }}</span><span class="text-muted-foreground">{{ h.last ? `For the period to the end of ${monthName(h.last)}` : h.kind === 'prepaid' ? 'Prepaid' : 'Estimate' }}</span></p>
               <HoursBar :used="h.usedMinutes" :allowed="h.allowedMinutes" />
               <p v-if="h.expires" class="mt-1 text-xs text-muted-foreground">{{ words(h.expiringMinutes!) }} to use by {{ longDate(h.expires) }}.</p>
-              <p v-if="h.through && h.usedMinutes" class="mt-1 text-xs text-muted-foreground">Work is counted to the end of {{ longMonth(h.through) }}.</p>
+              <p v-if="h.through" class="mt-1 text-xs text-muted-foreground">Work is counted to the end of {{ longMonth(h.through) }}.</p>
+              <p v-else-if="!home.view.openMonths" class="mt-1 text-xs text-muted-foreground">Work is not counted until its month is closed.</p>
             </li>
           </ul>
         </CardContent>

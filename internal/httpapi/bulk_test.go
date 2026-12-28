@@ -72,7 +72,7 @@ func TestOldTimeUsesPrepaidHours(t *testing.T) {
 	w.expect("left", left(), 3000)
 
 	file := timeFile("06/01/2026,Priya,Harbour,Website,20,One", "04/02/2026,Priya,Harbour,Website,20,Two", "04/03/2026,Priya,Harbour,Website,4,Three", "05/03/2026,Priya,Harbour,Website,4,Four")
-	w.expect("will use", at(priya.upload("time", file, "", 200), "willBill"), []obj{{"agreement": "Harbour, Support", "from": "2026-01", "to": "2026-03", "minutes": 2880, "prepaid": true}})
+	w.expect("will use", at(priya.upload("time", file, "", 200), "willBill"), []obj{{"id": json.RawMessage(agreement), "agreement": "Harbour, Support", "from": "2026-01", "to": "2026-03", "minutes": 2880, "prepaid": true}})
 	priya.saveFile("time", file, "")
 	w.expect("used", left(), 120)
 	w.expect("by month", at(priya.get(page), "prepaid", "months", 2, "usedMinutes"), 1200)
@@ -158,4 +158,118 @@ func TestTopUpsInTheAccounts(t *testing.T) {
 			t.Errorf("the hours are still there: %s", str(after))
 		}
 	})
+}
+
+// A key could otherwise have a client's hours sent to an address of its own.
+func TestAKeyCannotRedirectAlerts(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	k := priya.key("Contacts", "clients:change")
+	agreement, project := harbour(priya, obj{"kind": "monthly"})
+	client := clientOf(priya, agreement)
+	page := "/api/clients/" + client
+	priya.change(client, obj{"contactEmail": "rosa@harbour.example"})
+	smtp := priya.mail(obj{"staffAlerts": false, "clientAlerts": true})
+	w.alerts(smtp)
+	priya.call("POST", "/api/time", entry(project, "2026-02-03", 560), 200)
+	w.alerts(smtp)
+	w.expect("on its way", len(at(priya.get(page), "alerts").([]any)), 1)
+	k.call("PATCH", "/v1/clients/"+client, obj{"contactName": "Rosa"}, 204)
+	w.expect("still", len(at(priya.get(page), "alerts").([]any)), 1)
+	k.call("PATCH", "/v1/clients/"+client, obj{"contactEmail": "somebody@else.example"}, 204)
+	w.expect("paused", at(priya.get(page), "alertsPaused"), true)
+	w.travel("2026-02-05")
+	w.expect("nothing went", w.alerts(smtp), []string{})
+
+	// Nor by giving an address to a client who has only one for invoices.
+	priya.change(client, obj{"contactEmail": "", "invoiceEmail": "accounts@harbour.example", "alertsPaused": false})
+	k.call("PATCH", "/v1/clients/"+client, obj{"contactEmail": "somebody@else.example"}, 204)
+	w.expect("paused again", at(priya.get(page), "alertsPaused"), true)
+}
+
+// What was billed already is the hours that a client bought, so they are used
+// up by old time whichever day is chosen.
+func TestBilledAlreadyAndPrepaidHours(t *testing.T) {
+	w := newWorld(t, "2026-04-15")
+	priya := w.admin()
+	agreement, _ := prepaid(priya, nil)
+	other := priya.add("/api/clients", obj{"name": "Northfold"})
+	harbour2(priya, other)
+	file := timeFile("04/02/2026,Priya,Harbour,Website,20,One", "04/02/2026,Priya,Northfold,Website,5,Two")
+	out := priya.saveFile("time", file, "billedTo=2026-03-31")
+	w.expect("uses them up", at(out, "willBill"), []obj{{"id": json.RawMessage(agreement), "agreement": "Harbour, Support", "from": "2026-02", "to": "2026-02", "minutes": 1200, "prepaid": true}})
+	w.expect("used", at(priya.get("/api/agreements/"+agreement), "balance", "usedMinutes"), 1200)
+	billable := map[string]any{}
+	for _, e := range priya.times("2026-02-01", "2026-02-28") {
+		billable[at(e, "clientName").(string)] = at(e, "billable")
+	}
+	w.expect("billable", billable, obj{"Harbour": true, "Northfold": false})
+}
+
+// Projects go on whichever agreement took over.
+func TestProjectsFollowAReplacement(t *testing.T) {
+	w := newWorld(t, "2026-02-16")
+	priya := w.admin()
+	old, project := harbour(priya, obj{"kind": "monthly"})
+	client := json.RawMessage(clientOf(priya, old))
+	next := obj{
+		"clientId": client, "name": "Support 2027", "kind": "prepaid", "start": "2026-03-01", "terms": obj{},
+		"block": obj{"minutes": 3000, "pricePence": 1000_00}, "replaces": json.RawMessage(old),
+	}
+	added := priya.add("/api/agreements", next)
+	on := func(project string) string {
+		for _, p := range priya.get("/api/projects").([]any) {
+			if str(at(p, "id")) == project || at(p, "name") == project {
+				return str(at(p, "agreementId"))
+			}
+		}
+		return ""
+	}
+	app := priya.add("/api/projects", obj{"name": "App", "clientId": client, "agreementId": json.RawMessage(old)})
+	w.expect("typed in", on(app), added)
+	priya.saveFile("projects", "Client,Project,Agreement\nHarbour,Imported,Support\n", "")
+	w.expect("imported by the old name", on("Imported"), added)
+	priya.call("POST", "/api/time", entry(app, "2026-02-16", 60), 200)
+	w.expect("time before it is for the old one", at(priya.get("/api/agreements/"+old), "usedMinutes"), 60)
+
+	// Its draft invoice does not keep it from being undone.
+	w.expect("drafted", len(priya.get("/api/invoices").([]any)), 1)
+	priya.call("DELETE", "/api/agreements/"+added, nil, 204)
+	w.expect("no draft", len(priya.get("/api/invoices").([]any)), 0)
+	w.expect("back", on(project), old)
+
+	// Once it is invoiced, it stays, and says what to do.
+	added = priya.add("/api/agreements", next)
+	invoice := "/api/invoices/" + str(at(priya.get("/api/agreements/"+added), "prepaid", "blocks", 0, "invoice", "id"))
+	priya.call("POST", invoice+"/issue", obj{"revision": 0}, 204)
+	priya.call("PUT", invoice+"/status", obj{"status": "void"}, 204)
+	if text := str(priya.call("DELETE", "/api/agreements/"+added, nil, 409)); !strings.Contains(text, "add an agreement like the one before") {
+		t.Errorf("got %s", text)
+	}
+}
+
+// Time logged after a later top-up was added is not news when that begins.
+func TestTimeBeforeALaterTopUpBegins(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := prepaid(priya, obj{"minutes": 600, "pricePence": 0})
+	page := "/api/agreements/" + agreement
+	smtp := priya.mail(obj{"staffAlerts": true})
+	w.alerts(smtp)
+	priya.call("POST", page+"/top-ups", obj{"minutes": 600, "pricePence": 0, "from": "2026-02-09", "latest": at(priya.get(page), "prepaid", "latest")}, 204)
+	priya.call("POST", "/api/time", entry(project, "2026-02-03", 1100), 200)
+	w.expect("over", w.alerts(smtp), []string{"Harbour, Support: 8 hours 20 minutes over"})
+	w.travel("2026-02-09")
+	w.expect("not when it begins", w.alerts(smtp), []string{})
+}
+
+// The hours of the agreement that is closest to its end are what matters.
+func TestAClientWithSeveralAgreements(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, project := prepaid(priya, obj{"minutes": 600})
+	harbour2(priya, clientOf(priya, agreement)) // 30 hours
+	priya.call("POST", "/api/time", entry(project, "2026-02-03", 720), 200)
+	c := priya.get("/api/clients").([]any)[0]
+	w.expect("over on one", []any{at(c, "usedMinutes"), at(c, "allowedMinutes"), at(c, "limits")}, []any{720, 600, 2})
 }

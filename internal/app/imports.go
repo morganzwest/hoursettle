@@ -101,6 +101,7 @@ type ImportRow struct {
 
 // ImportBill warns that old time would still be billed.
 type ImportBill struct {
+	ID        int64           `json:"id"` // of the agreement, as two can have one name
 	Agreement string          `json:"agreement"`
 	Minutes   billing.Minutes `json:"minutes"`
 	From      billing.Month   `json:"from"`
@@ -396,7 +397,7 @@ func (a *App) Import(ctx context.Context, u User, raw []byte, o ImportOptions) (
 		}
 		return a.record(ctx, q, area, "Imported %s from %s", what, o.File)
 	})
-	return *r.out, busy(err)
+	return *r.out, err
 }
 
 // busy turns two transactions that waited for each other into something to try
@@ -567,10 +568,10 @@ func (a *App) planProjects(ctx context.Context, q *store.Queries, r *reading, ro
 		return nil, err
 	}
 	// New work is for the agreement that took over, which often has the same name.
-	replaced := map[int64]bool{}
+	after := map[int64]store.Agreement{}
 	for _, g := range agreements {
 		if g.Agreement.ReplacesID != nil {
-			replaced[*g.Agreement.ReplacesID] = true
+			after[*g.Agreement.ReplacesID] = g.Agreement
 		}
 	}
 	r.out.Columns = []string{"Client", "Project", "Agreement", "People"}
@@ -601,8 +602,14 @@ rows:
 		if name := r.cell(row, "agreement"); name != "" {
 			var found []store.Agreement
 			for _, g := range agreements {
-				if client != nil && g.Agreement.ClientID == client.ID && same(g.Agreement.Name, name) && !replaced[g.Agreement.ID] {
-					found = append(found, g.Agreement)
+				if client != nil && g.Agreement.ClientID == client.ID && same(g.Agreement.Name, name) {
+					now := g.Agreement
+					for next, ok := after[now.ID]; ok; next, ok = after[now.ID] {
+						now = next
+					}
+					if !slices.ContainsFunc(found, func(f store.Agreement) bool { return f.ID == now.ID }) {
+						found = append(found, now)
+					}
 				}
 			}
 			if len(found) != 1 {
@@ -1074,7 +1081,8 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 				note = "The project has no agreement"
 			}
 			switch {
-			case o.BilledTo != nil && !l.day.After(*o.BilledTo):
+			// Hours that were bought are used up by it all the same.
+			case o.BilledTo != nil && !l.day.After(*o.BilledTo) && (err != nil || ledger.row.Kind != Prepaid):
 				l.billable, l.note = false, joinNotes(l.note, "Already billed")
 			case err != nil:
 				r.out.Unbillable++
@@ -1086,7 +1094,7 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 			case ledger.row.Kind != Fixed && l.day.In().Before(a.today().In()):
 				b := bills[ledger.row.ID]
 				if b == nil {
-					b = &ImportBill{Agreement: ledger.String(), From: l.day.In(), To: l.day.In(), Prepaid: ledger.row.Kind == Prepaid}
+					b = &ImportBill{ID: ledger.row.ID, Agreement: ledger.String(), From: l.day.In(), To: l.day.In(), Prepaid: ledger.row.Kind == Prepaid}
 					bills[ledger.row.ID] = b
 				}
 				b.Minutes += l.minutes
@@ -1128,7 +1136,9 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 	for _, b := range bills {
 		r.out.WillBill = append(r.out.WillBill, *b)
 	}
-	slices.SortFunc(r.out.WillBill, func(a, b ImportBill) int { return strings.Compare(a.Agreement, b.Agreement) })
+	slices.SortFunc(r.out.WillBill, func(a, b ImportBill) int {
+		return cmp.Or(strings.Compare(a.Agreement, b.Agreement), cmp.Compare(a.ID, b.ID))
+	})
 	return add, keep, nil
 }
 

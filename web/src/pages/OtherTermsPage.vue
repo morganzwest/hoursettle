@@ -17,7 +17,7 @@ import PageHeader from '../components/PageHeader.vue'
 import { agreedTerms, difference, kinds, readTerms, typed, type TermsForm } from '../components/terms'
 import TermsDialog from '../components/TermsDialog.vue'
 import TermsFields from '../components/TermsFields.vue'
-import { addDays, clock, describeKind, longDate, longMonth, money, monthRange, short, today } from '../format'
+import { addDays, clock, describeKind, longDate, longMonth, money, monthRange, short, today, words } from '../format'
 import { can } from '../session'
 import type { OtherTerms, Replay, ReplaySide } from '../types'
 
@@ -200,10 +200,10 @@ const starting = ref(false)
         <CardHeader><CardTitle>Month by month</CardTitle></CardHeader>
         <CardContent>
           <Table>
-            <TableHeader><TableRow><TableHead>Month</TableHead><TableHead class="text-right">Hours</TableHead><TableHead class="text-right">As agreed</TableHead><TableHead class="text-right">Other terms</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead>Month</TableHead><TableHead class="text-right max-sm:hidden">Hours</TableHead><TableHead class="text-right">As agreed</TableHead><TableHead class="text-right">Other terms</TableHead></TableRow></TableHeader>
             <TableBody>
               <TableRow v-for="(m, i) in sides.agreed.months" :key="m.month">
-                <TableCell class="max-sm:whitespace-normal">{{ longMonth(m.month) }}</TableCell><TableCell class="text-right">{{ short(m.usedMinutes) }}</TableCell>
+                <TableCell class="max-sm:whitespace-normal">{{ longMonth(m.month) }}<span class="block text-xs text-muted-foreground sm:hidden">{{ words(m.usedMinutes) }}</span></TableCell><TableCell class="text-right max-sm:hidden">{{ short(m.usedMinutes) }}</TableCell>
                 <TableCell class="text-right">{{ money(m.feePence + m.extraPence) }}</TableCell>
                 <TableCell class="text-right">{{ money(sides.other.months[i]!.feePence + sides.other.months[i]!.extraPence) }}</TableCell>
               </TableRow>

@@ -26,8 +26,8 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
         <TableHead class="max-lg:hidden">Looked after by</TableHead>
         <TableHead>Hours now</TableHead>
         <TableHead class="max-md:hidden">Attention</TableHead>
-        <TableHead class="max-md:hidden" :class="{ 'xl:max-2xl:hidden': !contacts }">Last worked</TableHead>
-        <TableHead v-if="money" class="text-right max-md:hidden">Monthly fees</TableHead>
+        <TableHead :class="contacts ? 'max-xl:hidden' : 'max-2xl:hidden'">Last worked</TableHead>
+        <TableHead v-if="money" class="text-right max-lg:hidden">Monthly fees</TableHead>
       </TableRow>
     </TableHeader>
     <TableBody>
@@ -39,17 +39,18 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
         <TableCell v-if="contacts" class="max-w-56 truncate text-muted-foreground max-xl:hidden">{{ c.contactName }}</TableCell>
         <TableCell class="max-lg:hidden" @click.stop>
           <OwnerSelect v-if="team && assigned(c)" :client="c" :assigned="assigned(c)!" :team="team" @changed="emit('changed')" />
-          <span v-else class="block max-w-56 truncate" :class="{ 'text-muted-foreground': !owners(c) }" :title="c.teams.map((t) => `${t.name}: ${t.ownerName || 'nobody yet'}`).join('\n')">
+          <span v-else class="block max-w-56 whitespace-normal" :class="{ 'text-muted-foreground': !owners(c) }" :title="c.teams.map((t) => `${t.name}: ${t.ownerName || 'nobody yet'}`).join('\n')">
             {{ owners(c) || c.teams.map((t) => t.name).join(', ') || 'No team yet' }}
           </span>
         </TableCell>
         <TableCell>
           <HoursBar v-if="c.limited" :used="c.usedMinutes" :allowed="c.allowedMinutes" compact />
-          <span v-else class="text-xs text-muted-foreground">{{ c.agreements ? 'No set hours' : '' }}</span>
+          <span v-if="c.limits > 1" class="block text-xs text-muted-foreground">and {{ c.limits - 1 }} more</span>
+          <span v-if="!c.limited" class="text-xs text-muted-foreground">{{ c.agreements ? 'No set hours' : '' }}</span>
         </TableCell>
         <TableCell class="max-md:hidden"><ClientFlags :flags="c.flags" /></TableCell>
-        <TableCell class="text-muted-foreground max-md:hidden" :class="{ 'xl:max-2xl:hidden': !contacts }">{{ c.lastWorkedOn ? shortDate(c.lastWorkedOn) : 'Not yet' }}</TableCell>
-        <TableCell v-if="money" class="text-right max-md:hidden" :class="{ 'text-muted-foreground': !c.monthlyValuePence }">{{ c.monthlyValuePence ? roughMoney(c.monthlyValuePence) : 'None' }}</TableCell>
+        <TableCell class="text-muted-foreground" :class="contacts ? 'max-xl:hidden' : 'max-2xl:hidden'">{{ c.lastWorkedOn ? shortDate(c.lastWorkedOn) : 'Not yet' }}</TableCell>
+        <TableCell v-if="money" class="text-right max-lg:hidden" :class="{ 'text-muted-foreground': !c.monthlyValuePence }">{{ c.monthlyValuePence ? roughMoney(c.monthlyValuePence) : 'None' }}</TableCell>
       </TableRow>
     </TableBody>
   </Table>

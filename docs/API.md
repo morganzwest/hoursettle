@@ -35,7 +35,7 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/clients` | Every client |
 | `GET /v1/clients/{id}` | One client |
 | `POST /v1/clients` | Adds one: `name`, and if you like `contactName`, `contactEmail`, `address`. Invoices go to `contactEmail` until a person enters another address. |
-| `PATCH /v1/clients/{id}` | Changes those, or `active`. If the client has no email address yet, a person has to enter the first one. If you change it, invoices still go to the old one, until a person changes that. |
+| `PATCH /v1/clients/{id}` | Changes those, or `active`. If the client has no email address yet, a person has to enter the first one. If you change it, invoices still go to the old one, until a person changes that, and alerts about hours to the client are paused until a person turns them on again. |
 | `GET /v1/projects` | Every project |
 | `GET /v1/projects/{id}` | One project |
 | `POST /v1/projects` | Adds one: `name`, and if you like `clientId` and `peopleIds`. A person chooses what it is billed under. |

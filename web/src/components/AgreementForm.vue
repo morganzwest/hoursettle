@@ -5,7 +5,7 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, useAction } from '../api'
-import { addDays, longDate, money, parseMoney, parseTime, today, words } from '../format'
+import { addDays, lastsUntil, longDate, money, parseMoney, parseTime, today, words } from '../format'
 import type { Ending, OtherTerms } from '../types'
 import AppSelect from './AppSelect.vue'
 import DatePicker from './DatePicker.vue'
@@ -34,6 +34,15 @@ const form = reactive<TermsForm & { name: string; start: string; end: string; pr
   months: null,
 })
 const prepaid = computed(() => form.kind === 'prepaid')
+/** Prepaid hours start to run out at once, so not from the first of the month. */
+const first = today().slice(0, 8) + '01'
+watch(prepaid, (now) => {
+  if (!props.replaces && form.start === (now ? first : today())) form.start = now ? today() : first
+})
+const until = computed(() => {
+  const last = form.months ? lastsUntil(form.start, form.months) : ''
+  return last ? `Until ${longDate(form.end && form.end < last ? form.end : last)}.` : undefined
+})
 const { busy, error, run } = useAction()
 /** The old one's last day, and whether it had one by then anyway. */
 const lastDay = computed(() => addDays(form.start, -1))
@@ -98,7 +107,7 @@ const submit = () =>
       <template v-if="prepaid">
         <TextField v-model="form.hours" label="Hours" required />
         <TextField v-model="form.price" label="Price (£)" hint="Before tax. 0 drafts no invoice." inputmode="decimal" required />
-        <FormField v-slot="{ id }" label="Use within"><AppSelect :id="id" v-model="form.months" :options="lasting" /></FormField>
+        <FormField v-slot="{ id, hintId }" label="Use within" :hint="until"><AppSelect :id="id" v-model="form.months" :aria-describedby="hintId" :options="lasting" /></FormField>
       </template>
       <TermsFields v-else v-model="form" />
     </div>

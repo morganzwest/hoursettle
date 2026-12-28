@@ -147,9 +147,11 @@ export interface ClientCard extends Client {
   teams: ClientTeam[]
   projects: number
   agreements: number
+  /** Those of the agreement that is closest to running out, or furthest over. */
   allowedMinutes: number
   usedMinutes: number
-  /** There are hours to run out of. */
+  /** How many agreements have hours to run out of. */
+  limits: number
   limited: boolean
   flags: Flag[]
   lastWorkedOn: string | null
@@ -303,6 +305,8 @@ export interface Agreement {
   fixedFeePence: number | null
   estimateMinutes: number | null
   terms: Terms[]
+  /** Another has taken over from it. Only in the list. */
+  succeeded?: boolean
 }
 
 export interface MonthLine {
@@ -845,7 +849,7 @@ export interface ImportPreview {
   /** Lines of time that can no longer be billed. */
   unbillable: number
   /** From months that have finished. Prepaid is for time taken from hours they have bought. */
-  willBill: { agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
+  willBill: { id: number; agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number

@@ -103,7 +103,13 @@ const ending = computed(() => {
   return left < 0 ? `They are ${words(-left)} over now. To be paid for that, top up from a date before the end.` : 'No hours are left now.'
 })
 /** Whether it can be deleted, as far as this page can tell. */
-const unused = computed(() => !(a.value!.replaces && a.value!.replacedBy) && !a.value!.canReopen && !a.value!.usedMinutes && !a.value!.invoice && !a.value!.prepaid?.blocks.some((b) => b.invoice))
+const unused = computed(() => !(a.value!.replaces && a.value!.replacedBy) && !a.value!.canReopen && !a.value!.usedMinutes && !a.value!.invoice && !a.value!.prepaid?.blocks.some((b) => b.invoice?.number))
+const deletes = computed(() => {
+  const draft = a.value!.prepaid?.blocks.some((b) => b.invoice) ? ' The draft invoice for its hours is deleted too.' : ''
+  return a.value!.replaces
+    ? `It has never been used.${draft} ${a.value!.replaces}, which it took over from, carries on as before and gets the projects back. This cannot be undone.`
+    : `It has never been used, so nothing else is affected.${draft} This cannot be undone.`
+})
 const remove = async () => {
   await api.delete(path)
   await router.push(`/clients/${a.value!.clientId}?tab=retainers`)
@@ -152,7 +158,7 @@ const remove = async () => {
           <CardDescription v-if="measured || w.billedMinutes">{{ result(w) }}</CardDescription>
         </CardHeader>
         <CardContent v-if="heading(w)"><ForecastLine :of="heading(w)!" full class="rounded-lg bg-muted/60 px-3 py-2" /></CardContent>
-        <CardContent class="grid items-start gap-x-10 gap-y-6" :class="{ 'md:grid-cols-2': measured }">
+        <CardContent class="grid items-start gap-x-10 gap-y-6" :class="{ 'xl:grid-cols-2': measured }">
           <SettlementChart v-if="measured" :window="w" />
           <div class="min-w-0">
             <Table>
@@ -173,7 +179,7 @@ const remove = async () => {
                   <TableCell v-if="measured" class="text-right">
                     <template v-if="m.closed || !can('billing')">{{ short(m.allowedMinutes) }}</template>
                     <Button v-else variant="ghost" size="xs" class="-mr-2" :aria-label="`Change the hours allowed in ${monthName(m.month)}, now ${short(m.allowedMinutes)}`" @click="open('allowance', m)">
-                      <PencilIcon class="text-muted-foreground" /><span class="text-sm font-normal">{{ short(m.allowedMinutes) }}{{ a.overrides[m.month] === undefined ? '' : '*' }}</span>
+                      <PencilIcon class="text-muted-foreground max-sm:hidden" /><span class="text-sm font-normal max-sm:underline max-sm:decoration-dotted max-sm:underline-offset-4">{{ short(m.allowedMinutes) }}{{ a.overrides[m.month] === undefined ? '' : '*' }}</span>
                     </Button>
                   </TableCell>
                   <TableCell class="text-right">{{ short(m.usedMinutes) }}</TableCell>
@@ -233,6 +239,6 @@ const remove = async () => {
       :confirm="`Reopen ${monthName(lastClosed)}`"
       :action="reopen"
     />
-    <ConfirmDialog v-model:open="deleting" title="Delete this agreement?" :description="a.replaces ? `It has never been used. ${a.replaces}, which it took over from, carries on as before and gets the projects back. This cannot be undone.` : 'It has never been used, so nothing else is affected. This cannot be undone.'" confirm="Delete agreement" destructive :action="remove" />
+    <ConfirmDialog v-model:open="deleting" title="Delete this agreement?" :description="deletes" confirm="Delete agreement" destructive :action="remove" />
   </template>
 </template>
