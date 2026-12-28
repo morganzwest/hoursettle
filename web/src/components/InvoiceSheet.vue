@@ -25,7 +25,7 @@ const hours = computed(() => props.inv.parts.flatMap((p) => {
   return { part: p, s: p.statement, heading: props.inv.parts.length > 1 ? `${partLabel(p)}: ${heading[0]!.toLowerCase()}${heading.slice(1)}` : heading }
 }))
 const sum = (s: Statement, key: 'allowedMinutes' | 'usedMinutes') => s.months.reduce((n, m) => n + m[key], 0)
-const owed = computed(() => props.inv.status === 'draft' || props.inv.status === 'issued')
+const owed = computed(() => props.inv.status === 'draft' || (props.inv.status === 'issued' && !props.inv.arriving))
 </script>
 
 <template>

@@ -64,7 +64,7 @@ It works if:
 37. An invoice arrives approved and awaiting payment, with the same number, dates, reference, lines, tax and total. If the total there is different, by even a penny, Hoursettle says so.
 38. **An invoice is never created twice.** Hoursettle looks for the number there first. If it finds the same invoice (client, dates and total), it uses that one. If it finds a different one, it stops and says so. If a request ends without a clear answer, it does not send again. It looks until it finds the invoice, and only after seven minutes without it, when the first request can no longer succeed, does it send again.
 39. A client is matched to a contact there with the same name, once, and remembered. If there is none, the invoice waits, and a manager chooses a contact from those there, or adds the client. Whatever else waits for the same client goes too. That choice can be changed for later invoices, also from a draft, a void one, or one that stopped. Hoursettle never changes a contact that exists.
-40. Every hour, and when somebody asks, Hoursettle checks what has been paid. When an invoice becomes paid there, it becomes paid here, on the same date, and its reminders stop. If that payment is later removed, it becomes unpaid again.
+40. Every hour, and when somebody asks, Hoursettle checks what has been paid. When an invoice becomes paid there, it becomes paid here, on the same date, and its reminders stop. If that payment is later removed, it becomes unpaid again, unless it was paid online.
 41. Only a change there changes anything here. If a manager marks an invoice as paid or not paid here, that stays until something new happens there. Hoursettle never records a payment there, and says so when the two differ.
 42. Part payments do not change an invoice. It stays unpaid, and says "£400.00 of £1,200.00 is paid in Xero". Its reminders stop, because they would ask for all of it. So they do if it is marked as not paid here while part of it is paid there.
 43. No reminder goes out about an invoice in Xero or QuickBooks unless its payments were checked in the last day. It waits, and the page says why.
@@ -75,7 +75,7 @@ It works if:
 
 ### All of them
 
-48. `HOURSETTLE_CONNECTIONS=off` stops webhooks and accounting, whatever the settings say, and nothing waits to be sent later. It is for test copies and restored backups.
+48. `HOURSETTLE_CONNECTIONS=off` stops webhooks, accounting and [online payment](clients-and-money.md), whatever the settings say, and nothing waits to be sent later. It is for test copies and restored backups.
 
 ## Left out
 

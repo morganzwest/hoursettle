@@ -67,6 +67,7 @@ const remove = async () => {
                 <component :is="b.invoice?.status === 'void' ? 's' : 'span'">{{ mediumDate(b.from) }}</component>
                 <Badge v-if="b.later && b.invoice?.status !== 'void'" variant="outline" class="ml-1.5">Not yet</Badge>
                 <p v-if="b.until && b.invoice?.status !== 'void'" class="text-xs text-muted-foreground md:hidden">Use by {{ mediumDate(b.until) }}</p>
+                <p v-if="b.expiredMinutes && b.invoice?.status !== 'void'" class="text-xs text-muted-foreground sm:hidden">{{ short(b.expiredMinutes) }} expired</p>
                 <component :is="b.invoice?.status === 'void' ? 's' : 'p'" class="block text-xs text-muted-foreground sm:hidden">{{ b.pricePence ? money(b.pricePence) : 'No charge' }}</component>
                 <RouterLink v-if="b.invoice" :to="`/invoices/${b.invoice.id}`" class="mt-1 inline-flex items-center gap-1.5 hover:underline sm:hidden" :aria-label="b.invoice.number ? undefined : 'See the draft invoice'">
                   <template v-if="b.invoice.number">{{ invoiceNumber(b.invoice.number) }}</template><InvoiceStatus :invoice="b.invoice" />
@@ -74,7 +75,7 @@ const remove = async () => {
               </TableCell>
               <TableCell class="text-right align-top"><component :is="b.invoice?.status === 'void' ? 's' : 'span'">{{ short(b.minutes) }}</component></TableCell>
               <TableCell class="text-right align-top">
-                <template v-if="b.invoice?.status !== 'void'">{{ short(b.leftMinutes) }}<p v-if="b.expiredMinutes" class="text-xs text-muted-foreground">{{ short(b.expiredMinutes) }} expired</p></template>
+                <template v-if="b.invoice?.status !== 'void'">{{ short(b.leftMinutes) }}<p v-if="b.expiredMinutes" class="text-xs text-muted-foreground max-sm:hidden">{{ short(b.expiredMinutes) }} expired</p></template>
               </TableCell>
               <TableCell class="align-top max-md:hidden">{{ b.invoice?.status === 'void' ? '' : b.until ? mediumDate(b.until) : 'No limit' }}</TableCell>
               <TableCell class="text-right align-top max-sm:hidden"><component :is="b.invoice?.status === 'void' ? 's' : 'span'">{{ money(b.pricePence) }}</component></TableCell>

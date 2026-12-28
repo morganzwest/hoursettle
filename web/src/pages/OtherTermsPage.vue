@@ -105,6 +105,7 @@ const rows = computed(() => {
     row('Hours charged on top', (s) => hours(s.billedMinutes, s.extraPence)),
     ...(a.absorbedMinutes || b.absorbedMinutes ? [row('Over, and not billed', (s) => hours(s.absorbedMinutes))] : []),
     ...(a.expiredMinutes || b.expiredMinutes ? [row('Unused, and expired', (s) => hours(s.expiredMinutes))] : []),
+    ...(a.carriedMinutes || b.carriedMinutes ? [row('Unused, and carried on', (s) => hours(s.carriedMinutes))] : []),
     row('Total before tax', (s) => money(s.totalPence)),
     row('For each hour worked', (s) => (s.perHourPence === null ? '' : money(s.perHourPence))),
   ]
@@ -116,10 +117,10 @@ const notes = computed(() => {
   const out: string[] = []
   if (charged) {
     const when = charged.to === to ? 'They were' : `Up to ${longMonth(charged.to)} they were`
-    out.push(`${when} charged ${money(charged.billedPence)}. That is ${by(charged.billedPence - charged.agreedPence)} than the terms as agreed come to, because hours were waived, set by hand or carried in.${same.value ? '' : ' The difference above is from what they were charged.'}`)
+    out.push(`${when} charged ${money(charged.billedPence)}. That is ${by(charged.billedPence - charged.agreedPence)} than the terms as agreed come to, because hours were waived, set by hand, carried in or agreed at another price.${same.value ? '' : ' The difference above is from what they were charged.'}`)
   }
   if (sides.value!.discountsPence) out.push(`Discounts of ${money(sides.value!.discountsPence)} on the invoices for these months are left out, on both sides.`)
-  if (closed !== to) out.push(closed ? `Months after ${longMonth(closed)} are not settled yet. They count as the agreed terms have them.` : 'None of this is settled yet, so it is what the agreed terms come to.')
+  if (closed !== to) out.push(closed ? `Months after ${longMonth(closed)} are not settled yet. They count as the agreed terms have them.` : 'The first period is not settled yet, so it counts as the agreed terms have it.')
   if (a.cut || b.cut) {
     const whose = a.cut && b.cut ? 'Both would' : a.cut ? 'The agreed terms would' : 'The other terms would'
     out.push(`${whose} have settled later. Here everything is settled on ${longDate(last)}, so that both sides cover the same time.`)

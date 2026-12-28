@@ -28,20 +28,25 @@ import (
 
 // App runs Hoursettle against a database.
 type App struct {
-	pool     *pgxpool.Pool
-	q        *store.Queries
-	now      func() time.Time
-	log      *slog.Logger
-	url      string // where people reach Hoursettle, without a trailing slash
-	vault    *vault
-	passkeys *webauthn.WebAuthn
-	http     *http.Client // for reaching an identity provider
-	emailOff bool
-	woken    chan struct{} // see Run
-	asked    chan struct{} // for somebody who asked for a link
+	pool       *pgxpool.Pool
+	q          *store.Queries
+	now        func() time.Time
+	log        *slog.Logger
+	url        string // where people reach Hoursettle, without a trailing slash
+	vault      *vault
+	passkeys   *webauthn.WebAuthn
+	http       *http.Client // for reaching an identity provider
+	emailOff   bool
+	stripeHTTP *http.Client
+	pretend    bool          // stripeHTTP leads to a pretend Stripe
+	woken      chan struct{} // see Run
+	asked      chan struct{} // for somebody who asked for a link
+	paying     chan struct{} // for a payment to check
 
 	mu     sync.Mutex
 	cached cachedProvider
+	// When to find out again whether Stripe can be reached.
+	stripeRetry time.Time
 
 	alertsNext time.Time // when to look for them again, guarded by mu
 
@@ -74,12 +79,16 @@ type Options struct {
 	Now       func() time.Time // time.Now if nil
 	Log       *slog.Logger     // discarded if nil
 
-	// ConnectionsOff stops webhooks and accounting, whatever the settings say.
+	// ConnectionsOff stops webhooks, accounting and Stripe, whatever the
+	// settings say.
 	ConnectionsOff bool
 	// Webhooks sends webhooks in place of the usual client, and BooksAt is the
 	// address of a stand-in for Xero and QuickBooks. Both are for tests.
 	Webhooks *http.Client
 	BooksAt  string
+	// Stripe stands in for the connection to Stripe, for tests and the sample
+	// data. Nothing reaches the real one then.
+	Stripe http.RoundTripper
 }
 
 // DefaultURL is used when no URL is given.
@@ -105,6 +114,10 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	stripe := &http.Client{
+		Timeout: 10 * time.Second, Transport: o.Stripe,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // it holds a key
+	}
 	webhooks := o.Webhooks
 	if webhooks == nil {
 		webhooks = outbound.New()
@@ -112,6 +125,7 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
 		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1), asked: make(chan struct{}, 1),
+		paying: make(chan struct{}, 1), stripeHTTP: stripe, pretend: o.Stripe != nil,
 		calendars: newCalendarReader(o.Calendars),
 		drawing:   make(chan struct{}, 2), connectionsOff: o.ConnectionsOff, connecting: newConnecting(),
 		webhooks: webhooks, anyAddress: o.Webhooks != nil, booksAt: o.BooksAt, importing: make(chan struct{}, 2),

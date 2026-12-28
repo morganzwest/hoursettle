@@ -51,6 +51,7 @@ type measure struct {
 	last      *billing.Date // the last day of the period, if it has one
 
 	allowed, used billing.Minutes
+	extra         billing.Minutes // agreed on top, and in allowed
 	expired       billing.Minutes // prepaid hours that went unused, and are not in allowed
 }
 
@@ -128,6 +129,11 @@ func (l *ledger) measures(today billing.Date) ([]measure, error) {
 		for _, line := range w.Months {
 			m.allowed += line.Allowed
 			m.used += line.Used
+		}
+		// Agreeing to extra hours starts another count, as a top-up does.
+		if m.extra = billing.Follows(w.Included(), l.extrasIn(w)); m.extra > 0 {
+			m.allowed += m.extra
+			m.period += " and " + formatMinutes(m.extra)
 		}
 		m.reach()
 		out = append(out, m)

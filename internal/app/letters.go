@@ -147,6 +147,8 @@ func (a *App) compose(ctx context.Context, e store.Email, s EmailSettings) (lett
 		return a.composeInvoice(ctx, e, s)
 	case mailHours, mailHoursClient:
 		return a.composeAlert(ctx, e, s, name)
+	case mailExtra, mailExtraReply:
+		return a.composeExtra(ctx, e, name)
 	case mailNudge:
 		return a.composeNudge(ctx, e)
 	case mailReturned:
@@ -201,6 +203,13 @@ func (a *App) composeInvoice(ctx context.Context, e store.Email, s EmailSettings
 		return l, err
 	} else if open {
 		l.Button, l.Link = "View invoice", a.url+"/portal/invoices/"+formatID(inv.ID)
+		if s, err := a.q.GetStripeSettings(ctx); err != nil {
+			return l, err
+		} else if can, err := a.payable(ctx, s, inv); err != nil {
+			return l, err
+		} else if can && !inv.Arriving {
+			l.Button = "View and pay"
+		}
 	}
 	return l, nil
 }

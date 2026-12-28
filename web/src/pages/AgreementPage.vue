@@ -4,16 +4,18 @@ import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { DialogFooter } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DatePicker from '../components/DatePicker.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ExtraDialog from '../components/ExtraDialog.vue'
+import ExtraNote from '../components/ExtraNote.vue'
 import ForecastLine from '../components/ForecastLine.vue'
 import FormField from '../components/FormField.vue'
 import HoursBar from '../components/HoursBar.vue'
@@ -23,9 +25,9 @@ import SettlementChart from '../components/SettlementChart.vue'
 import TermsDialog from '../components/TermsDialog.vue'
 import TextField from '../components/TextField.vue'
 import TopUpDialog from '../components/TopUpDialog.vue'
-import { addDays, clock, describe, hasAllowance, longDate, longMonth, money, monthName, parseTime, short, signed, today, words } from '../format'
+import { addDays, clock, describe, hasAllowance, longDate, longMonth, money, monthName, parseTime, period, short, signed, today, words } from '../format'
 import { can } from '../session'
-import type { AgreementDetail, InvoiceRef, MonthLine, Window } from '../types'
+import type { AgreementDetail, ExtraRequest, InvoiceRef, MonthLine, Window } from '../types'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -34,11 +36,9 @@ const { data: a, error: loadError, reload } = useLoad(() => api.get<AgreementDet
 
 const measured = computed(() => !!a.value && hasAllowance(a.value))
 const lastClosed = computed(() => (a.value ? addDays(a.value.firstOpen + '-01', -1).slice(0, 7) : ''))
-const title = (w: Window) => {
-  if (w.first === w.last) return longMonth(w.first)
-  const sameYear = w.first.slice(0, 4) === w.last.slice(0, 4)
-  return `${sameYear ? monthName(w.first) : longMonth(w.first)} to ${longMonth(w.last)}`
-}
+const requestsIn = (w: Window) => a.value!.requests.filter((r) => r.first === w.first)
+/** Those for a period that was never reached, because the agreement ended first. */
+const otherRequests = computed(() => a.value?.requests.filter((r) => !a.value!.windows.some((w) => w.first === r.first)) ?? [])
 
 /** Whether more time can still be worked in it. */
 const running = (w: Window) => w.last >= today().slice(0, 7) && !w.months.at(-1)!.closed && !(a.value!.end && a.value!.end < today())
@@ -46,7 +46,10 @@ const running = (w: Window) => w.last >= today().slice(0, 7) && !w.months.at(-1)
 function result(w: Window): string {
   if (!w.settled || running(w)) return `Settles at the end of ${monthName(w.last)}.`
   const parts: string[] = []
-  if (w.billedMinutes) parts.push(`${words(w.billedMinutes - w.waivedMinutes)} billed at ${money(w.ratePence)}, ${money(w.amountPence)}.`)
+  if (w.parts.length) {
+    const agreed = w.parts.some((p) => p.agreed)
+    parts.push(`${w.parts.map((p, i) => `${words(p.minutes)} ${i ? '' : w.months.at(-1)!.closed ? 'billed ' : 'to bill '}at ${money(p.ratePence)}${p.agreed ? ' as agreed' : agreed ? ' not agreed' : ''}`).join(', ')}, ${money(w.amountPence)}.`)
+  }
   if (w.waivedMinutes) parts.push(`${words(w.waivedMinutes)} waived: ${w.waivedReason}.`)
   if (w.absorbedMinutes) parts.push(`${words(w.absorbedMinutes)} over, not billed.`)
   if (w.carriedOutMinutes) parts.push(`${words(w.carriedOutMinutes)} carried forward.`)
@@ -85,6 +88,23 @@ const invoiceNow = () =>
     const { invoice } = await api.post<{ invoice: InvoiceRef }>(path + '/invoice')
     await router.push('/invoices/' + invoice.id)
   })
+const asking = ref(false)
+const askFor = ref('')
+const ask = (w: Window) => {
+  askFor.value = w.first
+  asking.value = true
+}
+const asked = async () => {
+  await reload()
+  keepFocus()
+}
+const withdrawing = ref(false)
+const withdrawn = ref<ExtraRequest | null>(null)
+const withdraw = async () => {
+  await api.delete('/extra/' + withdrawn.value!.id)
+  await reload()
+  keepFocus()
+}
 const reopen = async () => {
   await api.post(path + '/reopen')
   await reload()
@@ -127,7 +147,7 @@ const remove = async () => {
         <Button v-if="a.kind !== 'fixed' && !a.prepaid" variant="outline" @click="open('terms')">Change terms</Button>
         <DropdownMenu>
           <DropdownMenuTrigger as-child><Button variant="outline">More<ChevronDownIcon /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end" class="w-48">
+          <DropdownMenuContent align="end" :collision-padding="12" class="w-48">
             <DropdownMenuItem v-if="a.kind !== 'fixed' && !a.prepaid" class="sm:hidden" @select="router.push(`/agreements/${a.id}/other-terms`)">Try other terms</DropdownMenuItem>
             <DropdownMenuItem @select="open('end')">{{ a.end ? 'Change end date' : 'Set end date' }}</DropdownMenuItem>
             <DropdownMenuItem v-if="a.canReopen" @select="open('reopen')">Reopen {{ monthName(lastClosed) }}</DropdownMenuItem>
@@ -154,14 +174,15 @@ const remove = async () => {
       <EmptyState v-if="!a.windows.length" title="Not started yet" description="Its months appear here once it starts." />
       <Card v-for="w in a.windows" :key="w.first">
         <CardHeader>
-          <CardTitle>{{ title(w) }}</CardTitle>
+          <CardTitle>{{ period(w.first, w.last) }}</CardTitle>
           <CardDescription v-if="measured || w.billedMinutes">{{ result(w) }}</CardDescription>
+          <CardAction v-if="w.canAsk && can('billing')"><Button variant="outline" size="sm" :aria-label="`Ask for extra hours in ${period(w.first, w.last)}`" @click="ask(w)">Ask for extra hours</Button></CardAction>
         </CardHeader>
         <CardContent v-if="heading(w)"><ForecastLine :of="heading(w)!" full class="rounded-lg bg-muted/60 px-3 py-2" /></CardContent>
         <CardContent class="grid items-start gap-x-10 gap-y-6" :class="{ 'xl:grid-cols-2': measured }">
           <SettlementChart v-if="measured" :window="w" />
           <div class="min-w-0">
-            <Table>
+            <Table class="max-sm:[&_td]:px-1 max-sm:[&_th]:px-1">
               <TableHeader>
                 <TableRow class="hover:bg-transparent">
                   <TableHead class="pl-0">Month</TableHead>
@@ -193,7 +214,16 @@ const remove = async () => {
             </Table>
             <p v-if="w.months.some((m) => a!.overrides[m.month] !== undefined)" class="mt-2 text-xs text-muted-foreground">* Set by hand.</p>
           </div>
+          <div v-if="requestsIn(w).length" class="space-y-2" :class="{ 'xl:col-span-2': measured }">
+            <ExtraNote v-for="r in requestsIn(w)" :key="r.id" :request="r" :client="a.clientName">
+              <template v-if="r.status === 'waiting' && can('billing')" #default><Button variant="outline" size="sm" @click="withdrawn = r; withdrawing = true">Withdraw</Button></template>
+            </ExtraNote>
+          </div>
         </CardContent>
+      </Card>
+      <Card v-if="otherRequests.length">
+        <CardHeader><CardTitle>Other requests for extra hours</CardTitle></CardHeader>
+        <CardContent class="space-y-2"><ExtraNote v-for="r in otherRequests" :key="r.id" :request="r" :client="a.clientName" /></CardContent>
       </Card>
 
       <Card v-if="a.terms.length > 1">
@@ -213,11 +243,14 @@ const remove = async () => {
       </Card>
     </div>
 
+    <ExtraDialog v-model:open="asking" :agreement="a.id" :client="{ id: a.clientId, name: a.clientName }" :month="askFor" @asked="asked" />
+    <ConfirmDialog v-model:open="withdrawing" title="Withdraw this request?" :description="`${a.clientName} can no longer answer it. They still see that you asked.`" confirm="Withdraw request" :action="withdraw" />
     <TermsDialog v-model:open="terms" :agreement="a" :first-open="a.firstOpen" @saved="reload" />
     <TopUpDialog v-if="a.prepaid" v-model:open="toppingUp" :agreement="a" @saved="reload" @stale="reload" />
     <AppDialog v-model:open="end" title="End date" :description="a.prepaid ? ending : a.kind === 'fixed' ? undefined : 'The agreement settles on its last day, even partway through a month or averaging period.'">
       <form class="space-y-4" @submit.prevent="act(() => api.put(path + '/end', { end: form.end || null }))">
         <FormField v-slot="{ id: field }" label="Last day"><DatePicker :id="field" v-model="form.end" :min="a.start" optional placeholder="No end" /></FormField>
+        <p v-if="a.requests.some((r) => r.status === 'waiting')" class="text-sm text-muted-foreground">A date that changes the period {{ a.clientName }} was asked about withdraws the request for extra hours. You can ask again.</p>
         <ErrorNote :message="error" />
         <DialogFooter><Button :disabled="busy">Save end date</Button></DialogFooter>
       </form>

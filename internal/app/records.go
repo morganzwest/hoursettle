@@ -263,7 +263,7 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 		var current store.Project
 		if id != 0 {
 			var err error
-			if current, err = q.GetProject(ctx, id); err != nil {
+			if current, err = q.LockProject(ctx, id); err != nil {
 				return missing(err, "project")
 			}
 			if current.ClientID != nil {
@@ -296,16 +296,8 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 			if p.ClientID == nil || row.Agreement.ClientID != *p.ClientID {
 				return invalid("Choose an agreement that belongs to the project's client.")
 			}
-			// If another has taken over from it, or is about to, new time is for
-			// that one, and earlier time still finds this one.
-			for {
-				next, err := q.ReplacementOf(ctx, p.AgreementID)
-				if noRows(err) {
-					break
-				} else if err != nil {
-					return err
-				}
-				p.AgreementID = &next.ID
+			if p.AgreementID, err = successor(ctx, q, p.AgreementID); err != nil {
+				return err
 			}
 		}
 		people := slices.Compact(slices.Sorted(slices.Values(p.MemberIDs)))
@@ -454,6 +446,25 @@ func inForceOn(ctx context.Context, q *store.Queries, id *int64, on billing.Date
 	}
 }
 
+// successor locks an agreement, or the last one to take over from it. New time
+// is for that one, even before it starts: earlier time still finds this one.
+func successor(ctx context.Context, q *store.Queries, id *int64) (*int64, error) {
+	for {
+		if _, err := q.LockAgreement(ctx, *id); err != nil {
+			return nil, missing(err, "agreement")
+		}
+		next, err := q.ReplacementOf(ctx, id)
+		if noRows(err) {
+			return id, nil
+		} else if err != nil {
+			return nil, err
+		}
+		id = &next.ID
+	}
+}
+
+var errReplacedNow = conflict("The agreement for this project has just changed. Try again.")
+
 // place decides which agreement and month an entry belongs to. For billable
 // time it locks the agreement, so the month cannot close underneath it.
 func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, in TimeInput) (*int64, billing.Month, error) {
@@ -468,12 +479,20 @@ func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, i
 	if err != nil {
 		return nil, month, err
 	}
-	if _, err := q.LockAgreement(ctx, *agreementID); err != nil {
+	if _, err := q.LockAgreement(ctx, *agreementID); noRows(err) {
+		return nil, month, errReplacedNow
+	} else if err != nil {
 		return nil, month, err
 	}
 	l, err := loadLedger(ctx, q, *agreementID)
 	if err != nil {
 		return nil, month, err
+	}
+	// Another may have taken over while this waited for the lock.
+	if next, err := a.replacementIn(ctx, q, *agreementID); err != nil {
+		return nil, month, err
+	} else if next != nil && !in.WorkedOn.Before(next.Start) {
+		return nil, month, errReplacedNow
 	}
 	start, end := billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate)
 	if in.WorkedOn.Before(start) {

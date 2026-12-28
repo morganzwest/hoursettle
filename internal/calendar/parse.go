@@ -34,11 +34,14 @@ const (
 	mostMeetings = 1_000
 	mostRule     = 500
 	mostInterval = 1_000
-	mostOfOne    = 60              // values for one part of a rule
-	mostPlaces   = 7               // for BYSETPOS, which is slow
-	mostTimes    = 50_000          // found, before the oldest are left out
-	thinking     = 3 * time.Second // on making sense of events, and again on working out repeats
+	mostOfOne    = 60     // values for one part of a rule
+	mostPlaces   = 7      // for BYSETPOS, which is slow
+	mostTimes    = 50_000 // found, before the oldest are left out
 )
+
+// thinking is how long may go on making sense of events, and again on working
+// out repeats. Only tests change it.
+var thinking = 3 * time.Second
 
 // Meeting is one meeting, or one time that it happens.
 type Meeting struct {

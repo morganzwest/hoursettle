@@ -1107,4 +1107,10 @@ func TestUnsubmittedBeforeAReplacement(t *testing.T) {
 	})
 	w.expect("the old one's month", str(at(priya.get("/api/month-end"), "items", 0, "agreement", "id")), agreement)
 	w.expect("still missing", missing(), before)
+	second := at(priya.get("/api/agreements/"+agreement), "replacedBy", "id")
+	priya.add("/api/agreements", obj{
+		"clientId": at(priya.get("/api/agreements/"+agreement), "clientId"), "name": "Support 3", "kind": "monthly", "start": "2026-04-01", "billOverage": true,
+		"terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00}, "replaces": second,
+	})
+	w.expect("after another too", missing(), before)
 }

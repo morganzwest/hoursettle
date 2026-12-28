@@ -620,7 +620,10 @@ func (a *App) ReportInvoices(ctx context.Context, f TimeFilter) (InvoiceReport, 
 				o = &OwedClient{ClientID: i.ClientID, Name: i.ClientName, Late: make([]billing.Pence, len(LateBy))}
 				owed[i.ClientID] = o
 			}
-			late := lateness(int(a.today().Time().Sub(i.DueOn.Time()).Hours() / 24))
+			late := 0
+			if !i.Arriving { // nobody is late once they have paid
+				late = lateness(int(a.today().Time().Sub(i.DueOn.Time()).Hours() / 24))
+			}
 			o.Total += i.Total
 			o.Late[late] += i.Total
 			out.OwedAll.Total += i.Total

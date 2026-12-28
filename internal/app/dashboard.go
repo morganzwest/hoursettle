@@ -45,8 +45,9 @@ type ClientCard struct {
 	// out, or furthest over: hours on one cannot make up for another.
 	Allowed      billing.Minutes `json:"allowedMinutes"`
 	Used         billing.Minutes `json:"usedMinutes"`
-	Limits       int             `json:"limits"`  // agreements with hours to run out of
-	Limited      bool            `json:"limited"` // there are any
+	Limits       int             `json:"limits"`                 // agreements with hours to run out of
+	Limited      bool            `json:"limited"`                // there are any
+	Extra        billing.Minutes `json:"extraMinutes,omitempty"` // agreed on top
 	Flags        []string        `json:"flags"`
 	LastWorkedOn *billing.Date   `json:"lastWorkedOn"`
 	EndsOn       *billing.Date   `json:"endsOn"`
@@ -208,16 +209,16 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 		if b.Expires != nil && !b.Expires.After(today.AddDays(endingDays)) {
 			flag(FlagEnding)
 		}
-		if !card.Limited || tighter(b.Balance, Balance{Allowed: card.Allowed, Used: card.Used}) {
-			card.Allowed, card.Used = b.Allowed, b.Used
+		if !card.Limited || tighter(b.Balance, Balance{Allowed: card.Allowed, Used: card.Used, Extra: card.Extra}) {
+			card.Allowed, card.Used, card.Extra = b.Allowed, b.Used, b.Extra
 		}
 		card.Limited = true
 		card.Limits++
-		if b.Used > b.Allowed {
+		if limit := b.Allowed + b.Extra; b.Used > limit {
 			flag(FlagOver)
 		} else if b.Forecast != nil && b.Forecast.State == ForecastOver {
 			flag(FlagHeading)
-		} else if b.Used*100 >= b.Allowed*nearShare && b.Used+b.Expired > 0 {
+		} else if b.Used*100 >= limit*nearShare && b.Used+b.Expired > 0 {
 			flag(FlagNear)
 		}
 	}
@@ -232,10 +233,11 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 // tighter reports whether more of one agreement's hours are used than of
 // another's.
 func tighter(a, b Balance) bool {
-	if a.Allowed <= 0 || b.Allowed <= 0 {
-		return a.Used-a.Allowed > b.Used-b.Allowed
+	x, y := a.Allowed+a.Extra, b.Allowed+b.Extra
+	if x <= 0 || y <= 0 {
+		return a.Used-x > b.Used-y
 	}
-	return a.Used*b.Allowed > b.Used*a.Allowed
+	return a.Used*y > b.Used*x
 }
 
 // ClientList lists the clients a user can see, current ones first.

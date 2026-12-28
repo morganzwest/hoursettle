@@ -132,7 +132,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
                     <span class="text-muted-foreground">{{ lasts(a) }}</span>
                   </p>
                   <template v-if="a.balance">
-                    <HoursBar :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
+                    <HoursBar :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" :extra="a.balance.extraMinutes" />
                     <ForecastLine v-if="a.balance.forecast" :of="a.balance.forecast" />
                     <p v-if="a.balance.expiredMinutes" class="mt-1 text-xs text-muted-foreground">{{ words(a.balance.expiredMinutes) }} expired unused.</p>
                   </template>
@@ -206,7 +206,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <CardAction v-if="c.monthlyValuePence !== undefined"><Button variant="outline" size="sm" as-child><RouterLink :to="`/agreements/${a.id}`" :aria-label="`Open ${a.name}`">Open</RouterLink></Button></CardAction>
             </CardHeader>
             <CardContent class="mt-auto space-y-2">
-              <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
+              <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" :extra="a.balance.extraMinutes" />
               <p class="flex justify-between text-muted-foreground"><span>{{ period(a) }}</span><span v-if="a.overageRatePence !== undefined" class="text-foreground">{{ price(a) }}</span></p>
             </CardContent>
           </Card>
@@ -224,7 +224,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <TableBody>
                 <TableRow v-for="p in c.projectList" :key="p.id" :class="{ 'opacity-60': !p.active }">
                   <TableCell><span class="font-medium">{{ p.name }}</span><Badge v-if="!p.active" variant="secondary" class="ml-2">Archived</Badge></TableCell>
-                  <TableCell>
+                  <TableCell class="whitespace-normal">
                     <template v-if="agreementOf(p)?.kind === 'fixed'">Fixed price{{ agreementOf(p)!.fixedFeePence == null ? '' : `, ${money(agreementOf(p)!.fixedFeePence!)}` }}</template>
                     <template v-else>{{ p.agreementName || 'Not billable' }}</template>
                   </TableCell>

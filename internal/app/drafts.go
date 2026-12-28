@@ -793,6 +793,7 @@ type InvoiceOptions struct {
 
 // SetInvoiceOptions changes the switches on an invoice.
 func (a *App) SetInvoiceOptions(ctx context.Context, id int64, in InvoiceOptions) error {
+	defer wake(a.paying) // to close the payment page of one that is hidden
 	return a.tx(ctx, func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, id)
 		if err != nil {
@@ -829,6 +830,8 @@ func (a *App) SetInvoiceOptions(ctx context.Context, id int64, in InvoiceOptions
 			summary := "Hid %s from the portal"
 			if p.InPortal {
 				summary = "Chose to show %s in the portal"
+			} else if _, err := q.CheckPaymentsNow(ctx, store.CheckPaymentsNowParams{Now: a.now(), Invoice: &id}); err != nil {
+				return err
 			}
 			if err := a.record(ctx, q, AreaBilling, summary, what); err != nil {
 				return err

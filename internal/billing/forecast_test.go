@@ -158,6 +158,21 @@ func TestReplay(t *testing.T) {
 		t.Errorf("cut short: %+v, %v", cut, err)
 	}
 
+	// What would carry on has not expired, as the agreement goes on.
+	carry := func(a *Agreement) { a.WindowMonths, a.Unused = 1, CarryUnused }
+	if on, err := Replay(harbour(carry), year, jan, jun); err != nil || on.Carried != Hours(4) || on.Expired != 0 {
+		t.Errorf("carried: %+v, %v", on, err)
+	}
+	last := jun.Last()
+	if over, err := Replay(harbour(carry, func(a *Agreement) { a.End = &last }), year, jan, jun); err != nil || over.Carried != 0 || over.Expired != Hours(4) {
+		t.Errorf("ended: %+v, %v", over, err)
+	}
+	// Hours agreed on top were for one period, and have no part in it.
+	extra := harbour(func(a *Agreement) { a.Extras = []Extra{{jan, Hours(30), Hours(10), 1}} })
+	if o, err := Replay(extra, year, jan, jun); err != nil || o.Total() != quarterly.Total() {
+		t.Errorf("with hours agreed on top: %+v, %v", o, err)
+	}
+
 	// Neither hours set by hand nor hours carried in come along, and a change
 	// of terms before it starts is already in force.
 	other := harbour(monthly, func(a *Agreement) {
@@ -280,6 +295,11 @@ func TestLasting(t *testing.T) {
 	}
 	if l := Last(block(5000, nil), start, nil, used, today); l.Until != nil || l.UnusedOn != nil || l.Basis != Enough {
 		t.Errorf("more than a year: %+v", l)
+	}
+	// The last few minutes expire, too few to mention.
+	slow := map[Date]Minutes{start: 5, d("2026-01-06"): 5, d("2026-01-07"): 5}
+	if l := Last([]Block{{1, 35, start, ptr(d("2026-02-04"))}}, start, nil, slow, today); l.Until == nil || *l.Until != d("2026-02-04") || l.UnusedOn != nil {
+		t.Errorf("a few minutes expire: %+v", l)
 	}
 	if l := Last(block(50, nil), start, nil, used, d("2026-01-12")); l.Basis != TooEarly || l.From != d("2026-01-17") {
 		t.Errorf("early: %+v", l)

@@ -44,7 +44,7 @@ const assigned = (c: ClientCard) => c.teams.find((t) => t.teamId === props.team?
           </span>
         </TableCell>
         <TableCell>
-          <HoursBar v-if="c.limited" :used="c.usedMinutes" :allowed="c.allowedMinutes" compact />
+          <HoursBar v-if="c.limited" :used="c.usedMinutes" :allowed="c.allowedMinutes" :extra="c.extraMinutes" compact />
           <span v-if="c.limits > 1" class="block text-xs text-muted-foreground">and {{ c.limits - 1 }} more</span>
           <span v-if="!c.limited" class="text-xs text-muted-foreground">{{ c.agreements ? 'No set hours' : '' }}</span>
         </TableCell>

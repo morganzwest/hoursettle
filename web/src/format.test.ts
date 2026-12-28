@@ -1,5 +1,7 @@
 import { describe as suite, expect, test } from 'vitest'
-import { addDays, addMonths, clock, describe, forecast, lastsUntil, listed, moment, monday, money, parseMoney, parseTime, sendings, short, signed, weekRange, words } from './format'
+import {
+  addDays, addMonths, clock, describe, exactly, extra, forecast, lastsUntil, listed, moment, monday, money, parseMoney, parseTime, period, sendings, short, signed, waive, weekRange, words,
+} from './format'
 import type { Agreement, Forecast, SentEmail } from './types'
 
 suite('parseTime', () => {
@@ -71,6 +73,27 @@ test('moments are close or dated', () => {
   expect(moment(new Date(2026, 0, 9, 12, 0).toISOString(), now)).toBe('9 January')
 })
 
+test('a record always has the time', () => {
+  const now = new Date(2026, 0, 2, 9, 0)
+  expect(exactly(new Date(2026, 0, 2, 8, 5).toISOString(), now)).toBe('today at 08:05')
+  expect(exactly(new Date(2025, 11, 3, 10, 42).toISOString(), now)).toBe('3 December 2025 at 10:42')
+})
+
+test('periods and extra hours in words', () => {
+  expect([period('2026-03', '2026-03'), period('2026-01', '2026-03'), period('2025-11', '2026-01')]).toEqual(['March 2026', 'January to March 2026', 'November 2025 to January 2026'])
+  expect([60, 480, 90, 30].map(extra)).toEqual(['1 extra hour', '8 extra hours', '1 hour 30 minutes extra', '30 minutes extra'])
+})
+
+test('hours nobody agreed to are waived first', () => {
+  const part = (minutes: number, ratePence: number, agreed: boolean) => ({ minutes, ratePence, amountPence: (minutes * ratePence) / 60, agreed })
+  const parts = [part(480, 10000, true), part(120, 12000, false)]
+  expect(waive(parts, 0)).toEqual(parts)
+  expect(waive(parts, 60)).toEqual([parts[0], part(60, 12000, false)])
+  expect(waive(parts, 180)).toEqual([part(420, 10000, true)])
+  expect(waive(parts, 9999)).toEqual([])
+  expect(waive([part(60, 9999, false)], 50)[0]!.amountPence).toBe(1667) // 1666.5
+})
+
 test('lists read as a sentence', () => {
   expect([[], ['a'], ['a', 'b'], ['a', 'b', 'c']].map(listed)).toEqual(['', 'a', 'a and b', 'a, b and c'])
 })
@@ -99,6 +122,8 @@ suite('forecast', () => {
   const say = (f: Partial<Forecast>) => forecast({ state: 'over', minutes: 0, already: false, workedMinutes: 0, days: 0, ...f }, '2026-06-01')
   test.each<[Partial<Forecast>, string]>([
     [{ minutes: 360, until: '2026-06-30' }, 'At this pace, about 6 hours over by the end of June.'],
+    [{ state: 'agreed', minutes: 360, extraMinutes: 480, until: '2026-06-30' }, 'At this pace, about 6 hours of the 8 extra hours agreed will be used by the end of June.'],
+    [{ minutes: 120, extraMinutes: 480, until: '2026-06-30' }, 'At this pace, about 2 hours over by the end of June, besides the 8 extra hours agreed.'],
     [{ minutes: 60, until: '2026-06-12' }, 'At this pace, about 1 hour over by 12 June.'],
     [{ minutes: 600, already: true, until: '2026-06-30' }, 'Already over. At this pace, about 10 hours over in all by the end of June.'],
     [{ state: 'spare', minutes: 120, until: '2026-06-30' }, 'At this pace, about 2 hours to spare by the end of June.'],

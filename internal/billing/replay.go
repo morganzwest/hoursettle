@@ -11,6 +11,7 @@ type Outcome struct {
 	Billed   Minutes // over, and charged
 	Absorbed Minutes // over, and not charged
 	Expired  Minutes // unused
+	Carried  Minutes // unused, and there for the months after
 
 	// Cut is true if the last window was settled before it had run its course.
 	Cut bool
@@ -30,7 +31,7 @@ func (o Outcome) Total() Pence { return o.Fees + o.Extra }
 // Replay works out what an agreement comes to over the months from and to, as
 // if it had begun and ended with them. Two agreements replayed over the same
 // months can be compared: neither has time carried in, a month's allowance set
-// by hand, or a bill that is still to come.
+// by hand, hours agreed on top, or a bill that is still to come.
 func Replay(a Agreement, used map[Month]Minutes, from, to Month) (Outcome, error) {
 	start, end := from.First(), to.Last()
 	if a.Start.After(start) {
@@ -41,7 +42,7 @@ func Replay(a Agreement, used map[Month]Minutes, from, to Month) (Outcome, error
 		end = *a.End
 	}
 	r := a
-	r.Start, r.End, r.Terms, r.AllowanceOverrides = start, &end, nil, nil
+	r.Start, r.End, r.Terms, r.AllowanceOverrides, r.Extras = start, &end, nil, nil, nil
 	for _, t := range a.Terms {
 		switch {
 		case t.From.After(end):
@@ -76,6 +77,14 @@ func Replay(a Agreement, used map[Month]Minutes, from, to Month) (Outcome, error
 		out.Absorbed += w.Absorbed
 		out.Expired += w.Expired
 		out.Cut = cut && !a.Unlimited && w.Last.Sub(w.First)+1 < a.WindowMonths
+	}
+	if err == nil && cut && !out.Cut && r.Unused == CarryUnused {
+		// It goes on, so what it carries has not gone.
+		r.End = a.End
+		if windows, err = Settle(r, some, to); err == nil {
+			last := windows[len(windows)-1]
+			out.Carried, out.Expired = last.CarriedOut, out.Expired-last.CarriedOut
+		}
 	}
 	return out, err
 }

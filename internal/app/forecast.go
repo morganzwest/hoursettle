@@ -13,6 +13,7 @@ const (
 	ForecastEarly   = "early"  // too early to say
 	ForecastLittle  = "little" // too little work to say
 	ForecastOver    = "over"
+	ForecastAgreed  = "agreed" // over, by no more than the client agreed to
 	ForecastTarget  = "target"
 	ForecastSpare   = "spare"
 	ForecastLasts   = "lasts"   // prepaid hours last until a date
@@ -25,8 +26,9 @@ type Forecast struct {
 	State   string          `json:"state"`
 	From    *billing.Date   `json:"from,omitempty"` // when to look again, if it is too early
 	Until   *billing.Date   `json:"until,omitempty"`
-	Minutes billing.Minutes `json:"minutes"` // over, to spare or not used in time
-	Already bool            `json:"already"` // it is over now
+	Minutes billing.Minutes `json:"minutes"`                // over, to spare or not used in time
+	Extra   billing.Minutes `json:"extraMinutes,omitempty"` // agreed on top, and in no other figure
+	Already bool            `json:"already"`                // it is over now
 
 	// What it rests on.
 	Worked billing.Minutes `json:"workedMinutes"`
@@ -82,8 +84,8 @@ func (l *ledger) forecast(b Balance, today billing.Date, money bool) (*Forecast,
 	if err != nil {
 		return nil, err
 	}
-	f := &Forecast{Until: &p.Until, Worked: p.Worked, Days: p.Days, Already: b.Used > b.Allowed}
-	over := billing.RoundHours(p.Window.Balance)
+	f := &Forecast{Until: &p.Until, Worked: p.Worked, Days: p.Days, Already: b.Used > b.Allowed+b.Extra}
+	over, past := billing.RoundHours(p.Window.Balance), billing.RoundHours(p.Window.Balance-b.Extra)
 	switch {
 	case p.Basis != billing.Enough && f.Already:
 		return nil, nil // the bar says all there is to say
@@ -92,7 +94,11 @@ func (l *ledger) forecast(b Balance, today billing.Date, money bool) (*Forecast,
 	case p.Basis == billing.TooLittle:
 		f.State = ForecastLittle
 	case over > 0:
-		f.State, f.Minutes = ForecastOver, over
+		// What the client agreed to is not over: that is only past both.
+		f.State, f.Minutes, f.Extra = ForecastOver, past, b.Extra
+		if past <= 0 {
+			f.State, f.Minutes = ForecastAgreed, min(over, b.Extra)
+		}
 		if money && p.Window.Amount > 0 {
 			f.Cost = &p.Window.Amount
 		}

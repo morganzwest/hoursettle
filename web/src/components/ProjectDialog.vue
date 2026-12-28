@@ -61,6 +61,7 @@ watch(open, (now) => {
 }, { immediate: true })
 // Offer the client's first retainer, for a new project.
 watch([() => form.clientId, choices], () => {
+  if (!choices.value) return // it is not known yet what there is
   if (!billing.value.some((b) => b.value === form.billing) || (!props.project && form.billing === 'none')) form.billing = billing.value[0]!.value
 }, { immediate: true })
 

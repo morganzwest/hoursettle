@@ -249,6 +249,9 @@ func Last(blocks []Block, start Date, end *Date, used map[Date]Minutes, today Da
 		}
 		if p.Left == 0 {
 			l.Until = &d
+			if expired > 0 && p.Over >= filled[d] { // the last few minutes went the day before
+				l.Until = new(d.AddDays(-1))
+			}
 			return false
 		}
 		return true

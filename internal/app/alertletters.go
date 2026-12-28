@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -111,7 +112,8 @@ func (n *alertNow) span() string {
 		return ""
 	}
 	var first billing.Month
-	if first.UnmarshalText([]byte(n.period)) != nil {
+	month, _, _ := strings.Cut(n.period, " ")
+	if first.UnmarshalText([]byte(month)) != nil {
 		return ""
 	}
 	last := n.last.In()
@@ -133,6 +135,9 @@ func (n *alertNow) facts() []fact {
 		out = append(out, fact{"Left", formatMinutes(left)})
 	} else if left < 0 {
 		out = append(out, fact{"Over", formatMinutes(-left)})
+	}
+	if n.extra > 0 {
+		out = append(out, fact{"Extra hours agreed", formatMinutes(n.extra) + ", counted above"})
 	}
 	if n.expired > 0 {
 		out = append(out, fact{"Expired unused", formatMinutes(n.expired)})
@@ -224,11 +229,17 @@ func (n *alertNow) clientLetter(greeting, note, company string) letter {
 func (f *Forecast) sentence() string {
 	const pace = "At this pace, "
 	switch f.State {
+	case ForecastAgreed:
+		return pace + "about " + formatMinutes(f.Minutes) + " of the " + formatExtra(f.Extra) + " agreed will be used by " + formatDate(*f.Until) + "."
 	case ForecastOver:
 		if f.Already {
 			return pace + "it will be about " + formatMinutes(f.Minutes) + " over in all by " + formatDate(*f.Until) + "."
 		}
-		return pace + "it will be about " + formatMinutes(f.Minutes) + " over by " + formatDate(*f.Until) + "."
+		text := pace + "it will be about " + formatMinutes(f.Minutes) + " over by " + formatDate(*f.Until)
+		if f.Extra > 0 {
+			text += ", besides the " + formatExtra(f.Extra) + " agreed"
+		}
+		return text + "."
 	case ForecastSpare:
 		return pace + "about " + formatMinutes(f.Minutes) + " will be left on " + formatDate(*f.Until) + "."
 	case ForecastTarget:

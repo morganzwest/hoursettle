@@ -156,6 +156,9 @@ func TestKnownBy(t *testing.T) {
 	}
 }
 
+// slower is how many times longer everything may take: more with the race detector.
+var slower time.Duration = 1
+
 // Each of these is small, and once took many seconds.
 func TestSlowCalendars(t *testing.T) {
 	var changes strings.Builder
@@ -173,7 +176,7 @@ func TestSlowCalendars(t *testing.T) {
 		if _, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+body), march(t)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if took := time.Since(started); took > 3*time.Second {
+		if took := time.Since(started); took > slower*3*time.Second {
 			t.Errorf("%s took %v", name, took)
 		}
 	}
@@ -195,7 +198,7 @@ func TestSlowCalendars(t *testing.T) {
 		}
 		took := time.Since(started)
 		t.Logf("%v: %.60s", took, rule)
-		if took > 5*time.Second {
+		if took > slower*5*time.Second {
 			t.Errorf("%s took %v", rule, took)
 		}
 	}
@@ -230,7 +233,7 @@ func TestHostileCalendars(t *testing.T) {
 	if got, err := parse(t.Context(), strings.NewReader(long), march(t)); err != nil || len(got) != 1 || got[0].Title != "After" {
 		t.Errorf("a line that never ends: %d, %v", len(got), err)
 	}
-	if took := time.Since(started); took > 10*time.Second {
+	if took := time.Since(started); took > slower*10*time.Second {
 		t.Errorf("took %v", took)
 	}
 }

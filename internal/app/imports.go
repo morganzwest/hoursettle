@@ -660,7 +660,22 @@ rows:
 		r.show(row.Line, there || twice, note, clientName, p.name, agreement, strings.Join(names, ", "))
 	}
 	return func(int64) error {
+		// Again, in order and locked: one may have been replaced since.
+		now := map[int64]*int64{}
 		for _, p := range list {
+			if p.agreement != nil {
+				now[*p.agreement] = nil
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(now)) {
+			if now[id], err = successor(ctx, q, &id); err != nil {
+				return err
+			}
+		}
+		for _, p := range list {
+			if p.agreement != nil {
+				p.agreement = now[*p.agreement]
+			}
 			id, err := q.CreateProject(ctx, store.CreateProjectParams{Name: p.name, ClientID: p.client, AgreementID: p.agreement})
 			if err != nil {
 				return err

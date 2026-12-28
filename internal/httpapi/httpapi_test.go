@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/morganzwest/hoursettle/internal/app"
+	"github.com/morganzwest/hoursettle/internal/fakestripe"
 	"github.com/morganzwest/hoursettle/internal/testdb"
 )
 
@@ -39,6 +40,7 @@ type world struct {
 	config Config
 	server *httptest.Server
 	routes chi.Routes
+	stripe *fakestripe.Server
 	site   http.HandlerFunc // where calendars are
 }
 
@@ -54,7 +56,8 @@ func newWorldWith(t *testing.T, today string, change func(*app.Options)) *world 
 	w.travel(today)
 	log := slog.New(slog.NewTextHandler(t.Output(), nil)) // shown when a test fails
 	w.pool = testdb.New(t)
-	options := app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log, Calendars: calendarSite{w}}
+	w.stripe = fakestripe.New(func() time.Time { return w.now })
+	options := app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log, Calendars: calendarSite{w}, Stripe: w.stripe}
 	change(&options)
 	a, err := app.New(w.pool, options)
 	if err != nil {

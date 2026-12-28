@@ -417,7 +417,7 @@ const remove = () =>
               <span class="min-w-0 font-medium wrap-anywhere">{{ b.clientName }}: {{ b.agreementName }}</span>
               <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : b.kind === 'prepaid' ? (b.expires ? `by ${shortDate(b.expires)}` : 'prepaid') : 'estimate' }}</span>
             </p>
-            <HoursBar :used="b.usedMinutes" :allowed="b.allowedMinutes" />
+            <HoursBar :used="b.usedMinutes" :allowed="b.allowedMinutes" :extra="b.extraMinutes" />
             <ForecastLine v-if="b.forecast" :of="b.forecast" />
           </li>
         </ul>

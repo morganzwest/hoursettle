@@ -70,6 +70,7 @@ type ReplaySide struct {
 	Billed   billing.Minutes `json:"billedMinutes"`
 	Absorbed billing.Minutes `json:"absorbedMinutes"`
 	Expired  billing.Minutes `json:"expiredMinutes"`
+	Carried  billing.Minutes `json:"carriedMinutes"`
 	Cut      bool            `json:"cut"` // settled partway through a period
 	Months   []ReplayMonth   `json:"months"`
 }
@@ -91,7 +92,7 @@ type Suggestion struct {
 func toSide(o billing.Outcome) *ReplaySide {
 	s := &ReplaySide{
 		Fees: o.Fees, Extra: o.Extra, Total: o.Total(), PerHour: perHour(o.Total(), o.Used), Used: o.Used,
-		Billed: o.Billed, Absorbed: o.Absorbed, Expired: o.Expired, Cut: o.Cut, Months: []ReplayMonth{},
+		Billed: o.Billed, Absorbed: o.Absorbed, Expired: o.Expired, Carried: o.Carried, Cut: o.Cut, Months: []ReplayMonth{},
 	}
 	for _, m := range o.Months {
 		s.Months = append(s.Months, ReplayMonth(m))
