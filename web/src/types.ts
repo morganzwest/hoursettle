@@ -561,7 +561,7 @@ export interface MonthEndItem {
   /** What was waived when it was last closed. */
   waivedBefore?: { minutes: number; reason: string }
   /** Months invoiced elsewhere that have no time, though they make a difference here. */
-  empty?: { first: string; last: string; allowedMinutes: number }
+  empty?: { months: string[]; allowedMinutes: number; now: boolean; later: boolean }
 }
 
 export interface MonthEnd {
@@ -1214,6 +1214,8 @@ export interface ImportPreview {
   willAsk: { id: number; agreement: string; minutes: number; from: string; to: string; prepaid: boolean }[]
   /** From closed months that were invoiced elsewhere, so it does not count. */
   tooLate: ImportPreview['willAsk']
+  /** Named by project. */
+  without: ImportPreview['willAsk']
   newPeople: string[]
   /** People missing who could be added. */
   canAdd: number

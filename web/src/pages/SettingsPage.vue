@@ -24,6 +24,7 @@ watch(form, (now, before) => {
 const changed = computed(() => !!form.value && !!saved.value && state() !== saved.value)
 const { busy, error, run } = useAction()
 const save = async () => {
+  if (busy.value) return
   const sent = state()
   const ok = await run(() =>
     api.put('/settings', {
@@ -43,7 +44,7 @@ const save = async () => {
 
 <template>
   <PageHeader title="Company" description="These appear on invoices. Invoices already issued keep the details they were issued with.">
-    <Button v-if="form" form="company" :disabled="busy || !changed">Save changes</Button>
+    <Button v-if="form" form="company" :disabled="!changed" :aria-disabled="busy">Save changes</Button>
   </PageHeader>
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3 max-w-4xl" />

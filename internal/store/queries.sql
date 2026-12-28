@@ -258,18 +258,25 @@ VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
 -- name: UpdateTime :exec
 UPDATE time_entries SET project_id = $2, agreement_id = $3, worked_on = $4, counts_in = $5, minutes = $6,
     description = $7,
-    billed_for = CASE WHEN project_id = $2 AND agreement_id IS NOT DISTINCT FROM $3 AND worked_on = $4 THEN billed_for END
+    billed_before = billed_before AND project_id = $2 AND agreement_id IS NOT DISTINCT FROM $3 AND worked_on = $4
 WHERE id = $1;
 
 -- Time that was imported as already billed counts in months before the first
--- that is invoiced here, and in no others. None of them may be closed.
+-- that is invoiced here, and in no others. None of them may be closed. Projects
+-- that have moved on to a later agreement still have this one for its days.
 -- name: PlaceBilledTime :one
-WITH changed AS (
-    UPDATE time_entries SET agreement_id = CASE WHEN worked_on < sqlc.arg(invoiced_from)::date THEN billed_for END,
-        counts_in = date_trunc('month', worked_on)::date
-    WHERE billed_for = sqlc.arg(id)::bigint AND worked_on BETWEEN sqlc.arg(first_day)::date AND coalesce(sqlc.narg(last_day)::date, 'infinity')
-      AND (agreement_id IS NOT NULL) <> (worked_on < sqlc.arg(invoiced_from)::date)
-    RETURNING minutes, agreement_id
+WITH RECURSIVE later AS (
+    SELECT sqlc.arg(id)::bigint AS id
+    UNION ALL
+    SELECT a.id FROM agreements a JOIN later l ON a.replaces_id = l.id
+), changed AS (
+    UPDATE time_entries t SET agreement_id = CASE WHEN t.agreement_id IS NULL THEN sqlc.arg(id)::bigint END,
+        counts_in = date_trunc('month', t.worked_on)::date
+    WHERE t.billed_before AND CASE WHEN t.worked_on < sqlc.arg(invoiced_from)::date
+        THEN t.agreement_id IS NULL AND t.worked_on BETWEEN sqlc.arg(first_day)::date AND coalesce(sqlc.narg(last_day)::date, 'infinity')
+            AND t.project_id IN (SELECT p.id FROM projects p JOIN later l ON p.agreement_id = l.id)
+        ELSE t.agreement_id = sqlc.arg(id)::bigint END
+    RETURNING t.minutes, t.agreement_id
 )
 SELECT coalesce(sum(minutes) FILTER (WHERE agreement_id IS NOT NULL), 0)::bigint AS added,
     coalesce(sum(minutes) FILTER (WHERE agreement_id IS NULL), 0)::bigint AS removed
@@ -800,6 +807,7 @@ DELETE FROM contacts WHERE id = $1;
 -- What a client may see of its time. Work under an agreement is settled once
 -- its month is closed, and any other work once the month is over.
 
+-- Months that were invoiced elsewhere are as good as closed.
 -- name: PortalTime :many
 SELECT t.id, t.worked_on, t.minutes, t.description, t.agreement_id, u.name AS user_name, p.name AS project_name
 FROM time_entries t
@@ -810,6 +818,7 @@ WHERE p.client_id = sqlc.arg(client_id) AND t.counts_in = sqlc.arg(month)
   AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
   AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+        OR t.counts_in < least(a.invoiced_from, sqlc.arg(this_month)::date) AND a.invoiced_from IS NOT NULL
       ELSE t.counts_in < sqlc.arg(this_month)::date END)
 ORDER BY t.worked_on, t.id;
 
@@ -822,6 +831,7 @@ WHERE p.client_id = sqlc.arg(client_id)
   AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
   AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+        OR t.counts_in < least(a.invoiced_from, sqlc.arg(this_month)::date) AND a.invoiced_from IS NOT NULL
       ELSE t.counts_in < sqlc.arg(this_month)::date END)
 GROUP BY t.counts_in ORDER BY t.counts_in;
 
@@ -1673,13 +1683,13 @@ FROM (SELECT unnest(sqlc.arg(ids)::bigint[]) AS id, unnest(sqlc.arg(keys)::bytea
 
 -- An agreement of 0 means none.
 -- name: ImportTime :exec
-INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key, billed_for)
+INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key, billed_before)
 SELECT x.user_id, x.project_id, nullif(x.agreement_id, 0), x.worked_on, date_trunc('month', x.worked_on)::date, x.minutes, x.description,
-    sqlc.arg(import_id)::bigint, x.key, nullif(x.billed_for, 0)
+    sqlc.arg(import_id)::bigint, x.key, x.billed_before
 FROM (SELECT unnest(sqlc.arg(users)::bigint[]) AS user_id, unnest(sqlc.arg(projects)::bigint[]) AS project_id,
     unnest(sqlc.arg(agreements)::bigint[]) AS agreement_id, unnest(sqlc.arg(days)::date[]) AS worked_on,
     unnest(sqlc.arg(minutes)::bigint[]) AS minutes, unnest(sqlc.arg(descriptions)::text[]) AS description,
-    unnest(sqlc.arg(keys)::bytea[]) AS key, unnest(sqlc.arg(billed_for)::bigint[]) AS billed_for) x;
+    unnest(sqlc.arg(keys)::bytea[]) AS key, unnest(sqlc.arg(billed_before)::boolean[]) AS billed_before) x;
 
 -- Connections: API keys
 

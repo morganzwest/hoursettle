@@ -15,7 +15,7 @@ import PageHeader from '../components/PageHeader.vue'
 import PageLoading from '../components/PageLoading.vue'
 import SettlementChart from '../components/SettlementChart.vue'
 import TextField from '../components/TextField.vue'
-import { clock, dayMonth, describe, hasAllowance, invoiceNumber, longMonth, money, monthName, parseTime, short, waive as without, words } from '../format'
+import { addMonths, clock, dayMonth, describe, hasAllowance, invoiceNumber, listed, longMonth, money, monthName, parseTime, short, waive as without, words } from '../format'
 import type { InvoiceRef, MonthEnd, MonthEndItem } from '../types'
 
 const { data, error: loadError, reload } = useLoad(async () => {
@@ -64,6 +64,16 @@ const counted = (i: MonthEndItem) => {
   return `${first === i.month ? '' : `${monthName(first)} to `}${monthName(i.month)}: ${clock(settling(i).reduce((n, m) => n + m.usedMinutes, 0))}`
 }
 const months = (a: string, b: string) => (a === b ? longMonth(a) : `${longMonth(a)} to ${longMonth(b)}`)
+/** Months in a row are named by the first and the last. */
+const runs = (list: string[]) => {
+  const out: [string, string][] = []
+  for (const m of list) {
+    const run = out.at(-1)
+    if (run && addMonths(run[1] + '-01', 1).startsWith(m)) run[1] = m
+    else out.push([m, m])
+  }
+  return listed(out.map(([a, b]) => months(a, b)))
+}
 const span = (i: MonthEndItem) =>
   i.window.first === i.month ? monthName(i.month) : `${monthName(i.window.first)} to ${monthName(i.month)}`
 const used = (i: MonthEndItem) => i.window.months.reduce((n, m) => n + m.usedMinutes, 0)
@@ -195,7 +205,7 @@ const close = (i: MonthEndItem) =>
                 <p v-if="i.waivedBefore" class="col-span-full text-xs text-muted-foreground">{{ words(i.waivedBefore.minutes) }} {{ i.waivedBefore.minutes === 60 ? 'was' : 'were' }} waived when this month was closed before.</p>
               </div>
               <p v-if="i.empty" class="rounded-lg border bg-background px-3 py-2 text-sm">
-                <span class="font-medium">No time is logged for {{ months(i.empty.first, i.empty.last) }}.</span> {{ words(i.empty.allowedMinutes) }} {{ i.empty.allowedMinutes === 60 ? 'counts' : 'count' }} as unused because of that, which can lower what is charged now{{ i.agreement.carryUnused ? ' and later' : '' }}. If there was any, <RouterLink to="/import?kind=time" class="underline underline-offset-4">import it</RouterLink> before you close this.
+                <span class="font-medium">No billable time is logged for {{ runs(i.empty.months) }}.</span> {{ words(i.empty.allowedMinutes) }} {{ i.empty.allowedMinutes === 60 ? 'counts' : 'count' }} as unused because of that, which can lower what is charged {{ i.empty.now ? (i.empty.later ? 'now and later' : 'now') : 'later' }}. If there was any, <RouterLink to="/import?kind=time" class="underline underline-offset-4">import it</RouterLink> before you close this.
               </p>
               <MonthWeeks :id="`weeks-${i.agreement.id}`" :item="i" />
               <ErrorNote :message="error" />

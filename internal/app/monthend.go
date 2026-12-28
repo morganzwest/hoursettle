@@ -62,25 +62,31 @@ type MonthEndItem struct {
 
 // EmptyMonths are months whose time may never have been brought in.
 type EmptyMonths struct {
-	First   billing.Month   `json:"first"`
-	Last    billing.Month   `json:"last"`
+	Months  []billing.Month `json:"months"`
 	Allowed billing.Minutes `json:"allowedMinutes"` // all of which counts as unused
+	// Now and Later say which charges that can lower.
+	Now   bool `json:"now"`
+	Later bool `json:"later"`
 }
 
-// empty finds the months without time that a close would settle or carry on
-// from, among those invoiced elsewhere.
+// empty finds the months without time that make a difference to what is
+// charged, among those invoiced elsewhere.
 func (l *ledger) empty(windows []billing.Window) *EmptyMonths {
+	if !l.row.BillOverage {
+		return nil // whatever they used
+	}
 	var out *EmptyMonths
-	from := l.settlesFrom(windows[len(windows)-1])
+	last := windows[len(windows)-1]
+	from := l.settlesFrom(last)
 	for _, w := range windows {
 		for _, m := range w.Months {
 			if m.Month.Before(from) || !l.agreement().Elsewhere(m.Month) || m.Used > 0 || m.Allowed == 0 {
 				continue
 			}
 			if out == nil {
-				out = &EmptyMonths{First: m.Month}
+				out = &EmptyMonths{Now: last.Settled, Later: !last.Settled || l.row.CarryUnused}
 			}
-			out.Last = m.Month
+			out.Months = append(out.Months, m.Month)
 			out.Allowed += m.Allowed
 		}
 	}

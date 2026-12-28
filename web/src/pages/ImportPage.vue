@@ -46,7 +46,8 @@ const path = (what: string, more: Record<string, string> = {}) =>
 const oldTime = computed(() => {
   const all = preview.value?.willBill ?? []
   const boxes: [string, string, typeof all][] = [
-    ['Some hours will not count yet', 'They are from months that were invoiced elsewhere, which are closed. To count them, reopen the first month invoiced here. You can do that after saving this.', preview.value?.tooLate ?? []],
+    ['Some hours will not count yet', 'They are from months that were invoiced elsewhere, which are closed. To count them, reopen every closed month from the latest back to the first one invoiced here. You can do that after saving this.', preview.value?.tooLate ?? []],
+    ['Some hours are for projects without an agreement', 'They count towards nothing yet. Once a project has an agreement, they count if they are from before the first month to invoice here.', preview.value?.without ?? []],
     ['Some of this will be billed', 'It is billable, and from months that have finished but are not closed. If it has been billed already, say so above.', all.filter((b) => !b.prepaid)],
     ['Some of this uses up prepaid hours', 'It is billable, and from months that have finished. It comes off what they have bought, whichever day you choose above.', all.filter((b) => b.prepaid)],
   ]

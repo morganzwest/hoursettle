@@ -131,7 +131,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <ul v-if="current.length" class="space-y-3">
                 <li v-for="a in current" :key="a.id">
                   <p class="flex flex-wrap justify-between gap-x-3">
-                    <span class="font-medium">{{ a.name }}</span>
+                    <span class="font-medium wrap-anywhere">{{ a.name }}</span>
                     <span class="text-muted-foreground">{{ lasts(a) }}</span>
                   </p>
                   <template v-if="a.balance">
@@ -204,7 +204,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
         <div v-else class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
           <Card v-for="a in agreements" :key="a.id" :class="{ 'opacity-60': !a.inForce }">
             <CardHeader>
-              <CardTitle>{{ a.name }}</CardTitle>
+              <CardTitle class="wrap-anywhere">{{ a.name }}</CardTitle>
               <CardDescription>{{ describeKind(a) }}</CardDescription>
               <CardAction v-if="c.monthlyValuePence !== undefined"><Button variant="outline" size="sm" as-child><RouterLink :to="`/agreements/${a.id}`" :aria-label="`Open ${a.name}`">Open</RouterLink></Button></CardAction>
             </CardHeader>

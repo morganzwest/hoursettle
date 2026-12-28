@@ -575,18 +575,18 @@ type TeamMember struct {
 }
 
 type TimeEntry struct {
-	ID          int64
-	UserID      int64
-	ProjectID   int64
-	AgreementID *int64
-	WorkedOn    time.Time
-	CountsIn    time.Time
-	Minutes     int64
-	Description string
-	CreatedAt   time.Time
-	ImportID    *int64
-	ImportKey   []byte
-	BilledFor   *int64
+	ID           int64
+	UserID       int64
+	ProjectID    int64
+	AgreementID  *int64
+	WorkedOn     time.Time
+	CountsIn     time.Time
+	Minutes      int64
+	Description  string
+	CreatedAt    time.Time
+	ImportID     *int64
+	ImportKey    []byte
+	BilledBefore bool
 }
 
 type TimeSetting struct {

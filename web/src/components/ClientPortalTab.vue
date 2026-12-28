@@ -36,6 +36,7 @@ watch(portal, (p, before) => {
 })
 const { busy, error, run } = useAction()
 const save = async () => {
+  if (busy.value) return
   if (await run(() => api.put(path, wanted.value))) {
     await reload()
     toast.success('Portal saved')
@@ -133,7 +134,7 @@ const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.e
           <SwitchField v-model="form.enabled" :label="`On for ${client.name}`" />
           <SwitchField v-model="form.own" label="Settings of their own" hint="Otherwise they see what every client sees." />
           <PortalViewForm v-if="form.own" v-model="form.view" class="border-t pt-4" />
-          <Button :disabled="busy || !changed">Save changes</Button>
+          <Button :disabled="!changed" :aria-disabled="busy">Save changes</Button>
         </form>
       </CardContent>
     </Card>

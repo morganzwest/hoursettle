@@ -125,7 +125,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 
 <template>
   <PageHeader title="Email" description="Sends invoices, invites and password links from your own address.">
-    <Button v-if="panel" form="email" :disabled="busy || !changed">Save changes</Button>
+    <Button v-if="panel" form="email" :disabled="!changed" :aria-disabled="busy">Save changes</Button>
   </PageHeader>
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />

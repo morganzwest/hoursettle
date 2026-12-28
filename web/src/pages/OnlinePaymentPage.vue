@@ -60,7 +60,7 @@ const status = computed(() => {
 
 <template>
   <PageHeader title="Online payment" description="Lets clients pay an invoice from the portal, through your own Stripe account.">
-    <Button v-if="panel" form="payment" :disabled="busy || !(changed || again)">{{ again ? 'Check again' : 'Save changes' }}</Button>
+    <Button v-if="panel" form="payment" :disabled="!(changed || again)" :aria-disabled="busy">{{ again ? 'Check again' : 'Save changes' }}</Button>
   </PageHeader>
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || (error === panel?.problem ? '' : error)" class="mb-3" />

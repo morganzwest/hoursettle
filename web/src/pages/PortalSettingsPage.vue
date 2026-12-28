@@ -27,6 +27,7 @@ const { data: panel, error: loadError, reload } = useLoad(async () => {
 const changed = computed(() => !!panel.value && JSON.stringify(wanted(panel.value)) !== saved.value)
 const { busy, error, run } = useAction()
 const save = async () => {
+  if (busy.value) return
   if (await run(() => api.put('/portal-settings', wanted(panel.value!)))) {
     await reload()
     toast.success('Portal settings saved')
@@ -39,7 +40,7 @@ const access = (c: PortalPanel['clients'][number]) => (!c.enabled ? 'Off' : !c.c
 
 <template>
   <PageHeader title="Client portal" description="Lets people at your clients sign in to see their own time and invoices.">
-    <Button v-if="panel" form="portal" :disabled="busy || !changed">Save changes</Button>
+    <Button v-if="panel" form="portal" :disabled="!changed" :aria-disabled="busy">Save changes</Button>
   </PageHeader>
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />

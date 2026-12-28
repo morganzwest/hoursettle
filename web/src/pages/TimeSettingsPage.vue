@@ -68,6 +68,7 @@ const wrong = (hours: string) => !!hours.trim() && parseTime(hours) === null
 const hoursError = ref('')
 watch(form, () => wrong(form.hours) || form.people.some((p) => wrong(p.hours)) || (hoursError.value = ''))
 const save = async () => {
+  if (busy.value) return
   const weekMinutes = form.hours.trim() ? parseTime(form.hours) : null
   const people = form.people.map((p) => ({ userId: p.userId, weekMinutes: p.hours.trim() ? parseTime(p.hours) : 0 }))
   if ((form.hours.trim() && weekMinutes === null) || people.some((p) => p.weekMinutes === null)) {
@@ -94,7 +95,7 @@ const refused = (hours: string) => (hoursError.value && wrong(hours) ? { 'aria-i
 
 <template>
   <PageHeader title="Time settings" description="Get time logged and checked before it is billed. Turn on what suits your company.">
-    <Button v-if="panel" form="time-settings" :disabled="busy || !changed">Save changes</Button>
+    <Button v-if="panel" form="time-settings" :disabled="!changed" :aria-disabled="busy">Save changes</Button>
   </PageHeader>
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3" />

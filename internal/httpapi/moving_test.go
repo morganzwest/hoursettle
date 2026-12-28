@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -113,6 +114,11 @@ func TestImportingBeforeSayingWhatWasInvoiced(t *testing.T) {
 	w.expect("not counted", used(), 3*720)
 	refused := priya.call("POST", "/api/time", entry(project, "2026-11-05", 60), 409)
 	w.expect("why", at(refused, "error"), "November 2026 was invoiced elsewhere, and is closed. Log this as not billable, or ask a manager to reopen December 2026 first.")
+	w.now = time.Date(2027, 2, 2, 9, 0, 0, 0, time.UTC)
+	priya.call("POST", path+"/close", closing("2027-01", 0, -600), 200)
+	refused = priya.call("POST", "/api/time", entry(project, "2026-11-05", 60), 409)
+	w.expect("all in turn", at(refused, "error"), "November 2026 was invoiced elsewhere, and is closed. Log this as not billable, or ask a manager to reopen every month from January 2027 back to December 2026 first.")
+	priya.call("POST", path+"/reopen", nil, 204)
 	w.expect("later time is as ever", at(priya.get(path), "firstOpen"), "2027-01")
 	priya.call("POST", path+"/reopen", nil, 204)
 	w.expect("now it counts", used(), 3*720+180)
@@ -128,9 +134,9 @@ func TestOldTimeThatWasNeverBroughtIn(t *testing.T) {
 	agreement, project := harbour(priya, obj{"start": "2026-06-01", "kind": "rollover", "invoicedFrom": "2026-11"})
 	priya.add("/api/time", entry(project, "2026-11-05", 960))
 	empty := func() any { return at(priya.get("/api/month-end"), "items", 0, "empty") }
-	w.expect("five months", empty(), obj{"first": "2026-06", "last": "2026-10", "allowedMinutes": 3000})
-	priya.add("/api/time", entry(project, "2026-06-05", 600))
-	w.expect("four", empty(), obj{"first": "2026-07", "last": "2026-10", "allowedMinutes": 2400})
+	w.expect("five months", empty(), obj{"months": []string{"2026-06", "2026-07", "2026-08", "2026-09", "2026-10"}, "allowedMinutes": 3000, "now": true, "later": true})
+	priya.add("/api/time", entry(project, "2026-08-05", 600))
+	w.expect("four, not in a row", empty(), obj{"months": []string{"2026-06", "2026-07", "2026-09", "2026-10"}, "allowedMinutes": 2400, "now": true, "later": true})
 	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-11", 960, 960-600-2400), 200)
 	w.expect("closed", empty(), nil)
 }
@@ -165,6 +171,10 @@ func TestThePortalOfAnAgreementThatWasRunning(t *testing.T) {
 	hours := at(priya.get("/api/clients/"+client+"/portal/preview/home"), "hours", 0)
 	w.expect("October to December", at(hours, "last"), "2026-12")
 	w.expect("up to November", []any{at(hours, "through"), at(hours, "usedMinutes")}, []any{"2026-11", 300})
+	preview := "/api/clients/" + client + "/portal/preview"
+	w.expect("the same in the chart", at(priya.get(preview+"/home"), "months"), []obj{{"month": "2026-02", "minutes": 1400}, {"month": "2026-11", "minutes": 300}})
+	w.expect("and in the list", at(priya.get(preview+"/time?month=2026-11"), "totalMinutes"), 300)
+	w.expect("not what is open", at(priya.get(preview+"/time?month=2026-12"), "totalMinutes"), 0)
 }
 
 // An agreement that takes over does not invoice what was invoiced elsewhere, and
@@ -257,4 +267,73 @@ func TestNothingMoreAboutPeriodsInvoicedElsewhere(t *testing.T) {
 	priya.add("/api/time", entry(project, "2026-01-05", 720))
 	w.wait(6*time.Minute, smtp)
 	w.expect("no alert", len(w.wait(16*time.Minute, smtp)), 0)
+}
+
+// Old time finds its agreement even if the project was not on it, or on any,
+// when the time was imported.
+func TestOldTimeFollowsItsProject(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	client := priya.add("/api/clients", obj{"name": "Harbour"})
+	project := priya.add("/api/projects", obj{"name": "Website", "clientId": json.RawMessage(client)})
+	file := oldTime(priya, map[string]int{"2026-09": 14, "2026-10": 14})
+	preview := priya.upload("time", file, "billedTo=2026-10-31", 200)
+	w.expect("it says so", at(preview, "without"), []obj{{"id": json.RawMessage(project), "agreement": "Harbour, Website", "minutes": 1680, "from": "2026-09", "to": "2026-10", "prepaid": false}})
+	priya.saveFile("time", file, "billedTo=2026-10-31")
+
+	terms := obj{"from": "2026-09-01", "monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00}
+	add := func(name string, more obj) string {
+		in := obj{"clientId": json.RawMessage(client), "name": name, "kind": "averaged", "windowMonths": 3, "billOverage": true, "start": "2026-09-01", "invoicedFrom": "2026-11", "terms": terms}
+		maps.Copy(in, more)
+		return priya.add("/api/agreements", in)
+	}
+	move := func(to string) {
+		priya.call("PUT", "/api/projects/"+project, obj{"name": "Website", "clientId": json.RawMessage(client), "agreementId": json.RawMessage(to), "active": true, "memberIds": []int{}}, 204)
+	}
+	used := func(id string) any { return at(priya.get("/api/agreements/"+id), "usedMinutes") }
+
+	// First under one that invoices every month here, where it cannot count.
+	plain := add("Plain", obj{"invoicedFrom": nil})
+	move(plain)
+	w.expect("nothing yet", used(plain), 0)
+	support := add("Support", nil)
+	w.expect("not on it", used(support), 0)
+	move(support)
+	w.expect("it counts", used(support), 1680)
+	priya.add("/api/time", entry(project, "2026-11-05", 840))
+	var item any
+	for _, i := range at(priya.get("/api/month-end"), "items").([]any) {
+		if at(i, "agreement", "name") == "Support" {
+			item = i
+		}
+	}
+	w.expect("over", at(item, "window", "billedMinutes"), 720)
+	w.expect("no month is empty", at(item, "empty"), nil)
+
+	// Moving it back does not take what counts already.
+	move(plain)
+	w.expect("still there", used(support), 1680+840)
+}
+
+// Replacing an agreement from a date in the past brings its old time along, and
+// deleting the new one gives it back.
+func TestOldTimeWhenAnAgreementIsReplaced(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	old, project := harbour(priya, obj{"start": "2026-07-01"})
+	file := oldTime(priya, map[string]int{"2026-08": 14, "2026-09": 14, "2026-10": 14})
+	priya.saveFile("time", file, "billedTo=2026-10-31")
+	client := at(priya.get("/api/agreements/"+old), "clientId")
+	used := func(id string) any { return at(priya.get("/api/agreements/"+id), "usedMinutes") }
+	id := priya.add("/api/agreements", obj{
+		"clientId": client, "name": "New", "kind": "averaged", "windowMonths": 3, "billOverage": true, "start": "2026-09-01", "invoicedFrom": "2026-11", "replaces": json.RawMessage(old),
+		"terms": obj{"from": "2026-09-01", "monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00},
+	})
+	w.expect("its own months", used(id), 1680)
+	priya.call("PUT", "/api/agreements/"+old+"/invoiced-from", obj{"month": "2026-09"}, 422)
+	w.expect("not the old one's", used(old), 0)
+	priya.call("DELETE", "/api/agreements/"+id, nil, 204)
+	priya.call("PUT", "/api/agreements/"+old+"/invoiced-from", obj{"month": "2026-11"}, 204)
+	w.expect("all of it", used(old), 3*840)
+	_ = project
 }

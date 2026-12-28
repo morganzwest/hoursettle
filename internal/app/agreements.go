@@ -202,8 +202,13 @@ func (a *App) SetInvoicedFrom(ctx context.Context, id int64, m *billing.Month) e
 
 // placeBilled makes time that was imported as already billed count, if it is
 // from a month that was invoiced elsewhere, and not if it is from any other. It
-// returns what that changed, to put after what caused it.
+// returns what that changed, to put after what caused it. Call it whenever a
+// project gets an agreement, or an agreement other months. Once a month has been
+// closed, it waits until that is reopened.
 func (l *ledger) placeBilled(ctx context.Context, q *store.Queries) (string, error) {
+	if !hasMonths(l.row.Kind) || l.lastClosed != nil {
+		return "", nil
+	}
 	n, err := q.PlaceBilledTime(ctx, store.PlaceBilledTimeParams{
 		ID: l.row.ID, InvoicedFrom: l.nextToClose().First().Time(), FirstDay: l.row.StartDate, LastDay: l.row.EndDate,
 	})
@@ -214,6 +219,19 @@ func (l *ledger) placeBilled(ctx context.Context, q *store.Queries) (string, err
 		return fmt.Sprintf(", and left out %s that had been imported as already billed", formatMinutes(billing.Minutes(n.Removed))), err
 	}
 	return "", err
+}
+
+// placeOld is placeBilled for an agreement that is locked, but not loaded.
+func (a *App) placeOld(ctx context.Context, q *store.Queries, id int64) (moved string, err error) {
+	l, err := loadLedger(ctx, q, id)
+	if err != nil {
+		return "", err
+	}
+	err = a.quietly(ctx, q, l, func() error {
+		moved, err = l.placeBilled(ctx, q)
+		return err
+	})
+	return moved, err
 }
 
 func normaliseTerms(kind string, t *Terms) {
@@ -299,7 +317,11 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		if err != nil {
 			return 0, err
 		}
-		if err := a.record(ctx, q, AreaBilling, "Moved %s from %s, %s to %s", plural(n, "project"), client.Name, old.Agreement.Name, in.Name); err != nil {
+		moved, err := a.placeOld(ctx, q, id)
+		if err != nil {
+			return 0, err
+		}
+		if err := a.record(ctx, q, AreaBilling, "Moved %s from %s, %s to %s%s", plural(n, "project"), client.Name, old.Agreement.Name, in.Name, moved); err != nil {
 			return 0, err
 		}
 	}
@@ -412,6 +434,12 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 			if err := a.removeBlock(ctx, q, l, b); err != nil {
 				return err
 			}
+		}
+		// Time that came to it by itself is no reason to keep it.
+		none := *l
+		none.row.InvoicedFrom = nil
+		if _, err := none.placeBilled(ctx, q); err != nil {
+			return err
 		}
 		var moved int
 		if before != nil {
@@ -832,10 +860,16 @@ func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end
 	if err := a.endWhileWaiting(ctx, q, l, end); err != nil {
 		return err
 	}
-	if end == nil {
-		return a.record(ctx, q, AreaBilling, "Removed the end date of %s", l)
+	then := *l
+	then.row.EndDate = timePtr(end)
+	moved, err := then.placeBilled(ctx, q) // it may cover more days
+	if err != nil {
+		return err
 	}
-	return a.record(ctx, q, AreaBilling, "Set %s to end on %s", l, formatDate(*end))
+	if end == nil {
+		return a.record(ctx, q, AreaBilling, "Removed the end date of %s%s", l, moved)
+	}
+	return a.record(ctx, q, AreaBilling, "Set %s to end on %s%s", l, formatDate(*end), moved)
 }
 
 // keepsClosed reports whether another end date leaves every closed month as it

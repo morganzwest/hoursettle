@@ -44,6 +44,7 @@ const { data: panel, error: loadError, reload } = useLoad(async () => {
 
 const { busy, error, run } = useAction()
 const save = async () => {
+  if (busy.value) return
   const ok = await run(async () => {
     const sent = body()
     await api.put('/auth', sent)
@@ -88,7 +89,7 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
 
 <template>
   <PageHeader title="Authentication">
-    <Button v-if="panel" form="authentication" :disabled="busy || !changed">Save changes</Button>
+    <Button v-if="panel" form="authentication" :disabled="!changed" :aria-disabled="busy">Save changes</Button>
   </PageHeader>
   <LeaveGuard :changed="changed" />
   <ErrorNote :message="loadError || error" class="mb-3 max-w-3xl" />

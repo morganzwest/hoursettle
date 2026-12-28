@@ -144,7 +144,7 @@ const actions = computed<[string, () => unknown][]>(() => {
   <template v-if="inv">
     <div v-if="data?.absent.length" class="mx-auto mb-3 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm print:hidden">
       <p class="text-destructive">Could not load {{ listed(data.absent) }}, so {{ inv.status === 'draft' && !emails ? 'it cannot be issued yet' : 'something may be missing here' }}.</p>
-      <Button variant="outline" size="sm" @click="reload">Try again</Button>
+      <Button variant="outline" size="sm" @click="redrawn">Try again</Button>
     </div>
     <DraftBox v-if="inv.status === 'draft' && can('billing')" :invoice="inv" :lacks="lacks" @changed="redrawn" />
     <InvoiceMailNote v-else-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload">
