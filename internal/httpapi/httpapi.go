@@ -76,6 +76,7 @@ func New(c Config) http.Handler {
 		r.Get("/sso/saml/metadata", s.samlMetadata)
 		r.Get("/logo", s.logo)
 		r.Get("/portal/session", s.portalSession)
+		r.Post("/stripe/webhook", s.stripeWebhook) // signed by Stripe
 		r.Group(func(r chi.Router) {
 			r.Use(slowDown(20)) // for anyone guessing
 			r.Post("/setup", s.setup)
@@ -106,6 +107,8 @@ func New(c Config) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireContact)
 			r.Post("/portal/password", s.portalPassword)
+			r.Post("/portal/extra/{id}", s.answerExtra)
+			r.With(s.slowDownEach(20)).Post("/portal/invoices/{invoice}/pay", s.payInvoice)
 			r.Route("/portal", func(r chi.Router) { s.portalRoutes(r, ownClient) })
 		})
 
@@ -199,6 +202,14 @@ func New(c Config) http.Handler {
 				r.Post("/invoices/{id}/email", s.emailInvoice)
 				r.Put("/invoices/{id}/reminders", s.setReminders)
 				r.Get("/email-status", s.emailStatus)
+
+				r.Get("/agreements/{id}/extra", s.quoteExtra)
+				r.Post("/agreements/{id}/extra", s.askExtra)
+				r.Get("/extra", s.recentExtra)
+				r.Delete("/extra/{id}", s.withdrawExtra)
+				r.Get("/invoices/{id}/payments", s.invoicePayments)
+				r.Get("/payment-status", s.paymentStatus)
+				r.Post("/payments/{payment}/dealt-with", s.dealWithPayment)
 			})
 
 			// Admin: people, sign-in and the company's details.
@@ -215,9 +226,15 @@ func New(c Config) http.Handler {
 				r.Get("/email", s.emailPanel)
 				r.Get("/email/sent", s.sentEmails)
 				r.Post("/email/reminders", s.previewReminders)
+				r.Get("/online-payment", s.stripePanel)
+				r.Get("/profit", s.profit)
+				r.Get("/costs", s.costs)
+				r.Put("/costs/{id}", s.setCost)
+				r.Delete("/costs/{id}", s.deleteCost)
 				r.Group(func(r chi.Router) {
 					r.Use(s.requireRecent)
 					r.Put("/email", s.updateEmail)
+					r.Put("/online-payment", s.updateStripe)
 					r.Post("/email/test", s.testEmail)
 					r.Put("/people/{id}", s.updateAccess)
 					r.Post("/people/{id}/reset", s.resetPassword)

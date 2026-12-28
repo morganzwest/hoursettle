@@ -1,0 +1,93 @@
+<script setup lang="ts">
+import { CircleAlertIcon } from '@lucide/vue'
+import { computed, reactive } from 'vue'
+import { toast } from 'vue-sonner'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { api, useAction, useLoad, useWatching } from '../api'
+import CopyField from '../components/CopyField.vue'
+import ErrorNote from '../components/ErrorNote.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SwitchField from '../components/SwitchField.vue'
+import TextField from '../components/TextField.vue'
+import { moment } from '../format'
+import type { StripePanel } from '../types'
+
+const form = reactive({ enabled: false, key: '', webhookSecret: '' })
+const loading = useLoad(() => api.get<StripePanel>('/online-payment'))
+const { data: panel, error: loadError, reload } = loading
+// Saving makes Stripe send a message. It is usually here within seconds.
+const watchAgain = useWatching(loading, (p) => p.enabled && !p.heardAt)
+const fill = () => Object.assign(form, { enabled: panel.value!.enabled, key: '', webhookSecret: '' })
+void reload().then(() => panel.value && fill())
+
+const changed = computed(() => !!panel.value && (form.enabled !== panel.value.enabled || !!form.key || !!form.webhookSecret))
+const { busy, error, run } = useAction()
+const save = async () => {
+  const saved = await run(async () => {
+    await api.put('/online-payment', form)
+    watchAgain()
+    await reload()
+    fill()
+  })
+  if (saved) toast.success('Online payment settings saved')
+}
+const status = computed(() => {
+  const p = panel.value!
+  if (!p.enabled) return p.unfinished ? `${p.unfinished === 1 ? 'One payment is' : `${p.unfinished} payments are`} not finished. ${p.unfinished === 1 ? 'It is' : 'They are'} still followed to the end.` : ''
+  if (!p.heardAt) return 'Nothing has come from Stripe yet. A message should arrive within a minute of saving. If it does not, check the address and the signing secret of the webhook.'
+  return `The webhook works. Stripe last sent a message ${moment(p.heardAt)}.`
+})
+</script>
+
+<template>
+  <PageHeader title="Online payment" description="Lets clients pay an invoice from the portal, through your own Stripe account.">
+    <Button v-if="panel" form="payment" :disabled="busy || !changed">Save changes</Button>
+  </PageHeader>
+  <ErrorNote :message="loadError || error" class="mb-3" />
+  <template v-if="panel">
+    <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>{{ panel.enabled ? 'Online payment is stopped' : 'Online payment cannot be turned on yet' }}</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
+    <Alert v-else-if="panel.enabled && panel.problem" variant="destructive" class="mb-3"><CircleAlertIcon /><AlertTitle>Clients cannot pay at the moment</AlertTitle><AlertDescription>{{ panel.problem }}</AlertDescription></Alert>
+    <div class="grid items-start gap-3 lg:grid-cols-2">
+      <Card>
+        <CardHeader><CardTitle>Stripe</CardTitle><CardDescription>Card details go to Stripe and never reach Hoursettle.</CardDescription></CardHeader>
+        <CardContent>
+          <form id="payment" class="space-y-4" @submit.prevent="save">
+            <SwitchField v-model="form.enabled" label="Take payments online" hint="Saving checks that the key works." :disabled="!!panel.blocked && !form.enabled" />
+            <TextField v-model="form.key" label="Key" type="password" autocomplete="off" spellcheck="false" :placeholder="panel.hasKey ? `Saved, ending ${panel.keyHint}. Type to replace it` : ''" hint="A restricted key is safest. It starts with rk_live_." :required="form.enabled && !panel.hasKey" />
+            <TextField v-model="form.webhookSecret" label="Webhook signing secret" type="password" autocomplete="off" spellcheck="false" :placeholder="panel.hasSecret ? 'Saved. Type to replace it' : ''" hint="It starts with whsec_." :required="form.enabled && !panel.hasSecret" />
+            <p v-if="panel.enabled && !panel.live" class="rounded-lg border bg-muted/50 px-3 py-2"><span class="font-medium">Test mode.</span> This key only tries the connection. Clients see nothing until you use a live one.</p>
+            <p v-if="status" role="status" class="text-muted-foreground">{{ status }}</p>
+          </form>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader><CardTitle>How to set it up</CardTitle><CardDescription>It takes a few minutes. You need to be able to change settings in Stripe.</CardDescription></CardHeader>
+        <CardContent>
+          <ol class="space-y-4">
+            <li>
+              <h3 class="font-medium">1. Make a key</h3>
+              <p class="text-muted-foreground">In Stripe, find API keys and create a restricted key. Give it Write for Checkout Sessions and nothing else.</p>
+            </li>
+            <li class="space-y-2">
+              <div>
+                <h3 class="font-medium">2. Add a webhook</h3>
+                <p class="text-muted-foreground">Find Webhooks in Stripe and add an endpoint with this address, so that Stripe can say when an invoice is paid.</p>
+              </div>
+              <CopyField label="Address" :value="panel.webhook" />
+              <div>
+                <p class="text-muted-foreground">Choose these events:</p>
+                <ul class="font-mono text-xs"><li v-for="e in panel.events" :key="e" class="wrap-anywhere">{{ e }}</li></ul>
+              </div>
+            </li>
+            <li>
+              <h3 class="font-medium">3. Paste both here</h3>
+              <p class="text-muted-foreground">Paste the key and the webhook's signing secret, turn it on and save. You choose the ways to pay in Stripe. Refunds are made there too.</p>
+            </li>
+          </ol>
+        </CardContent>
+      </Card>
+    </div>
+  </template>
+</template>

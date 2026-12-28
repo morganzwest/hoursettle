@@ -1,10 +1,16 @@
-import type { Agreement, Kind, SentEmail } from './types'
+import type { Agreement, Kind, Part, SentEmail } from './types'
 
 const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' })
 
 const wholePounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', maximumFractionDigits: 0 })
 
 export const money = (pence: number) => pounds.format(pence / 100)
+
+/** An amount in the smallest unit of any currency, such as usd. */
+export function amountIn(amount: number, currency: string): string {
+  const format = new Intl.NumberFormat('en-GB', { style: 'currency', currency })
+  return format.format(amount / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2))
+}
 
 /** Without pennies, for totals at a glance. */
 export const roughMoney = (pence: number) => wholePounds.format(pence / 100)
@@ -101,6 +107,31 @@ export function moment(at: string, now = new Date()): string {
   if (days === 1) return `yesterday at ${time}`
   if (days === -1) return `tomorrow at ${time}`
   return then.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', ...(then.getFullYear() !== now.getFullYear() && { year: 'numeric' }) })
+}
+
+/** Like moment, but always with the time, for a record of what happened. */
+export const exactly = (at: string, now = new Date()) => {
+  const said = moment(at, now)
+  return said.includes(' at ') ? said : `${said} at ${clockTime.format(new Date(at))}`
+}
+
+/** Some months in a row, such as "January to March 2026". */
+export function period(first: string, last: string): string {
+  if (first === last) return longMonth(first)
+  return `${first.slice(0, 4) === last.slice(0, 4) ? monthName(first) : longMonth(first)} to ${longMonth(last)}`
+}
+
+/** Hours beyond those included: "8 extra hours", or "1 hour 30 minutes extra". */
+export const extra = (minutes: number) => (minutes % 60 ? `${words(minutes)} extra` : words(minutes).replace(' ', ' extra '))
+
+/** What is left to bill once some time is waived. The hours nobody agreed to go first. */
+export function waive(parts: Part[], minutes: number): Part[] {
+  const out = [...parts].reverse().map((p) => {
+    const off = Math.min(minutes, p.minutes)
+    minutes -= off
+    return off ? { ...p, minutes: p.minutes - off, amountPence: Math.floor(((p.minutes - off) * p.ratePence + 30) / 60) } : p
+  })
+  return out.reverse().filter((p) => p.minutes)
 }
 
 /** Today where the person is, not in UTC. */

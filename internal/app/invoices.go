@@ -44,6 +44,7 @@ type InvoiceSummary struct {
 	DueOn         *billing.Date  `json:"dueOn"`
 	PaidOn        *billing.Date  `json:"paidOn"`
 	Overdue       bool           `json:"overdue"`
+	Arriving      bool           `json:"arriving,omitempty"` // an online payment is on its way
 	Reference     string         `json:"reference"`
 	Subtotal      billing.Pence  `json:"subtotalPence"`
 	TaxRate       int32          `json:"taxRateBasisPoints"`
@@ -60,6 +61,7 @@ type Invoice struct {
 	DueOn          *billing.Date  `json:"dueOn"`
 	PaidOn         *billing.Date  `json:"paidOn"`
 	Overdue        bool           `json:"overdue"`
+	Arriving       bool           `json:"arriving,omitempty"` // an online payment is on its way
 	SellerName     string         `json:"sellerName"`
 	SellerAddress  string         `json:"sellerAddress"`
 	CompanyNumber  string         `json:"companyNumber"`
@@ -185,6 +187,14 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 	if err != nil {
 		return nil, err
 	}
+	ids := []int64{}
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	arriving, err := a.arriving(ctx, a.q, ids...)
+	if err != nil {
+		return nil, err
+	}
 	out := []InvoiceSummary{}
 	for _, r := range rows {
 		rate := r.TaxRateBp
@@ -201,6 +211,9 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 		if r.Month != nil {
 			m := monthOf(*r.Month)
 			s.Month = &m
+		}
+		if arriving[r.ID] && r.Status == Issued {
+			s.Arriving, s.Overdue = true, false
 		}
 		out = append(out, s)
 	}
@@ -238,6 +251,11 @@ func (a *App) invoice(ctx context.Context, r store.Invoice) (Invoice, error) {
 	if r.Month != nil {
 		m := monthOf(*r.Month)
 		inv.Month = &m
+	}
+	if arriving, err := a.arriving(ctx, a.q, r.ID); err != nil {
+		return inv, err
+	} else if arriving[r.ID] && r.Status == Issued {
+		inv.Arriving, inv.Overdue = true, false
 	}
 	if r.Status == Draft {
 		h, err := loadLetterhead(ctx, a.q, r.ClientID)
@@ -315,6 +333,7 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 
 // MarkInvoice moves an issued invoice to paid or void, or a paid one back.
 func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
+	defer a.wake() // to close its payment page
 	return a.tx(ctx, func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, id)
 		if err != nil {
@@ -351,6 +370,9 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		}
 		if status == Paid || status == Void {
 			if err := q.CancelEmails(ctx, cancel); err != nil {
+				return err
+			}
+			if _, err := q.CheckPaymentsNow(ctx, store.CheckPaymentsNowParams{Now: a.now(), Invoice: &id}); err != nil {
 				return err
 			}
 		}

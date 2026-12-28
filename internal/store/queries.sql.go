@@ -42,8 +42,8 @@ func (q *Queries) AddContactReset(ctx context.Context, arg AddContactResetParams
 }
 
 const addEmail = `-- name: AddEmail :exec
-INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at, request_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
 ON CONFLICT (invoice_id, kind, lower(recipient)) WHERE status = 'waiting' AND invoice_id IS NOT NULL
 DO UPDATE SET note = excluded.note, created_at = excluded.created_at, is_copy = emails.is_copy AND excluded.is_copy,
     attempts = emails.attempts + (emails.note <> excluded.note)::integer,
@@ -60,6 +60,7 @@ type AddEmailParams struct {
 	Secret      []byte
 	LinkHash    []byte
 	NextAt      time.Time
+	RequestID   *int64
 }
 
 // Sending the same again before it has gone replaces what it says. If it is
@@ -75,6 +76,7 @@ func (q *Queries) AddEmail(ctx context.Context, arg AddEmailParams) error {
 		arg.Secret,
 		arg.LinkHash,
 		arg.NextAt,
+		arg.RequestID,
 	)
 	return err
 }
@@ -100,6 +102,74 @@ func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
 		arg.Actor,
 		arg.Area,
 		arg.Summary,
+	)
+	return err
+}
+
+const addExtraRequest = `-- name: AddExtraRequest :one
+
+INSERT INTO extra_requests (agreement_id, first_month, last_month, minutes, included_minutes, rate_pence, message, asked_by, asked_by_name, asked_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id
+`
+
+type AddExtraRequestParams struct {
+	AgreementID     int64
+	FirstMonth      time.Time
+	LastMonth       time.Time
+	Minutes         int64
+	IncludedMinutes int64
+	RatePence       int64
+	Message         string
+	AskedBy         int64
+	AskedByName     string
+	AskedAt         time.Time
+}
+
+// Extra hours
+func (q *Queries) AddExtraRequest(ctx context.Context, arg AddExtraRequestParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addExtraRequest,
+		arg.AgreementID,
+		arg.FirstMonth,
+		arg.LastMonth,
+		arg.Minutes,
+		arg.IncludedMinutes,
+		arg.RatePence,
+		arg.Message,
+		arg.AskedBy,
+		arg.AskedByName,
+		arg.AskedAt,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const addPayment = `-- name: AddPayment :exec
+INSERT INTO payments (id, invoice_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, next_check_at)
+VALUES ($1, $2, 'creating', $3, $4, $5, $6, $7, $8)
+`
+
+type AddPaymentParams struct {
+	ID            pgtype.UUID
+	InvoiceID     *int64
+	AmountPence   int64
+	OpenedByName  string
+	OpenedByEmail string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	NextCheckAt   time.Time
+}
+
+func (q *Queries) AddPayment(ctx context.Context, arg AddPaymentParams) error {
+	_, err := q.db.Exec(ctx, addPayment,
+		arg.ID,
+		arg.InvoiceID,
+		arg.AmountPence,
+		arg.OpenedByName,
+		arg.OpenedByEmail,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+		arg.NextCheckAt,
 	)
 	return err
 }
@@ -178,6 +248,38 @@ type AddTeamMemberParams struct {
 func (q *Queries) AddTeamMember(ctx context.Context, arg AddTeamMemberParams) error {
 	_, err := q.db.Exec(ctx, addTeamMember, arg.TeamID, arg.UserID)
 	return err
+}
+
+const addUnknownPayment = `-- name: AddUnknownPayment :execrows
+INSERT INTO payments (id, session_id, status, amount_pence, created_at, expires_at, finished_at, next_check_at, received, currency, reference, payer_email, problem)
+VALUES ($1, $2, 'paid', $3, $4, $4, $4, $4, $3, $5, $6, $7, 'unknown') ON CONFLICT DO NOTHING
+`
+
+type AddUnknownPaymentParams struct {
+	ID          pgtype.UUID
+	SessionID   *string
+	AmountPence int64
+	CreatedAt   time.Time
+	Currency    string
+	Reference   string
+	PayerEmail  string
+}
+
+// Money that arrived for a payment there is no record of.
+func (q *Queries) AddUnknownPayment(ctx context.Context, arg AddUnknownPaymentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addUnknownPayment,
+		arg.ID,
+		arg.SessionID,
+		arg.AmountPence,
+		arg.CreatedAt,
+		arg.Currency,
+		arg.Reference,
+		arg.PayerEmail,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const answerAsking = `-- name: AnswerAsking :exec
@@ -284,12 +386,40 @@ func (q *Queries) CancelEmails(ctx context.Context, arg CancelEmailsParams) erro
 	return err
 }
 
+const cancelRequestEmails = `-- name: CancelRequestEmails :exec
+UPDATE emails SET status = 'cancelled' WHERE request_id = $1 AND status = 'waiting'
+`
+
+func (q *Queries) CancelRequestEmails(ctx context.Context, requestID *int64) error {
+	_, err := q.db.Exec(ctx, cancelRequestEmails, requestID)
+	return err
+}
+
+const checkPaymentsNow = `-- name: CheckPaymentsNow :execrows
+UPDATE payments SET next_check_at = $1::timestamptz
+WHERE status = 'open' AND ($2::bigint IS NULL OR invoice_id = $2)
+`
+
+type CheckPaymentsNowParams struct {
+	Now     time.Time
+	Invoice *int64
+}
+
+// For an invoice that has changed, or for all of them.
+func (q *Queries) CheckPaymentsNow(ctx context.Context, arg CheckPaymentsNowParams) (int64, error) {
+	result, err := q.db.Exec(ctx, checkPaymentsNow, arg.Now, arg.Invoice)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimAsking = `-- name: ClaimAsking :one
 UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
 WHERE id = (
     SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz AND e.kind IN ('forgot', 'portal-forgot')
     ORDER BY e.id LIMIT 1 FOR UPDATE SKIP LOCKED
-) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at
+) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at, request_id
 `
 
 type ClaimAskingParams struct {
@@ -316,6 +446,7 @@ func (q *Queries) ClaimAsking(ctx context.Context, arg ClaimAskingParams) (Email
 		&i.Problem,
 		&i.CreatedAt,
 		&i.SentAt,
+		&i.RequestID,
 	)
 	return i, err
 }
@@ -325,7 +456,7 @@ UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
 WHERE id = (
     SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz AND e.kind NOT IN ('forgot', 'portal-forgot')
     ORDER BY e.invoice_id IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
-) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at
+) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at, request_id
 `
 
 type ClaimEmailParams struct {
@@ -354,6 +485,7 @@ func (q *Queries) ClaimEmail(ctx context.Context, arg ClaimEmailParams) (Email, 
 		&i.Problem,
 		&i.CreatedAt,
 		&i.SentAt,
+		&i.RequestID,
 	)
 	return i, err
 }
@@ -982,6 +1114,23 @@ func (q *Queries) DeleteContactResets(ctx context.Context, contactID int64) erro
 	return err
 }
 
+const deleteCost = `-- name: DeleteCost :execrows
+DELETE FROM person_costs WHERE user_id = $1 AND from_date = $2
+`
+
+type DeleteCostParams struct {
+	UserID   int64
+	FromDate time.Time
+}
+
+func (q *Queries) DeleteCost(ctx context.Context, arg DeleteCostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCost, arg.UserID, arg.FromDate)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteEmail = `-- name: DeleteEmail :exec
 DELETE FROM emails WHERE id = $1
 `
@@ -1177,6 +1326,36 @@ DELETE FROM time_entries WHERE id = $1
 func (q *Queries) DeleteTime(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteTime, id)
 	return err
+}
+
+const endExtraRequest = `-- name: EndExtraRequest :execrows
+UPDATE extra_requests SET status = $2, ended_at = $3, answered_by_name = $4, answered_by_email = $5, note = $6
+WHERE id = $1 AND status = 'waiting'
+`
+
+type EndExtraRequestParams struct {
+	ID              int64
+	Status          string
+	EndedAt         *time.Time
+	AnsweredByName  string
+	AnsweredByEmail string
+	Note            string
+}
+
+// Only one that is still waiting. Lock the agreement first.
+func (q *Queries) EndExtraRequest(ctx context.Context, arg EndExtraRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endExtraRequest,
+		arg.ID,
+		arg.Status,
+		arg.EndedAt,
+		arg.AnsweredByName,
+		arg.AnsweredByEmail,
+		arg.Note,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const expireEmails = `-- name: ExpireEmails :exec
@@ -1435,6 +1614,34 @@ func (q *Queries) GetEmailSettings(ctx context.Context) (EmailSetting, error) {
 	return i, err
 }
 
+const getExtraRequest = `-- name: GetExtraRequest :one
+SELECT id, agreement_id, first_month, last_month, minutes, included_minutes, rate_pence, message, status, asked_by, asked_by_name, asked_at, answered_by_name, answered_by_email, note, ended_at FROM extra_requests WHERE id = $1
+`
+
+func (q *Queries) GetExtraRequest(ctx context.Context, id int64) (ExtraRequest, error) {
+	row := q.db.QueryRow(ctx, getExtraRequest, id)
+	var i ExtraRequest
+	err := row.Scan(
+		&i.ID,
+		&i.AgreementID,
+		&i.FirstMonth,
+		&i.LastMonth,
+		&i.Minutes,
+		&i.IncludedMinutes,
+		&i.RatePence,
+		&i.Message,
+		&i.Status,
+		&i.AskedBy,
+		&i.AskedByName,
+		&i.AskedAt,
+		&i.AnsweredByName,
+		&i.AnsweredByEmail,
+		&i.Note,
+		&i.EndedAt,
+	)
+	return i, err
+}
+
 const getIdentity = `-- name: GetIdentity :one
 SELECT user_id FROM identities WHERE provider = $1 AND issuer = $2 AND subject = $3
 `
@@ -1573,6 +1780,38 @@ func (q *Queries) GetLogo(ctx context.Context) (GetLogoRow, error) {
 	return i, err
 }
 
+const getPayment = `-- name: GetPayment :one
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE id = $1
+`
+
+func (q *Queries) GetPayment(ctx context.Context, id pgtype.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, getPayment, id)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.InvoiceID,
+		&i.SessionID,
+		&i.Status,
+		&i.AmountPence,
+		&i.OpenedByName,
+		&i.OpenedByEmail,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.ProcessingAt,
+		&i.FinishedAt,
+		&i.NextCheckAt,
+		&i.ChecksFailed,
+		&i.Received,
+		&i.Currency,
+		&i.Reference,
+		&i.PayerEmail,
+		&i.Problem,
+		&i.DealtWithAt,
+		&i.DealtWithBy,
+	)
+	return i, err
+}
+
 const getPortalSettings = `-- name: GetPortalSettings :one
 SELECT only_row, enabled, colour, welcome, view FROM portal_settings
 `
@@ -1648,6 +1887,29 @@ func (q *Queries) GetSettings(ctx context.Context) (Setting, error) {
 		&i.NextInvoice,
 		&i.CompanyNumber,
 		&i.TaxNumber,
+	)
+	return i, err
+}
+
+const getStripeSettings = `-- name: GetStripeSettings :one
+
+SELECT only_row, enabled, api_key, webhook_secret, key_hint, live, heard_at, problem, installation FROM stripe_settings
+`
+
+// Online payment. Lock the invoice before one of its payments.
+func (q *Queries) GetStripeSettings(ctx context.Context) (StripeSetting, error) {
+	row := q.db.QueryRow(ctx, getStripeSettings)
+	var i StripeSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.Enabled,
+		&i.ApiKey,
+		&i.WebhookSecret,
+		&i.KeyHint,
+		&i.Live,
+		&i.HeardAt,
+		&i.Problem,
+		&i.Installation,
 	)
 	return i, err
 }
@@ -1944,6 +2206,17 @@ func (q *Queries) LastWorkedOn(ctx context.Context, agreementID *int64) (time.Ti
 	return worked_on, err
 }
 
+const latestPaymentStatus = `-- name: LatestPaymentStatus :one
+SELECT coalesce((SELECT status FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC LIMIT 1), '')::text AS status
+`
+
+func (q *Queries) LatestPaymentStatus(ctx context.Context, invoiceID *int64) (string, error) {
+	row := q.db.QueryRow(ctx, latestPaymentStatus, invoiceID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const linkSCIMGroup = `-- name: LinkSCIMGroup :execrows
 UPDATE scim_groups SET team_id = $2 WHERE id = $1
 `
@@ -2057,6 +2330,31 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listArriving = `-- name: ListArriving :many
+SELECT invoice_id::bigint AS invoice_id FROM payments WHERE status = 'processing' AND invoice_id = ANY($1::bigint[])
+`
+
+// Invoices with a payment on its way.
+func (q *Queries) ListArriving(ctx context.Context, invoiceIds []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listArriving, invoiceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var invoice_id int64
+		if err := rows.Scan(&invoice_id); err != nil {
+			return nil, err
+		}
+		items = append(items, invoice_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2256,6 +2554,32 @@ func (q *Queries) ListContacts(ctx context.Context, clientID int64) ([]ListConta
 	return items, nil
 }
 
+const listCosts = `-- name: ListCosts :many
+
+SELECT user_id, from_date, hour_pence FROM person_costs ORDER BY user_id, from_date
+`
+
+// What people cost. Only for admins.
+func (q *Queries) ListCosts(ctx context.Context) ([]PersonCost, error) {
+	rows, err := q.db.Query(ctx, listCosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PersonCost{}
+	for rows.Next() {
+		var i PersonCost
+		if err := rows.Scan(&i.UserID, &i.FromDate, &i.HourPence); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEmailFailures = `-- name: ListEmailFailures :many
 SELECT DISTINCT i.id, i.number FROM invoices i JOIN emails e ON e.invoice_id = i.id
 WHERE i.status = 'issued' AND e.status = 'failed' AND NOT e.is_copy
@@ -2290,7 +2614,7 @@ func (q *Queries) ListEmailFailures(ctx context.Context) ([]ListEmailFailuresRow
 }
 
 const listEmails = `-- name: ListEmails :many
-SELECT e.id, e.kind, e.recipient, e.is_copy, e.invoice_id, e.reminder_day, e.note, e.secret, e.link_hash, e.status, e.attempts, e.next_at, e.problem, e.created_at, e.sent_at, i.number, i.buyer_name FROM emails e LEFT JOIN invoices i ON i.id = e.invoice_id
+SELECT e.id, e.kind, e.recipient, e.is_copy, e.invoice_id, e.reminder_day, e.note, e.secret, e.link_hash, e.status, e.attempts, e.next_at, e.problem, e.created_at, e.sent_at, e.request_id, i.number, i.buyer_name FROM emails e LEFT JOIN invoices i ON i.id = e.invoice_id
 WHERE e.kind NOT IN ('forgot', 'portal-forgot') AND e.created_at > $1::timestamptz
   AND ($2::text IS NULL OR e.status = $2)
   AND ($3::bigint IS NULL OR e.id < $3)
@@ -2320,6 +2644,7 @@ type ListEmailsRow struct {
 	Problem     string
 	CreatedAt   time.Time
 	SentAt      *time.Time
+	RequestID   *int64
 	Number      *int32
 	BuyerName   *string
 }
@@ -2354,6 +2679,7 @@ func (q *Queries) ListEmails(ctx context.Context, arg ListEmailsParams) ([]ListE
 			&i.Problem,
 			&i.CreatedAt,
 			&i.SentAt,
+			&i.RequestID,
 			&i.Number,
 			&i.BuyerName,
 		); err != nil {
@@ -2396,6 +2722,47 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 			&i.Actor,
 			&i.Area,
 			&i.Summary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExtraRequests = `-- name: ListExtraRequests :many
+SELECT id, agreement_id, first_month, last_month, minutes, included_minutes, rate_pence, message, status, asked_by, asked_by_name, asked_at, answered_by_name, answered_by_email, note, ended_at FROM extra_requests WHERE agreement_id = ANY($1::bigint[]) ORDER BY id
+`
+
+func (q *Queries) ListExtraRequests(ctx context.Context, agreementIds []int64) ([]ExtraRequest, error) {
+	rows, err := q.db.Query(ctx, listExtraRequests, agreementIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExtraRequest{}
+	for rows.Next() {
+		var i ExtraRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgreementID,
+			&i.FirstMonth,
+			&i.LastMonth,
+			&i.Minutes,
+			&i.IncludedMinutes,
+			&i.RatePence,
+			&i.Message,
+			&i.Status,
+			&i.AskedBy,
+			&i.AskedByName,
+			&i.AskedAt,
+			&i.AnsweredByName,
+			&i.AnsweredByEmail,
+			&i.Note,
+			&i.EndedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2453,7 +2820,7 @@ func (q *Queries) ListInvites(ctx context.Context, expiresAt time.Time) ([]ListI
 }
 
 const listInvoiceEmails = `-- name: ListInvoiceEmails :many
-SELECT id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC, id DESC
+SELECT id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at, request_id FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC, id DESC
 `
 
 func (q *Queries) ListInvoiceEmails(ctx context.Context, invoiceID *int64) ([]Email, error) {
@@ -2481,6 +2848,7 @@ func (q *Queries) ListInvoiceEmails(ctx context.Context, invoiceID *int64) ([]Em
 			&i.Problem,
 			&i.CreatedAt,
 			&i.SentAt,
+			&i.RequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -2510,6 +2878,51 @@ func (q *Queries) ListInvoiceLines(ctx context.Context, invoiceID int64) ([]Invo
 			&i.Position,
 			&i.Description,
 			&i.AmountPence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInvoicePayments = `-- name: ListInvoicePayments :many
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC
+`
+
+func (q *Queries) ListInvoicePayments(ctx context.Context, invoiceID *int64) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listInvoicePayments, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Payment{}
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.InvoiceID,
+			&i.SessionID,
+			&i.Status,
+			&i.AmountPence,
+			&i.OpenedByName,
+			&i.OpenedByEmail,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.ProcessingAt,
+			&i.FinishedAt,
+			&i.NextCheckAt,
+			&i.ChecksFailed,
+			&i.Received,
+			&i.Currency,
+			&i.Reference,
+			&i.PayerEmail,
+			&i.Problem,
+			&i.DealtWithAt,
+			&i.DealtWithBy,
 		); err != nil {
 			return nil, err
 		}
@@ -2701,6 +3114,155 @@ func (q *Queries) ListPasskeys(ctx context.Context, userID int64) ([]Passkey, er
 	return items, nil
 }
 
+const listPaymentProblems = `-- name: ListPaymentProblems :many
+SELECT p.id, p.invoice_id, p.session_id, p.status, p.amount_pence, p.opened_by_name, p.opened_by_email, p.created_at, p.expires_at, p.processing_at, p.finished_at, p.next_check_at, p.checks_failed, p.received, p.currency, p.reference, p.payer_email, p.problem, p.dealt_with_at, p.dealt_with_by, i.number, coalesce(i.buyer_name, '') AS buyer_name FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
+WHERE p.problem <> '' AND p.dealt_with_at IS NULL ORDER BY p.created_at
+`
+
+type ListPaymentProblemsRow struct {
+	ID            pgtype.UUID
+	InvoiceID     *int64
+	SessionID     *string
+	Status        string
+	AmountPence   int64
+	OpenedByName  string
+	OpenedByEmail string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	ProcessingAt  *time.Time
+	FinishedAt    *time.Time
+	NextCheckAt   time.Time
+	ChecksFailed  int32
+	Received      *int64
+	Currency      string
+	Reference     string
+	PayerEmail    string
+	Problem       string
+	DealtWithAt   *time.Time
+	DealtWithBy   string
+	Number        *int32
+	BuyerName     string
+}
+
+func (q *Queries) ListPaymentProblems(ctx context.Context) ([]ListPaymentProblemsRow, error) {
+	rows, err := q.db.Query(ctx, listPaymentProblems)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPaymentProblemsRow{}
+	for rows.Next() {
+		var i ListPaymentProblemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.InvoiceID,
+			&i.SessionID,
+			&i.Status,
+			&i.AmountPence,
+			&i.OpenedByName,
+			&i.OpenedByEmail,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.ProcessingAt,
+			&i.FinishedAt,
+			&i.NextCheckAt,
+			&i.ChecksFailed,
+			&i.Received,
+			&i.Currency,
+			&i.Reference,
+			&i.PayerEmail,
+			&i.Problem,
+			&i.DealtWithAt,
+			&i.DealtWithBy,
+			&i.Number,
+			&i.BuyerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPaymentsToCheck = `-- name: ListPaymentsToCheck :many
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE status IN ('creating', 'open', 'processing') AND next_check_at <= $1 ORDER BY next_check_at LIMIT 10
+`
+
+func (q *Queries) ListPaymentsToCheck(ctx context.Context, nextCheckAt time.Time) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listPaymentsToCheck, nextCheckAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Payment{}
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.InvoiceID,
+			&i.SessionID,
+			&i.Status,
+			&i.AmountPence,
+			&i.OpenedByName,
+			&i.OpenedByEmail,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.ProcessingAt,
+			&i.FinishedAt,
+			&i.NextCheckAt,
+			&i.ChecksFailed,
+			&i.Received,
+			&i.Currency,
+			&i.Reference,
+			&i.PayerEmail,
+			&i.Problem,
+			&i.DealtWithAt,
+			&i.DealtWithBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPeopleWithTime = `-- name: ListPeopleWithTime :many
+SELECT id, name, active FROM users u
+WHERE active OR EXISTS (SELECT 1 FROM time_entries t WHERE t.user_id = u.id) ORDER BY NOT active, lower(name), id
+`
+
+type ListPeopleWithTimeRow struct {
+	ID     int64
+	Name   string
+	Active bool
+}
+
+func (q *Queries) ListPeopleWithTime(ctx context.Context) ([]ListPeopleWithTimeRow, error) {
+	rows, err := q.db.Query(ctx, listPeopleWithTime)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPeopleWithTimeRow{}
+	for rows.Next() {
+		var i ListPeopleWithTimeRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Active); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPortalClients = `-- name: ListPortalClients :many
 SELECT c.id, c.name, coalesce(p.enabled, false)::boolean AS enabled, (p.view IS NOT NULL)::boolean AS custom,
     (SELECT count(*) FROM contacts x WHERE x.client_id = c.id) AS contacts
@@ -2846,6 +3408,76 @@ func (q *Queries) ListProtection(ctx context.Context) ([]ListProtectionRow, erro
 	return items, nil
 }
 
+const listRecentRequests = `-- name: ListRecentRequests :many
+SELECT r.id, r.agreement_id, r.first_month, r.last_month, r.minutes, r.included_minutes, r.rate_pence, r.message, r.status, r.asked_by, r.asked_by_name, r.asked_at, r.answered_by_name, r.answered_by_email, r.note, r.ended_at, a.name AS agreement_name, c.id AS client_id, c.name AS client_name
+FROM extra_requests r JOIN agreements a ON a.id = r.agreement_id JOIN clients c ON c.id = a.client_id
+WHERE r.status = 'waiting' OR r.status IN ('agreed', 'declined') AND r.ended_at > $1::timestamptz
+ORDER BY r.status <> 'waiting', coalesce(r.ended_at, r.asked_at) DESC
+`
+
+type ListRecentRequestsRow struct {
+	ID              int64
+	AgreementID     int64
+	FirstMonth      time.Time
+	LastMonth       time.Time
+	Minutes         int64
+	IncludedMinutes int64
+	RatePence       int64
+	Message         string
+	Status          string
+	AskedBy         int64
+	AskedByName     string
+	AskedAt         time.Time
+	AnsweredByName  string
+	AnsweredByEmail string
+	Note            string
+	EndedAt         *time.Time
+	AgreementName   string
+	ClientID        int64
+	ClientName      string
+}
+
+// For the dashboard: what is waiting, and what was answered lately.
+func (q *Queries) ListRecentRequests(ctx context.Context, since time.Time) ([]ListRecentRequestsRow, error) {
+	rows, err := q.db.Query(ctx, listRecentRequests, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecentRequestsRow{}
+	for rows.Next() {
+		var i ListRecentRequestsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgreementID,
+			&i.FirstMonth,
+			&i.LastMonth,
+			&i.Minutes,
+			&i.IncludedMinutes,
+			&i.RatePence,
+			&i.Message,
+			&i.Status,
+			&i.AskedBy,
+			&i.AskedByName,
+			&i.AskedAt,
+			&i.AnsweredByName,
+			&i.AnsweredByEmail,
+			&i.Note,
+			&i.EndedAt,
+			&i.AgreementName,
+			&i.ClientID,
+			&i.ClientName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRemindable = `-- name: ListRemindable :many
 WITH to_clients AS (
     SELECT e.id, e.invoice_id, e.recipient, e.created_at FROM emails e CROSS JOIN email_settings s
@@ -2867,6 +3499,7 @@ SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, 
         GROUP BY lower(t.recipient) ORDER BY min(t.id))::text[] AS sent_to
 FROM invoices i JOIN clients c ON c.id = i.client_id
 WHERE i.status = 'issued' AND ($1::bigint IS NULL OR i.id = $1)
+  AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.invoice_id = i.id AND p.status = 'processing')
   AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)
 ORDER BY i.due_on, i.id
 `
@@ -3424,6 +4057,51 @@ func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthPara
 	return items, nil
 }
 
+const listUnfinishedPayments = `-- name: ListUnfinishedPayments :many
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE status IN ('creating', 'open', 'processing') ORDER BY created_at
+`
+
+func (q *Queries) ListUnfinishedPayments(ctx context.Context) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listUnfinishedPayments)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Payment{}
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.InvoiceID,
+			&i.SessionID,
+			&i.Status,
+			&i.AmountPence,
+			&i.OpenedByName,
+			&i.OpenedByEmail,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.ProcessingAt,
+			&i.FinishedAt,
+			&i.NextCheckAt,
+			&i.ChecksFailed,
+			&i.Received,
+			&i.Currency,
+			&i.Reference,
+			&i.PayerEmail,
+			&i.Problem,
+			&i.DealtWithAt,
+			&i.DealtWithBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
 SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users ORDER BY active DESC, lower(name), id
 `
@@ -3458,6 +4136,38 @@ func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockActivePayment = `-- name: LockActivePayment :one
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE invoice_id = $1 AND status IN ('creating', 'open', 'processing') FOR UPDATE
+`
+
+func (q *Queries) LockActivePayment(ctx context.Context, invoiceID *int64) (Payment, error) {
+	row := q.db.QueryRow(ctx, lockActivePayment, invoiceID)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.InvoiceID,
+		&i.SessionID,
+		&i.Status,
+		&i.AmountPence,
+		&i.OpenedByName,
+		&i.OpenedByEmail,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.ProcessingAt,
+		&i.FinishedAt,
+		&i.NextCheckAt,
+		&i.ChecksFailed,
+		&i.Received,
+		&i.Currency,
+		&i.Reference,
+		&i.PayerEmail,
+		&i.Problem,
+		&i.DealtWithAt,
+		&i.DealtWithBy,
+	)
+	return i, err
 }
 
 const lockAgreement = `-- name: LockAgreement :one
@@ -3606,6 +4316,38 @@ func (q *Queries) LockInvoice(ctx context.Context, id int64) (Invoice, error) {
 	return i, err
 }
 
+const lockPayment = `-- name: LockPayment :one
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockPayment(ctx context.Context, id pgtype.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, lockPayment, id)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.InvoiceID,
+		&i.SessionID,
+		&i.Status,
+		&i.AmountPence,
+		&i.OpenedByName,
+		&i.OpenedByEmail,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.ProcessingAt,
+		&i.FinishedAt,
+		&i.NextCheckAt,
+		&i.ChecksFailed,
+		&i.Received,
+		&i.Currency,
+		&i.Reference,
+		&i.PayerEmail,
+		&i.Problem,
+		&i.DealtWithAt,
+		&i.DealtWithBy,
+	)
+	return i, err
+}
+
 const lockPortalSettings = `-- name: LockPortalSettings :one
 SELECT only_row, enabled, colour, welcome, view FROM portal_settings FOR UPDATE
 `
@@ -3641,6 +4383,27 @@ func (q *Queries) LockSettings(ctx context.Context) (Setting, error) {
 		&i.NextInvoice,
 		&i.CompanyNumber,
 		&i.TaxNumber,
+	)
+	return i, err
+}
+
+const lockStripeSettings = `-- name: LockStripeSettings :one
+SELECT only_row, enabled, api_key, webhook_secret, key_hint, live, heard_at, problem, installation FROM stripe_settings FOR UPDATE
+`
+
+func (q *Queries) LockStripeSettings(ctx context.Context) (StripeSetting, error) {
+	row := q.db.QueryRow(ctx, lockStripeSettings)
+	var i StripeSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.Enabled,
+		&i.ApiKey,
+		&i.WebhookSecret,
+		&i.KeyHint,
+		&i.Live,
+		&i.HeardAt,
+		&i.Problem,
+		&i.Installation,
 	)
 	return i, err
 }
@@ -3851,6 +4614,22 @@ type PutClientTeamParams struct {
 
 func (q *Queries) PutClientTeam(ctx context.Context, arg PutClientTeamParams) error {
 	_, err := q.db.Exec(ctx, putClientTeam, arg.ClientID, arg.TeamID, arg.OwnerID)
+	return err
+}
+
+const putCost = `-- name: PutCost :exec
+INSERT INTO person_costs (user_id, from_date, hour_pence) VALUES ($1, $2, $3)
+ON CONFLICT (user_id, from_date) DO UPDATE SET hour_pence = excluded.hour_pence
+`
+
+type PutCostParams struct {
+	UserID    int64
+	FromDate  time.Time
+	HourPence int64
+}
+
+func (q *Queries) PutCost(ctx context.Context, arg PutCostParams) error {
+	_, err := q.db.Exec(ctx, putCost, arg.UserID, arg.FromDate, arg.HourPence)
 	return err
 }
 
@@ -4204,6 +4983,21 @@ func (q *Queries) SetSCIMToken(ctx context.Context, arg SetSCIMTokenParams) erro
 	return err
 }
 
+const setStripeProblem = `-- name: SetStripeProblem :exec
+UPDATE stripe_settings SET problem = $1 WHERE api_key = $2 AND problem <> $1
+`
+
+type SetStripeProblemParams struct {
+	Problem string
+	ApiKey  []byte
+}
+
+// Only if the key is still the one that was tried.
+func (q *Queries) SetStripeProblem(ctx context.Context, arg SetStripeProblemParams) error {
+	_, err := q.db.Exec(ctx, setStripeProblem, arg.Problem, arg.ApiKey)
+	return err
+}
+
 const shareEmailSettings = `-- name: ShareEmailSettings :one
 SELECT only_row, enabled, host, port, security, username, password, from_name, from_address, reply_to, copy_to, reminders, reminder_days, reminder_note, reminders_from, problem, retry_at FROM email_settings FOR SHARE
 `
@@ -4234,6 +5028,27 @@ func (q *Queries) ShareEmailSettings(ctx context.Context) (EmailSetting, error) 
 	return i, err
 }
 
+const shareStripeSettings = `-- name: ShareStripeSettings :one
+SELECT only_row, enabled, api_key, webhook_secret, key_hint, live, heard_at, problem, installation FROM stripe_settings FOR SHARE
+`
+
+func (q *Queries) ShareStripeSettings(ctx context.Context) (StripeSetting, error) {
+	row := q.db.QueryRow(ctx, shareStripeSettings)
+	var i StripeSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.Enabled,
+		&i.ApiKey,
+		&i.WebhookSecret,
+		&i.KeyHint,
+		&i.Live,
+		&i.HeardAt,
+		&i.Problem,
+		&i.Installation,
+	)
+	return i, err
+}
+
 const signOutEverywhere = `-- name: SignOutEverywhere :exec
 UPDATE users SET session_version = session_version + 1 WHERE id = $1
 `
@@ -4252,6 +5067,15 @@ WHERE status = 'waiting'
 // When email is turned off. Whoever sent something is told that it never went.
 func (q *Queries) StopEmails(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, stopEmails)
+	return err
+}
+
+const stripeHeard = `-- name: StripeHeard :exec
+UPDATE stripe_settings SET heard_at = $1
+`
+
+func (q *Queries) StripeHeard(ctx context.Context, heardAt *time.Time) error {
+	_, err := q.db.Exec(ctx, stripeHeard, heardAt)
 	return err
 }
 
@@ -4384,6 +5208,52 @@ func (q *Queries) TakeSAMLAnswer(ctx context.Context, arg TakeSAMLAnswerParams) 
 	var answer []byte
 	err := row.Scan(&answer)
 	return answer, err
+}
+
+const timeForProfit = `-- name: TimeForProfit :many
+SELECT p.client_id, t.agreement_id, t.user_id, t.worked_on, sum(t.minutes)::bigint AS minutes
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE t.counts_in BETWEEN $1 AND $2
+GROUP BY 1, 2, 3, 4
+`
+
+type TimeForProfitParams struct {
+	FromMonth time.Time
+	ToMonth   time.Time
+}
+
+type TimeForProfitRow struct {
+	ClientID    *int64
+	AgreementID *int64
+	UserID      int64
+	WorkedOn    time.Time
+	Minutes     int64
+}
+
+func (q *Queries) TimeForProfit(ctx context.Context, arg TimeForProfitParams) ([]TimeForProfitRow, error) {
+	rows, err := q.db.Query(ctx, timeForProfit, arg.FromMonth, arg.ToMonth)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TimeForProfitRow{}
+	for rows.Next() {
+		var i TimeForProfitRow
+		if err := rows.Scan(
+			&i.ClientID,
+			&i.AgreementID,
+			&i.UserID,
+			&i.WorkedOn,
+			&i.Minutes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const timeTotals = `-- name: TimeTotals :one
@@ -4555,6 +5425,49 @@ func (q *Queries) UpdateEmailSettings(ctx context.Context, arg UpdateEmailSettin
 	return err
 }
 
+const updatePayment = `-- name: UpdatePayment :exec
+UPDATE payments SET session_id = $2, status = $3, processing_at = $4, finished_at = $5, next_check_at = $6, checks_failed = $7,
+    received = $8, currency = $9, reference = $10, payer_email = $11, problem = $12, dealt_with_at = $13, dealt_with_by = $14
+WHERE id = $1
+`
+
+type UpdatePaymentParams struct {
+	ID           pgtype.UUID
+	SessionID    *string
+	Status       string
+	ProcessingAt *time.Time
+	FinishedAt   *time.Time
+	NextCheckAt  time.Time
+	ChecksFailed int32
+	Received     *int64
+	Currency     string
+	Reference    string
+	PayerEmail   string
+	Problem      string
+	DealtWithAt  *time.Time
+	DealtWithBy  string
+}
+
+func (q *Queries) UpdatePayment(ctx context.Context, arg UpdatePaymentParams) error {
+	_, err := q.db.Exec(ctx, updatePayment,
+		arg.ID,
+		arg.SessionID,
+		arg.Status,
+		arg.ProcessingAt,
+		arg.FinishedAt,
+		arg.NextCheckAt,
+		arg.ChecksFailed,
+		arg.Received,
+		arg.Currency,
+		arg.Reference,
+		arg.PayerEmail,
+		arg.Problem,
+		arg.DealtWithAt,
+		arg.DealtWithBy,
+	)
+	return err
+}
+
 const updatePortalSettings = `-- name: UpdatePortalSettings :exec
 UPDATE portal_settings SET enabled = $1, colour = $2, welcome = $3, view = $4
 `
@@ -4669,6 +5582,31 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.CompanyNumber,
 		arg.TaxNumber,
 		arg.NextInvoice,
+	)
+	return err
+}
+
+const updateStripeSettings = `-- name: UpdateStripeSettings :exec
+UPDATE stripe_settings SET enabled = $1, api_key = $2, webhook_secret = $3, key_hint = $4, live = $5, heard_at = $6, problem = ''
+`
+
+type UpdateStripeSettingsParams struct {
+	Enabled       bool
+	ApiKey        []byte
+	WebhookSecret []byte
+	KeyHint       string
+	Live          bool
+	HeardAt       *time.Time
+}
+
+func (q *Queries) UpdateStripeSettings(ctx context.Context, arg UpdateStripeSettingsParams) error {
+	_, err := q.db.Exec(ctx, updateStripeSettings,
+		arg.Enabled,
+		arg.ApiKey,
+		arg.WebhookSecret,
+		arg.KeyHint,
+		arg.Live,
+		arg.HeardAt,
 	)
 	return err
 }

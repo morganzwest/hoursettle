@@ -27,16 +27,19 @@ import (
 
 // App runs Hoursettle against a database.
 type App struct {
-	pool     *pgxpool.Pool
-	q        *store.Queries
-	now      func() time.Time
-	log      *slog.Logger
-	url      string // where people reach Hoursettle, without a trailing slash
-	vault    *vault
-	passkeys *webauthn.WebAuthn
-	http     *http.Client // for reaching an identity provider
-	emailOff bool
-	woken    chan struct{} // see Run
+	pool       *pgxpool.Pool
+	q          *store.Queries
+	now        func() time.Time
+	log        *slog.Logger
+	url        string // where people reach Hoursettle, without a trailing slash
+	vault      *vault
+	passkeys   *webauthn.WebAuthn
+	http       *http.Client // for reaching an identity provider
+	emailOff   bool
+	stripeHTTP *http.Client
+	stripeOff  bool
+	pretend    bool          // stripeHTTP leads to a pretend Stripe
+	woken      chan struct{} // see Run
 
 	mu     sync.Mutex
 	cached cachedProvider
@@ -54,8 +57,13 @@ type Options struct {
 	SecretKey string
 	// EmailOff stops all email, whatever the settings say.
 	EmailOff bool
-	Now      func() time.Time // time.Now if nil
-	Log      *slog.Logger     // discarded if nil
+	// StripeOff stops everything to do with Stripe, whatever the settings say.
+	StripeOff bool
+	// Stripe stands in for the connection to Stripe, for tests and the sample
+	// data. Nothing reaches the real one then.
+	Stripe http.RoundTripper
+	Now    func() time.Time // time.Now if nil
+	Log    *slog.Logger     // discarded if nil
 }
 
 // DefaultURL is used when no URL is given.
@@ -81,10 +89,14 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	stripe := &http.Client{
+		Timeout: 10 * time.Second, Transport: o.Stripe,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // it holds a key
+	}
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
 		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1),
-		drawing: make(chan struct{}, 2),
+		drawing: make(chan struct{}, 2), stripeHTTP: stripe, stripeOff: o.StripeOff, pretend: o.Stripe != nil,
 	}, nil
 }
 

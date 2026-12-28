@@ -15,6 +15,6 @@ const { data: client, error } = useLoad(() => api.get<ClientDetail>('/clients/' 
   <ErrorNote :message="error" />
   <div class="mx-auto max-w-6xl text-sm">
     <p v-if="client" class="mb-4 flex items-center gap-2 rounded-lg bg-muted px-3 py-2"><EyeIcon class="size-4 shrink-0 text-muted-foreground" />This is what people at {{ client.name }} see.</p>
-    <PortalHome :api="`/clients/${id}/portal/preview`" invoices="/invoices" />
+    <PortalHome :api="`/clients/${id}/portal/preview`" invoices="/invoices" preview />
   </div>
 </template>

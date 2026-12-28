@@ -728,8 +728,8 @@ UPDATE email_settings SET reminders_from = $1 WHERE enabled AND reminders AND (r
 -- Sending the same again before it has gone replaces what it says. If it is
 -- going out right now, raising "attempts" has it go again with the new words.
 -- name: AddEmail :exec
-INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at, request_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
 ON CONFLICT (invoice_id, kind, lower(recipient)) WHERE status = 'waiting' AND invoice_id IS NOT NULL
 DO UPDATE SET note = excluded.note, created_at = excluded.created_at, is_copy = emails.is_copy AND excluded.is_copy,
     attempts = emails.attempts + (emails.note <> excluded.note)::integer,
@@ -847,6 +847,7 @@ SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, 
         GROUP BY lower(t.recipient) ORDER BY min(t.id))::text[] AS sent_to
 FROM invoices i JOIN clients c ON c.id = i.client_id
 WHERE i.status = 'issued' AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
+  AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.invoice_id = i.id AND p.status = 'processing')
   AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)
 ORDER BY i.due_on, i.id;
 
@@ -855,3 +856,121 @@ INSERT INTO invoice_reminders (invoice_id, day, sent_on) VALUES ($1, $2, $3) ON 
 
 -- name: SetInvoiceReminders :exec
 UPDATE invoices SET reminders_stopped = $2, reminders_from = $3 WHERE id = $1;
+
+-- Extra hours
+
+-- name: AddExtraRequest :one
+INSERT INTO extra_requests (agreement_id, first_month, last_month, minutes, included_minutes, rate_pence, message, asked_by, asked_by_name, asked_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id;
+
+-- name: GetExtraRequest :one
+SELECT * FROM extra_requests WHERE id = $1;
+
+-- name: ListExtraRequests :many
+SELECT * FROM extra_requests WHERE agreement_id = ANY(sqlc.arg(agreement_ids)::bigint[]) ORDER BY id;
+
+-- Only one that is still waiting. Lock the agreement first.
+-- name: EndExtraRequest :execrows
+UPDATE extra_requests SET status = $2, ended_at = $3, answered_by_name = $4, answered_by_email = $5, note = $6
+WHERE id = $1 AND status = 'waiting';
+
+-- name: CancelRequestEmails :exec
+UPDATE emails SET status = 'cancelled' WHERE request_id = $1 AND status = 'waiting';
+
+-- For the dashboard: what is waiting, and what was answered lately.
+-- name: ListRecentRequests :many
+SELECT r.*, a.name AS agreement_name, c.id AS client_id, c.name AS client_name
+FROM extra_requests r JOIN agreements a ON a.id = r.agreement_id JOIN clients c ON c.id = a.client_id
+WHERE r.status = 'waiting' OR r.status IN ('agreed', 'declined') AND r.ended_at > sqlc.arg(since)::timestamptz
+ORDER BY r.status <> 'waiting', coalesce(r.ended_at, r.asked_at) DESC;
+
+-- Online payment. Lock the invoice before one of its payments.
+
+-- name: GetStripeSettings :one
+SELECT * FROM stripe_settings;
+
+-- name: LockStripeSettings :one
+SELECT * FROM stripe_settings FOR UPDATE;
+
+-- name: ShareStripeSettings :one
+SELECT * FROM stripe_settings FOR SHARE;
+
+-- name: UpdateStripeSettings :exec
+UPDATE stripe_settings SET enabled = $1, api_key = $2, webhook_secret = $3, key_hint = $4, live = $5, heard_at = $6, problem = '';
+
+-- name: StripeHeard :exec
+UPDATE stripe_settings SET heard_at = $1;
+
+-- Only if the key is still the one that was tried.
+-- name: SetStripeProblem :exec
+UPDATE stripe_settings SET problem = $1 WHERE api_key = $2 AND problem <> $1;
+
+-- name: AddPayment :exec
+INSERT INTO payments (id, invoice_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, next_check_at)
+VALUES ($1, $2, 'creating', $3, $4, $5, $6, $7, $8);
+
+-- Money that arrived for a payment there is no record of.
+-- name: AddUnknownPayment :execrows
+INSERT INTO payments (id, session_id, status, amount_pence, created_at, expires_at, finished_at, next_check_at, received, currency, reference, payer_email, problem)
+VALUES ($1, $2, 'paid', $3, $4, $4, $4, $4, $3, $5, $6, $7, 'unknown') ON CONFLICT DO NOTHING;
+
+-- name: GetPayment :one
+SELECT * FROM payments WHERE id = $1;
+
+-- name: LockPayment :one
+SELECT * FROM payments WHERE id = $1 FOR UPDATE;
+
+-- name: LockActivePayment :one
+SELECT * FROM payments WHERE invoice_id = $1 AND status IN ('creating', 'open', 'processing') FOR UPDATE;
+
+-- name: UpdatePayment :exec
+UPDATE payments SET session_id = $2, status = $3, processing_at = $4, finished_at = $5, next_check_at = $6, checks_failed = $7,
+    received = $8, currency = $9, reference = $10, payer_email = $11, problem = $12, dealt_with_at = $13, dealt_with_by = $14
+WHERE id = $1;
+
+-- name: ListInvoicePayments :many
+SELECT * FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC;
+
+-- Invoices with a payment on its way.
+-- name: ListArriving :many
+SELECT invoice_id::bigint AS invoice_id FROM payments WHERE status = 'processing' AND invoice_id = ANY(sqlc.arg(invoice_ids)::bigint[]);
+
+-- name: LatestPaymentStatus :one
+SELECT coalesce((SELECT status FROM payments WHERE invoice_id = $1 AND status IN ('processing', 'failed', 'paid') ORDER BY created_at DESC LIMIT 1), '')::text AS status;
+
+-- name: ListPaymentsToCheck :many
+SELECT * FROM payments WHERE status IN ('creating', 'open', 'processing') AND next_check_at <= $1 ORDER BY next_check_at LIMIT 10;
+
+-- name: ListUnfinishedPayments :many
+SELECT * FROM payments WHERE status IN ('creating', 'open', 'processing') ORDER BY created_at;
+
+-- For an invoice that has changed, or for all of them.
+-- name: CheckPaymentsNow :execrows
+UPDATE payments SET next_check_at = sqlc.arg(now)::timestamptz
+WHERE status = 'open' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id = sqlc.narg(invoice));
+
+-- name: ListPaymentProblems :many
+SELECT p.*, i.number, coalesce(i.buyer_name, '') AS buyer_name FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
+WHERE p.problem <> '' AND p.dealt_with_at IS NULL ORDER BY p.created_at;
+
+-- What people cost. Only for admins.
+
+-- name: ListCosts :many
+SELECT * FROM person_costs ORDER BY user_id, from_date;
+
+-- name: PutCost :exec
+INSERT INTO person_costs (user_id, from_date, hour_pence) VALUES ($1, $2, $3)
+ON CONFLICT (user_id, from_date) DO UPDATE SET hour_pence = excluded.hour_pence;
+
+-- name: DeleteCost :execrows
+DELETE FROM person_costs WHERE user_id = $1 AND from_date = $2;
+
+-- name: ListPeopleWithTime :many
+SELECT id, name, active FROM users u
+WHERE active OR EXISTS (SELECT 1 FROM time_entries t WHERE t.user_id = u.id) ORDER BY NOT active, lower(name), id;
+
+-- name: TimeForProfit :many
+SELECT p.client_id, t.agreement_id, t.user_id, t.worked_on, sum(t.minutes)::bigint AS minutes
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE t.counts_in BETWEEN sqlc.arg(from_month) AND sqlc.arg(to_month)
+GROUP BY 1, 2, 3, 4;

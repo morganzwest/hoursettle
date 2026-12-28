@@ -1,0 +1,339 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/store"
+)
+
+// What people cost is pay information. Nothing outside this file reads it, and
+// only admins can reach what is here.
+
+// Cost is what an hour of somebody's time costs, from a date onwards.
+type Cost struct {
+	From  *billing.Date `json:"from"` // null for the first, which covers all their time
+	Pence billing.Pence `json:"hourPence"`
+}
+
+// PersonCost is what one person costs.
+type PersonCost struct {
+	UserID int64  `json:"userId"`
+	Name   string `json:"name"`
+	Active bool   `json:"active"`
+	Costs  []Cost `json:"costs"` // oldest first
+}
+
+// costs holds what everybody costs, oldest first.
+type costs map[int64][]store.PersonCost
+
+// on returns what an hour cost on a date. The first figure covers everything
+// before it as well.
+func (c costs) on(user int64, d billing.Date) (billing.Pence, bool) {
+	list := c[user]
+	if len(list) == 0 {
+		return 0, false
+	}
+	hour := list[0].HourPence
+	for _, x := range list {
+		if !billing.DateOf(x.FromDate).After(d) {
+			hour = x.HourPence
+		}
+	}
+	return billing.Pence(hour), true
+}
+
+func (a *App) costs(ctx context.Context, q *store.Queries) (costs, error) {
+	rows, err := q.ListCosts(ctx)
+	out := costs{}
+	for _, r := range rows {
+		out[r.UserID] = append(out[r.UserID], r)
+	}
+	return out, err
+}
+
+// Costs lists everyone, with what an hour of their time costs.
+func (a *App) Costs(ctx context.Context) ([]PersonCost, error) {
+	people, err := a.q.ListPeopleWithTime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all, err := a.costs(ctx, a.q)
+	out := []PersonCost{}
+	for _, p := range people {
+		c := PersonCost{UserID: p.ID, Name: p.Name, Active: p.Active, Costs: []Cost{}}
+		for i, x := range all[p.ID] {
+			cost := Cost{Pence: billing.Pence(x.HourPence)}
+			if i > 0 {
+				cost.From = new(billing.DateOf(x.FromDate))
+			}
+			c.Costs = append(c.Costs, cost)
+		}
+		out = append(out, c)
+	}
+	return out, err
+}
+
+const mostCost = 10_000_00 // an hour, to catch a slip
+
+// firstCost is stored as the date of a first figure, so that any later one
+// comes after it.
+var firstCost = time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// SetCost changes what a person costs. Without a date it is their first
+// figure. The activity log says who it was for, but not how much.
+func (a *App) SetCost(ctx context.Context, user int64, c Cost) error {
+	if c.Pence < 0 || c.Pence > mostCost {
+		return invalid("Enter a cost from £0 to %s an hour.", formatPence(mostCost))
+	}
+	return a.tx(ctx, func(q *store.Queries) error {
+		u, err := q.GetUser(ctx, user)
+		if err != nil {
+			return missing(err, "person")
+		}
+		all, err := a.costs(ctx, q)
+		if err != nil {
+			return err
+		}
+		list := all[user]
+		from := firstCost
+		switch {
+		case c.From != nil && len(list) == 0:
+			return invalid("Set what they cost from the start first.")
+		case c.From != nil && !c.From.Time().After(list[0].FromDate):
+			return invalid("Choose a later date.")
+		case c.From != nil:
+			from = c.From.Time()
+		case len(list) > 0:
+			from = list[0].FromDate
+		}
+		if err := q.PutCost(ctx, store.PutCostParams{UserID: user, FromDate: from, HourPence: int64(c.Pence)}); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPeople, "Changed what %s's time costs", u.Name)
+	})
+}
+
+// DeleteCost removes a figure, so that the one before it carries on. A nil
+// date is the first, which can go only when it is the last one left.
+func (a *App) DeleteCost(ctx context.Context, user int64, from *billing.Date) error {
+	return a.tx(ctx, func(q *store.Queries) error {
+		u, err := q.GetUser(ctx, user)
+		if err != nil {
+			return missing(err, "person")
+		}
+		all, err := a.costs(ctx, q)
+		if err != nil {
+			return err
+		}
+		list := all[user]
+		p := store.DeleteCostParams{UserID: user}
+		switch {
+		case len(list) == 0:
+			return missingCost
+		case from != nil && from.Time().After(list[0].FromDate):
+			p.FromDate = from.Time()
+		case from != nil:
+			return missingCost
+		case len(list) > 1:
+			return conflict("Remove the later figures first.")
+		default:
+			p.FromDate = list[0].FromDate
+		}
+		if n, err := q.DeleteCost(ctx, p); err != nil {
+			return err
+		} else if n == 0 {
+			return missingCost
+		}
+		return a.record(ctx, q, AreaPeople, "Changed what %s's time costs", u.Name)
+	})
+}
+
+var missingCost = &Error{NotFound, "That figure does not exist."}
+
+// Profit is what each client brought in and cost, over whole months.
+type Profit struct {
+	From    billing.Month `json:"from"`
+	To      billing.Month `json:"to"`
+	Clients []ProfitRow   `json:"clients"` // most profitable first, incomplete ones last
+	Total   ProfitRow     `json:"total"`
+	NoCost  []MissingCost `json:"noCost"`   // people with time but no cost
+	AnyCost bool          `json:"anyCosts"` // somebody has one
+	Today   billing.Month `json:"thisMonth"`
+}
+
+// ProfitRow is one client, internal work or the total.
+type ProfitRow struct {
+	ClientID *int64          `json:"clientId"` // null for internal work
+	Name     string          `json:"name"`
+	Minutes  billing.Minutes `json:"minutes"`
+	Invoiced billing.Pence   `json:"invoicedPence"`
+	Cost     billing.Pence   `json:"costPence"`
+	Profit   billing.Pence   `json:"profitPence"`
+	Uncosted billing.Minutes `json:"uncostedMinutes"` // time that costs nothing here because nobody has said
+	Months   int             `json:"openMonths"`      // not invoiced yet
+	Fixed    billing.Pence   `json:"fixedPence"`      // fixed prices worked on but not invoiced yet
+}
+
+// MissingCost is time by a person with no cost.
+type MissingCost struct {
+	UserID  int64           `json:"userId"`
+	Name    string          `json:"name"`
+	Minutes billing.Minutes `json:"minutes"`
+}
+
+// Profit works out what each client brought in, less what the time cost.
+func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error) {
+	out := Profit{From: from, To: to, Clients: []ProfitRow{}, NoCost: []MissingCost{}, Today: a.today().In()}
+	if to.Before(from) {
+		return out, invalid("The first month must come before the last.")
+	} else if to.Sub(from) >= 60 {
+		return out, invalid("Choose five years or less.")
+	}
+	all, err := a.costs(ctx, a.q)
+	if err != nil {
+		return out, err
+	}
+	out.AnyCost = len(all) > 0
+	people, err := a.q.ListPeopleWithTime(ctx)
+	if err != nil {
+		return out, err
+	}
+	clients, err := a.q.ListClients(ctx, nil)
+	if err != nil {
+		return out, err
+	}
+	time, err := a.q.TimeForProfit(ctx, store.TimeForProfitParams{FromMonth: from.First().Time(), ToMonth: to.First().Time()})
+	if err != nil {
+		return out, err
+	}
+	rows := map[int64]*ProfitRow{} // 0 is internal work
+	row := func(id int64) *ProfitRow {
+		if rows[id] == nil {
+			rows[id] = &ProfitRow{}
+			if id != 0 {
+				rows[id].ClientID = &id
+			}
+		}
+		return rows[id]
+	}
+	// Time at one cost is added up before it is priced, so that short entries
+	// do not each round to a penny.
+	type price struct {
+		client int64
+		hour   billing.Pence
+	}
+	priced, missing, worked := map[price]billing.Minutes{}, map[int64]billing.Minutes{}, map[int64]bool{}
+	for _, t := range time {
+		var client int64
+		if t.ClientID != nil {
+			client = *t.ClientID
+		}
+		if t.AgreementID != nil {
+			worked[*t.AgreementID] = true
+		}
+		minutes := billing.Minutes(t.Minutes)
+		r := row(client)
+		r.Minutes += minutes
+		if hour, ok := all.on(t.UserID, billing.DateOf(t.WorkedOn)); ok {
+			priced[price{client, hour}] += minutes
+		} else {
+			r.Uncosted += minutes
+			missing[t.UserID] += minutes
+		}
+	}
+	for p, minutes := range priced {
+		row(p.client).Cost += billing.Charge(minutes, p.hour)
+	}
+	invoices, err := a.Invoices(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, i := range invoices {
+		if i.Status != Issued && i.Status != Paid {
+			continue
+		}
+		month := i.IssuedOn.In()
+		if i.Month != nil {
+			month = *i.Month
+		}
+		if !month.Before(from) && !month.After(to) {
+			row(i.ClientID).Invoiced += i.Subtotal
+		}
+	}
+	if err := a.notInvoiced(ctx, out, worked, invoices, row); err != nil {
+		return out, err
+	}
+
+	for _, p := range people {
+		if missing[p.ID] > 0 {
+			out.NoCost = append(out.NoCost, MissingCost{p.ID, p.Name, missing[p.ID]})
+		}
+	}
+	for _, c := range clients {
+		if r := rows[c.ID]; r != nil {
+			r.Name = c.Name
+		}
+	}
+	for _, r := range rows {
+		r.Profit = r.Invoiced - r.Cost
+		out.Total.Minutes += r.Minutes
+		out.Total.Invoiced += r.Invoiced
+		out.Total.Cost += r.Cost
+		out.Total.Profit += r.Profit
+		out.Total.Uncosted += r.Uncosted
+		out.Total.Months += r.Months
+		out.Total.Fixed += r.Fixed
+		out.Clients = append(out.Clients, *r)
+	}
+	slices.SortFunc(out.Clients, func(a, b ProfitRow) int {
+		last := func(r ProfitRow) int { // internal work, then those with something missing
+			switch {
+			case r.ClientID == nil:
+				return 2
+			case r.Uncosted > 0:
+				return 1
+			}
+			return 0
+		}
+		return cmp.Or(cmp.Compare(last(a), last(b)), cmp.Compare(b.Profit, a.Profit), strings.Compare(a.Name, b.Name))
+	})
+	return out, nil
+}
+
+// notInvoiced notes what is still to come: months without an issued invoice,
+// and fixed prices for work that has begun.
+func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, invoices []InvoiceSummary, row func(int64) *ProfitRow) error {
+	ledgers, err := a.ledgers(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, i := range invoices {
+		// Closed, but still a draft.
+		if i.Status == Draft && i.Month != nil && !i.Month.Before(p.From) && !i.Month.After(p.To) {
+			row(i.ClientID).Months++
+		}
+	}
+	for _, l := range ledgers {
+		if l.row.Kind == Fixed {
+			ref, err := a.liveInvoice(ctx, a.q, l.row.ID, nil)
+			if err != nil {
+				return err
+			}
+			if worked[l.row.ID] && (ref == nil || ref.Status == Draft) {
+				row(l.row.ClientID).Fixed += billing.Pence(*l.row.FixedFeePence)
+			}
+			continue
+		}
+		for m := p.From; !m.After(p.To) && !m.After(p.Today); m = m.Add(1) {
+			if l.agreement().Covers(m) && !l.closed(m) {
+				row(l.row.ClientID).Months++
+			}
+		}
+	}
+	return nil
+}

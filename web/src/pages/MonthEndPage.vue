@@ -9,10 +9,11 @@ import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
 import { api, useAction, useLoad } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ExtraNote from '../components/ExtraNote.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SettlementChart from '../components/SettlementChart.vue'
 import TextField from '../components/TextField.vue'
-import { clock, dayMonth, describe, hasAllowance, invoiceNumber, longMonth, money, monthName, parseTime, short, words } from '../format'
+import { clock, dayMonth, describe, hasAllowance, invoiceNumber, longMonth, money, monthName, parseTime, short, waive as without, words } from '../format'
 import type { InvoiceRef, MonthEnd, MonthEndItem } from '../types'
 
 const { data, error: loadError, reload } = useLoad(async () => {
@@ -36,7 +37,9 @@ function reset() {
   error.value = ''
 }
 function startWaiving(i: MonthEndItem) {
-  Object.assign(waive, { on: true, time: clock(i.window.billedMinutes), reason: '' })
+  // Hours the client agreed to are the last to be let off.
+  const open = i.window.parts.filter((p) => !p.agreed).reduce((n, p) => n + p.minutes, 0)
+  Object.assign(waive, { on: true, time: clock(open || i.window.billedMinutes), reason: '' })
 }
 
 const hasChart = (i: MonthEndItem) => hasAllowance(i.agreement)
@@ -45,10 +48,10 @@ const span = (i: MonthEndItem) =>
 const used = (i: MonthEndItem) => i.window.months.reduce((n, m) => n + m.usedMinutes, 0)
 const allowed = (i: MonthEndItem) => i.window.months.reduce((n, m) => n + m.allowedMinutes, i.window.carriedInMinutes)
 
-/** Minutes left to charge after anything being waived in the open review. */
-const charged = (i: MonthEndItem) => Math.max(0, i.window.billedMinutes - (open.value === i.agreement.id ? waived.value : 0))
-const overage = (i: MonthEndItem) =>
-  i.closed ? i.window.amountPence : Math.floor((charged(i) * i.window.ratePence + 30) / 60)
+/** What is left to charge after anything being waived in the open review. */
+const charged = (i: MonthEndItem) => (i.closed || open.value !== i.agreement.id ? i.window.parts : without(i.window.parts, waived.value))
+const overage = (i: MonthEndItem) => charged(i).reduce((sum, p) => sum + p.amountPence, 0)
+const answered = (i: MonthEndItem) => i.requests.some((r) => r.status !== 'withdrawn')
 const total = (i: MonthEndItem) => i.line.feePence + overage(i)
 
 function outcome(i: MonthEndItem): string {
@@ -78,6 +81,7 @@ const close = (i: MonthEndItem) =>
         usedMinutes: i.line.usedMinutes,
         balanceMinutes: i.window.balanceMinutes,
         waiveMinutes: waived.value,
+        amountPence: i.window.amountPence,
         reason: waive.on ? waive.reason : '',
       })
       .catch(async (e) => {
@@ -144,13 +148,13 @@ const close = (i: MonthEndItem) =>
                   <TableCell class="pr-0 text-right">{{ money(i.line.feePence) }}</TableCell>
                 </TableRow>
                 <TableRow v-if="i.window.billedMinutes" class="hover:bg-transparent">
-                  <TableCell class="pl-0 whitespace-normal">
-                    <template v-if="charged(i)">{{ words(charged(i)) }}{{ hasChart(i) ? ' over' : '' }}, at {{ money(i.window.ratePence) }}</template>
-                    <template v-else>Nothing charged for extra hours</template>
+                  <TableCell class="pl-0 align-top whitespace-normal">
+                    <p v-for="(p, n) in charged(i)" :key="n">{{ words(p.minutes) }}{{ hasChart(i) ? ' over' : '' }}{{ p.agreed ? ', agreed' : answered(i) ? ', not agreed' : '' }}, at {{ money(p.ratePence) }}</p>
+                    <template v-if="!charged(i).length">Nothing charged for extra hours</template>
                     <p v-if="hasChart(i)" class="text-xs text-muted-foreground">{{ short(used(i)) }} used, {{ short(allowed(i)) }} allowed</p>
                     <p v-if="waived" class="text-xs text-muted-foreground">{{ words(waived) }} waived</p>
                   </TableCell>
-                  <TableCell class="pr-0 text-right">{{ money(overage(i)) }}</TableCell>
+                  <TableCell class="pr-0 text-right align-top"><p v-for="(p, n) in charged(i)" :key="n">{{ money(p.amountPence) }}</p><template v-if="!charged(i).length">{{ money(0) }}</template></TableCell>
                 </TableRow>
                 <TableRow v-if="total(i)" class="border-t-foreground text-base font-semibold hover:bg-transparent">
                   <TableCell class="pl-0">Total before tax</TableCell>
@@ -159,6 +163,7 @@ const close = (i: MonthEndItem) =>
                 <TableRow v-else class="hover:bg-transparent"><TableCell class="pl-0">Nothing to charge this month.</TableCell></TableRow>
               </TableBody>
             </Table>
+            <div v-if="i.requests.length" class="mb-3 space-y-2"><ExtraNote v-for="r in i.requests" :key="r.id" :request="r" :client="i.agreement.clientName" /></div>
             <form class="space-y-3" @submit.prevent="close(i)">
               <div v-if="waive.on" class="grid grid-cols-[7rem_minmax(0,1fr)] gap-3">
                 <TextField v-model="waive.time" label="Time to waive" required />
@@ -170,7 +175,7 @@ const close = (i: MonthEndItem) =>
                 <Button v-if="waive.on" type="button" variant="outline" @click="waive.on = false">Charge it after all</Button>
                 <Button v-else-if="i.window.billedMinutes && hasChart(i)" type="button" variant="outline" @click="startWaiving(i)">Waive overage</Button>
               </div>
-              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.</p>
+              <p class="text-xs text-muted-foreground">This locks {{ monthName(i.month) }}'s time{{ total(i) ? ' and drafts the invoice' : '' }}. You can reopen it later.<template v-if="i.window.settled && i.requests.some((r) => r.status === 'waiting')"> {{ i.agreement.clientName }} can then no longer answer.</template></p>
             </form>
           </div>
         </div>

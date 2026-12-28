@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/morganzwest/hoursettle/internal/app"
+	"github.com/morganzwest/hoursettle/internal/fakestripe"
 	"github.com/morganzwest/hoursettle/internal/testdb"
 )
 
@@ -39,6 +40,7 @@ type world struct {
 	config Config
 	server *httptest.Server
 	routes chi.Routes
+	stripe *fakestripe.Server
 }
 
 func newWorld(t *testing.T, today string) *world {
@@ -48,8 +50,10 @@ func newWorld(t *testing.T, today string) *world {
 	w.travel(today)
 	log := slog.New(slog.NewTextHandler(t.Output(), nil)) // shown when a test fails
 	w.pool = testdb.New(t)
+	w.stripe = fakestripe.New(func() time.Time { return w.now })
 	a, err := app.New(w.pool, app.Options{
-		URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log,
+		Stripe: w.stripe,
+		URL:    address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)

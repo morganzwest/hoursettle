@@ -117,7 +117,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
                     <span class="font-medium">{{ a.name }}</span>
                     <span class="text-muted-foreground">{{ a.balance?.last ? `To the end of ${monthName(a.balance.last)}` : describeKind(a) }}</span>
                   </p>
-                  <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
+                  <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" :extra="a.balance.extraMinutes" />
                 </li>
               </ul>
               <p v-else class="text-muted-foreground">No retainer is in force.</p>
@@ -186,7 +186,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <CardAction v-if="c.monthlyValuePence !== undefined"><Button variant="outline" size="sm" as-child><RouterLink :to="`/agreements/${a.id}`" :aria-label="`Open ${a.name}`">Open</RouterLink></Button></CardAction>
             </CardHeader>
             <CardContent class="mt-auto space-y-2">
-              <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
+              <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" :extra="a.balance.extraMinutes" />
               <p class="flex justify-between text-muted-foreground"><span>{{ period(a) }}</span><span v-if="a.overageRatePence !== undefined" class="text-foreground">{{ price(a) }}</span></p>
             </CardContent>
           </Card>

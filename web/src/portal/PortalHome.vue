@@ -14,11 +14,13 @@ import InvoiceTable from '../components/InvoiceTable.vue'
 import MonthChart from '../components/MonthChart.vue'
 import { clock, longMonth, mediumDate, money, monthName, monthRange, short } from '../format'
 import type { PortalHome, PortalTime } from '../types'
+import PortalAnswers from './PortalAnswers.vue'
+import PortalRequests from './PortalRequests.vue'
 
 // What a client sees. Staff see the same thing when they check it, from a
 // different address.
-const props = defineProps<{ api: string; invoices: string }>()
-const { data: home, error } = useLoad(() => api.get<PortalHome>(props.api + '/home'))
+const props = defineProps<{ api: string; invoices: string; preview?: boolean }>()
+const { data: home, error, reload: refresh } = useLoad(() => api.get<PortalHome>(props.api + '/home'))
 
 const months = computed(() => [...(home.value?.months ?? [])].reverse())
 const month = ref<string>()
@@ -34,6 +36,7 @@ const chart = computed(() => {
   const first = months.value.at(-1)!.month
   return all.filter((m) => m >= first).map((m) => ({ month: m, value: months.value.find((x) => x.month === m)?.minutes ?? 0 }))
 })
+const answered = computed(() => home.value?.requests?.filter((r) => r.status !== 'waiting') ?? [])
 const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => e[key]) ?? false
 </script>
 
@@ -41,6 +44,7 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
   <ErrorNote :message="error" />
   <div v-if="home" class="space-y-3">
     <p v-if="home.welcome" class="max-w-prose whitespace-pre-line text-muted-foreground">{{ home.welcome }}</p>
+    <PortalRequests v-if="home.requests" :home="home" :preview="preview" @changed="refresh" />
     <div v-if="home.hours || chart.length" class="grid gap-3" :class="{ 'md:grid-cols-2': home.hours && chart.length }">
       <Card v-if="home.hours">
         <CardHeader><CardTitle>Your hours</CardTitle></CardHeader>
@@ -48,7 +52,7 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
           <ul class="space-y-4">
             <li v-for="h in home.hours" :key="h.agreementId">
               <p class="mb-0.5 flex flex-wrap justify-between gap-x-3"><span class="font-medium">{{ h.agreementName }}</span><span class="text-muted-foreground">{{ h.last ? `For the period to the end of ${monthName(h.last)}` : 'Estimate' }}</span></p>
-              <HoursBar :used="h.usedMinutes" :allowed="h.allowedMinutes" />
+              <HoursBar :used="h.usedMinutes" :allowed="h.allowedMinutes" :extra="h.extraMinutes" />
               <p v-if="h.through && h.usedMinutes" class="mt-1 text-xs text-muted-foreground">Counted to the end of {{ longMonth(h.through) }}.</p>
             </li>
           </ul>
@@ -59,6 +63,8 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
         <CardContent class="mt-auto"><MonthChart label="Hours each month" :points="chart" :format="short" :finished="!home.view.openMonths" /></CardContent>
       </Card>
     </div>
+
+    <PortalAnswers v-if="answered.length" :requests="answered" />
 
     <section v-if="home.invoices" aria-labelledby="portal-invoices">
       <div class="mt-5 mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -107,6 +113,6 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
         </Table>
       </CardContent>
     </Card>
-    <EmptyState v-else-if="!home.hours && !home.invoices && !months.length" title="Nothing here yet" />
+    <EmptyState v-else-if="!home.hours && !home.invoices && !home.requests && !months.length" title="Nothing here yet" />
   </div>
 </template>

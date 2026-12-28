@@ -48,7 +48,8 @@ func (a *App) Work(ctx context.Context) (err error) {
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 		}
 	}()
-	return a.sendMail(ctx)
+	// First, as it is quick and may cancel a reminder.
+	return errors.Join(a.checkPayments(ctx), a.sendMail(ctx))
 }
 
 func (a *App) sendMail(ctx context.Context) error {
@@ -244,6 +245,9 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 		}
 		return a.leadsSomewhere(ctx, e)
 	}
+	if e.RequestID != nil {
+		return a.requestFits(ctx, e)
+	}
 	if e.InvoiceID == nil {
 		return true, nil
 	}
@@ -253,6 +257,10 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	}
 	if e.Kind != mailReminder {
 		return inv.Status == Issued || inv.Status == Paid, nil
+	}
+	arriving, err := a.arriving(ctx, a.q, inv.ID)
+	if err != nil || arriving[inv.ID] {
+		return false, err
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)
 	return s.Reminders && inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err

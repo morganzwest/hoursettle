@@ -32,9 +32,10 @@ Then run `docker compose up -d --wait` again.
 | In `.env` | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. It is fixed the first time the database starts. |
-| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect and email. If it is lost or changed, all three have to be set up again. |
+| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email and online payment. If it is lost or changed, all of them have to be set up again. |
 | `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. Links in email lead there. |
 | `HOURSETTLE_EMAIL` | `off` stops all email, whatever is set inside Hoursettle. |
+| `HOURSETTLE_STRIPE` | `off` stops everything to do with Stripe, whatever is set inside Hoursettle. |
 | `HOURSETTLE_PROXY` | `true` if every request comes through a proxy. |
 | `COMPOSE_PROFILES` | `https` starts the HTTPS server included. |
 | `TZ` | Decides when a day, and so a month, ends. |
@@ -53,6 +54,19 @@ Use a from address that your mail server is allowed to send for. Messages are mu
 
 Late payment reminders are off until you turn them on, on the same page.
 
+## Take payments online
+
+Optional. Clients pay an invoice from the client portal, on a page that your own Stripe account shows them. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to an HTTPS address that Stripe can reach from the internet.
+
+1. In Hoursettle, open **Online payment**. It shows the address and the events that Stripe needs.
+2. In Stripe, make a restricted key with **Write** for **Checkout Sessions** and nothing else.
+3. In Stripe, add a webhook endpoint with that address and those events. Copy its signing secret.
+4. Paste both into Hoursettle, turn on **Take payments online** and save. This checks the key. The page then says whether a message has come from Stripe, which shows that the webhook works.
+
+To try it first, do the same in Stripe's test mode. A test key only tries the connection, and clients see nothing. The webhook has a different signing secret in live mode.
+
+You choose the ways to pay in Stripe's own settings, and make refunds there. After refunding an invoice, mark it as unpaid in Hoursettle, and void it if it is no longer owed.
+
 ## Back it up
 
 Everything is in the database, including the logo. This writes it to one file, and people can carry on working meanwhile:
@@ -68,6 +82,8 @@ Run it every day from a scheduler, and keep copies on another computer. Keep a c
 This **replaces everything** in Hoursettle with the backup.
 
 **If you use late payment reminders, put `HOURSETTLE_EMAIL=off` in `.env` first.** The backup does not know about payments marked since, or reminders sent since, so clients who have paid could be chased. After restoring, bring payments up to date, then remove the line and run `docker compose up -d` again. Reminders due while it was off are left out, and none goes until the day after. For a copy that you only want to try something on, keep `HOURSETTLE_EMAIL=off`.
+
+**If you take payments online, look in Stripe afterwards** for payments made since the backup. Hoursettle does not remember them, so mark those invoices as paid by hand before anybody pays twice. Put `HOURSETTLE_STRIPE=off` in `.env` while you do. For a copy that you only want to try something on, keep it off, or the copy could close payment pages that clients have open.
 
 ```sh
 docker compose stop app

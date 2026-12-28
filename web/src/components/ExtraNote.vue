@@ -1,0 +1,33 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { exactly, extra, money } from '../format'
+import type { ExtraRequest } from '../types'
+
+// What became of a request for extra hours, as the company sees it.
+const props = defineProps<{ request: ExtraRequest; client: string }>()
+const answered = computed(() => props.request.status === 'agreed' || props.request.status === 'declined')
+const said = computed((): [string, string] => {
+  const r = props.request
+  const hours = extra(r.minutes)
+  const ended = r.endedAt ? exactly(r.endedAt) : ''
+  switch (r.status) {
+    case 'waiting': return [`Waiting for ${props.client} to answer:`, ` ${hours}, asked by ${r.askedBy} ${exactly(r.askedAt)}.`]
+    case 'agreed': return [`${r.answeredBy} agreed to ${hours}`, `, ${ended}.`]
+    case 'declined': return [`${r.answeredBy} declined ${hours}`, `, ${ended}.`]
+    case 'withdrawn': return ['', `A request for ${hours} was withdrawn ${ended}.`]
+    case 'closed': return ['', `${props.client} did not answer a request for ${hours} before the period was closed.`]
+  }
+})
+</script>
+
+<template>
+  <div class="rounded-lg border bg-muted/50 px-3 py-2 text-sm" :class="{ 'text-muted-foreground': request.status === 'withdrawn' || request.status === 'closed' }">
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+      <p class="min-w-0 wrap-anywhere"><span class="font-medium">{{ said[0] }}</span>{{ said[1] }}</p>
+      <slot><p v-if="request.status === 'agreed' || request.status === 'waiting'" class="text-muted-foreground">{{ money(request.ratePence) }} an hour, up to {{ money(request.costPence) }}</p></slot>
+    </div>
+    <p v-if="request.status === 'waiting'" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.message }}”</p>
+    <p v-else-if="request.note" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.note }}”</p>
+    <p v-if="answered && request.answeredByEmail" class="text-xs wrap-anywhere text-muted-foreground">Signed in as {{ request.answeredByEmail }}. Asked by {{ request.askedBy }}: “{{ request.message }}”</p>
+  </div>
+</template>

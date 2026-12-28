@@ -137,6 +137,8 @@ func (a *App) compose(ctx context.Context, e store.Email, s EmailSettings) (lett
 		}, nil
 	case mailInvoice, mailReminder:
 		return a.composeInvoice(ctx, e, s)
+	case mailExtra, mailExtraReply:
+		return a.composeExtra(ctx, e, name)
 	}
 	return letter{}, errors.New("unknown kind of email " + e.Kind)
 }
@@ -184,6 +186,11 @@ func (a *App) composeInvoice(ctx context.Context, e store.Email, s EmailSettings
 		return l, err
 	} else if open {
 		l.Button, l.Link = "View invoice", a.url+"/portal/invoices/"+formatID(inv.ID)
+		if s, err := a.q.GetStripeSettings(ctx); err != nil {
+			return l, err
+		} else if a.payable(s, inv.Status, inv.Total) && !inv.Arriving {
+			l.Button = "View and pay"
+		}
 	}
 	return l, nil
 }

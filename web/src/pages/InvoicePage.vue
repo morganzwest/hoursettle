@@ -10,15 +10,19 @@ import InvoiceMailDialog from '../components/InvoiceMailDialog.vue'
 import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PaymentNote from '../components/PaymentNote.vue'
 import { invoiceNumber } from '../format'
 import { can, session } from '../session'
-import type { Invoice, InvoiceEmails, InvoiceStatus as Status } from '../types'
+import type { Invoice, InvoiceEmails, InvoiceStatus as Status, Payment } from '../types'
 
 const props = defineProps<{ id: string }>()
 const path = '/invoices/' + props.id
 const loading = useLoad(async () => {
-  const [inv, emails] = await Promise.all([api.get<Invoice>(path), can('billing') ? api.get<InvoiceEmails>(path + '/email') : null])
-  return { inv, emails }
+  const billing = can('billing')
+  const [inv, emails, payments] = await Promise.all([
+    api.get<Invoice>(path), billing ? api.get<InvoiceEmails>(path + '/email') : null, billing ? api.get<Payment[]>(path + '/payments') : [],
+  ])
+  return { inv, emails, payments }
 })
 const { data, error: loadError, reload } = loading
 const watchAgain = useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
@@ -30,6 +34,7 @@ const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] :
 
 const { busy, error, run } = useAction()
 const voiding = ref(false)
+const paying = ref(false)
 const mailing = ref(false)
 const issue = async () => {
   await run(async () => { await api.post(path + '/issue'); await reload() })
@@ -59,7 +64,7 @@ const actions = computed<[string, () => unknown][]>(() => {
   const all: [string, () => unknown, boolean][] = [
     ['Void', () => (voiding.value = true), status === 'issued'],
     ['Mark as unpaid', () => mark('issued'), status === 'paid'],
-    ['Mark as paid', () => mark('paid'), status === 'issued'],
+    ['Mark as paid', () => (inv.value?.arriving ? (paying.value = true) : mark('paid')), status === 'issued'],
     ['Email', () => (mailing.value = true), !!email && status !== 'void'],
   ]
   // Send it first, then wait to be paid.
@@ -85,9 +90,11 @@ const actions = computed<[string, () => unknown][]>(() => {
     <p v-if="inv.status === 'draft' && can('billing')" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">
       Issuing gives it a number and today's date. To change the hours, <RouterLink :to="`/agreements/${inv.agreementId}`" class="underline underline-offset-4">reopen the month</RouterLink>.
     </p>
+    <PaymentNote v-if="data!.payments.length" :invoice="inv" :payments="data!.payments" @changed="reload" />
     <InvoiceMailNote v-if="emails" :invoice="inv" :emails="emails" @again="mailing = true" @changed="reload" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
     <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" />
-    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" description="This cannot be undone. The number stays used." confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
+    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="`This cannot be undone. The number stays used.${inv.arriving ? ' A payment is on its way, and you will have to send it back in Stripe.' : ''}`" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
+    <ConfirmDialog v-model:open="paying" title="Mark it as paid?" description="A payment is already on its way in Stripe. If this was paid in another way as well, you will have to send one of them back." confirm="Mark as paid" :action="async () => { await change('paid'); keepFocus() }" />
   </template>
 </template>

@@ -128,6 +128,7 @@ type Email struct {
 	Problem     string
 	CreatedAt   time.Time
 	SentAt      *time.Time
+	RequestID   *int64
 }
 
 type EmailSetting struct {
@@ -157,6 +158,25 @@ type Event struct {
 	Actor   string
 	Area    string
 	Summary string
+}
+
+type ExtraRequest struct {
+	ID              int64
+	AgreementID     int64
+	FirstMonth      time.Time
+	LastMonth       time.Time
+	Minutes         int64
+	IncludedMinutes int64
+	RatePence       int64
+	Message         string
+	Status          string
+	AskedBy         int64
+	AskedByName     string
+	AskedAt         time.Time
+	AnsweredByName  string
+	AnsweredByEmail string
+	Note            string
+	EndedAt         *time.Time
 }
 
 type Identity struct {
@@ -233,6 +253,29 @@ type Passkey struct {
 	LastUsedAt   *time.Time
 }
 
+type Payment struct {
+	ID            pgtype.UUID
+	InvoiceID     *int64
+	SessionID     *string
+	Status        string
+	AmountPence   int64
+	OpenedByName  string
+	OpenedByEmail string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	ProcessingAt  *time.Time
+	FinishedAt    *time.Time
+	NextCheckAt   time.Time
+	ChecksFailed  int32
+	Received      *int64
+	Currency      string
+	Reference     string
+	PayerEmail    string
+	Problem       string
+	DealtWithAt   *time.Time
+	DealtWithBy   string
+}
+
 type Period struct {
 	AgreementID    int64
 	Month          time.Time
@@ -242,6 +285,12 @@ type Period struct {
 	BalanceMinutes int64
 	ClosedBy       int64
 	ClosedAt       time.Time
+}
+
+type PersonCost struct {
+	UserID    int64
+	FromDate  time.Time
+	HourPence int64
 }
 
 type PortalSetting struct {
@@ -329,6 +378,18 @@ type Settlement struct {
 	AbsorbedMinutes   int64
 	ExpiredMinutes    int64
 	CarriedOutMinutes int64
+}
+
+type StripeSetting struct {
+	OnlyRow       bool
+	Enabled       bool
+	ApiKey        []byte
+	WebhookSecret []byte
+	KeyHint       string
+	Live          bool
+	HeardAt       *time.Time
+	Problem       string
+	Installation  pgtype.UUID
 }
 
 type Team struct {

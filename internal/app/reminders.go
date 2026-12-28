@@ -154,6 +154,9 @@ func (a *App) queueReminders(ctx context.Context, s store.EmailSetting) error {
 			if err != nil || inv.Status != Issued || inv.RemindersStopped {
 				return err
 			}
+			if arriving, err := a.arriving(ctx, q, inv.ID); err != nil || arriving[inv.ID] {
+				return err
+			}
 			s, err := q.ShareEmailSettings(ctx)
 			if err != nil || !s.Enabled || !s.Reminders {
 				return err

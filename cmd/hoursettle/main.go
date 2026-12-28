@@ -31,6 +31,7 @@ import (
 
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/demo"
+	"github.com/morganzwest/hoursettle/internal/fakestripe"
 	"github.com/morganzwest/hoursettle/internal/httpapi"
 	"github.com/morganzwest/hoursettle/migrations"
 	"github.com/morganzwest/hoursettle/web"
@@ -80,7 +81,18 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	options := app.Options{URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), EmailOff: !email, Log: log}
+	stripe, err := onOff("HOURSETTLE_STRIPE", "on")
+	if err != nil {
+		return err
+	}
+	options := app.Options{URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), EmailOff: !email, StripeOff: !stripe, Log: log}
+	// The sample data never reaches the real Stripe.
+	var pretend *fakestripe.Server
+	if len(os.Args) > 1 && os.Args[1] == "demo" {
+		pretend = fakestripe.New(time.Now)
+		pretend.Site = address
+		options.Stripe = pretend
+	}
 	hoursettle, err := app.New(pool, options)
 	if err != nil {
 		return fmt.Errorf("check HOURSETTLE_URL and HOURSETTLE_SECRET_KEY: %w", err)
@@ -112,11 +124,23 @@ func run(log *slog.Logger) error {
 	// Browsers send a secure cookie only over HTTPS.
 	sessions.Cookie.Secure = https
 
+	handler := httpapi.New(httpapi.Config{
+		App: hoursettle, Sessions: sessions, Log: log, Web: web.Files, HTTPS: https, BehindProxy: proxy,
+	})
+	if pretend != nil {
+		pretend.Send = func(body []byte, signature string) {
+			if err := hoursettle.StripeEvent(ctx, body, signature); err != nil {
+				log.Warn("pretend payment not taken", "error", err)
+			}
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/pretend-stripe/", pretend)
+		mux.Handle("/", handler)
+		handler = mux
+	}
 	server := &http.Server{
-		Addr: listen,
-		Handler: httpapi.New(httpapi.Config{
-			App: hoursettle, Sessions: sessions, Log: log, Web: web.Files, HTTPS: https, BehindProxy: proxy,
-		}),
+		Addr:              listen,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,

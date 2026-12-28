@@ -32,14 +32,14 @@ Open <http://localhost:8080> and sign in with the password `hoursettle-demo`.
 
 | Email | Role | Try |
 |---|---|---|
-| `priya@example.com` | Admin | Harbour's quarter has just finished. Close the month, then issue the invoice. Then look at Authentication. |
+| `priya@example.com` | Admin | Harbour's quarter has just finished. Close the month, then issue the invoice. Then look at Profit. |
 | `nadia@example.com` | Member, leads Sales | See the team's clients, and choose who looks after each one. |
 | `maya@example.com` | Member, leads Customer Success | The same for a team that sees hours but no money. |
 | `sam@example.com` | Member | Log some time and watch the hours left change. |
 
 No email leaves your computer. Read what would have been sent, such as an invoice you issue, at <http://localhost:8025>.
 
-For the client portal, open <http://localhost:8080/portal> in a private window. `rhea@example.com` sees every entry and invoice. `ana@example.com` sees only totals.
+For the client portal, open <http://localhost:8080/portal> in a private window. `rhea@example.com` sees every entry and invoice. `ana@example.com` sees only totals, and has extra hours to agree to. Payments there are pretend too: no card is needed, and Stripe is never contacted.
 
 `docker compose -f compose.demo.yaml down` removes it all.
 
@@ -72,8 +72,8 @@ It also handles agreements that start or end partway through a month, terms that
 | **Member** | Their own time, their projects and the hours left on them | Their own time |
 | **Member on a team** | Also the team's dashboard and clients, and their fees and invoices if the team is allowed to see money | A team's lead chooses who looks after each client |
 | **Manager** | Every client, agreement and invoice | Clients, agreements, projects, teams, everyone's time and month end |
-| **Admin** | Everything | Also people, roles, company details, email, the client portal and authentication |
-| **Client's contact** | In the portal only, what you have chosen to show their company | Their own password |
+| **Admin** | Everything | Also people, roles, company details, email, the client portal, online payment, what people cost, profit and authentication |
+| **Client's contact** | In the portal only, what you have chosen to show their company | Their own password. They can agree to extra hours, and pay an invoice |
 
 The API enforces this. It leaves money out of its answers for anyone who may not see it, and treats a client out of someone's reach as if it did not exist.
 
@@ -88,6 +88,18 @@ Off until an admin turns it on, and then on only for the clients you choose. One
 - Invoices, and Excel downloads
 
 A preview shows what a client sees. You add your logo, a colour and a welcome message.
+
+## Extra hours, agreed first
+
+When a client is about to go over, ask them to agree to more: how many hours, why, and what they cost. Anyone from the client who can use the portal agrees or declines there, and both sides keep a record of who answered and when. Agreed hours have their own line on the invoice, at the price that was agreed. They are charged only if the client is still over when the period ends.
+
+## Online payment
+
+Optional, through your own Stripe account. An unpaid invoice in the portal then has a **Pay** button, and marks itself as paid when Stripe says that the money has arrived. Card details never reach Hoursettle.
+
+## Profit
+
+For admins only. Set what an hour of each person's time costs you, and see what each client earned after that.
 
 ## Email
 
