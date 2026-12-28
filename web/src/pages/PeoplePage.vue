@@ -27,7 +27,7 @@ const loading = useLoad(async () => {
   return { ...people, teams }
 })
 const { data, error: loadError, reload } = loading
-useWatching(loading, (d) => d.invites.some((i) => i.emailStatus === 'waiting' && !i.emailProblem))
+const watchAgain = useWatching(loading, (d) => d.invites.some((i) => i.emailStatus === 'waiting' && !i.emailProblem))
 const roles: { value: Role; label: string; hint: string }[] = [
   { value: 'member', label: 'Member', hint: 'Logs time. Sees clients only through a team.' },
   { value: 'manager', label: 'Manager', hint: 'Every client, agreement and invoice, and month end.' },
@@ -75,6 +75,7 @@ const sendInvite = (send: boolean) =>
   inviteAction.run(async () => {
     const { secret } = await api.post<{ secret: string }>('/invites', { ...invite, send })
     inviting.value = false
+    if (send) watchAgain()
     if (send) toast.success(`An invite is on its way to ${invite.email}`)
     else showLink(`Invite for ${invite.email}`, secret)
     await reload()

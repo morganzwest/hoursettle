@@ -41,7 +41,7 @@ type App struct {
 	mu     sync.Mutex
 	cached cachedProvider
 
-	drawing chan struct{} // holds one for each PDF being made
+	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo
 }
 

@@ -23,12 +23,16 @@ const props = defineProps<{ client: Client }>()
 const path = `/clients/${props.client.id}/portal`
 const loading = useLoad(() => api.get<ClientPortal>(path))
 const { data: portal, error: loadError, reload } = loading
-useWatching(loading, (p) => p.contacts.some((c) => c.emailStatus === 'waiting' && !c.emailProblem))
+const watchAgain = useWatching(loading, (p) => p.contacts.some((c) => c.emailStatus === 'waiting' && !c.emailProblem))
 
 const form = reactive({ enabled: false, own: false, view: {} as PortalView })
-watch(portal, (p) => p && Object.assign(form, { enabled: p.enabled, own: !!p.view, view: { ...(p.view ?? p.defaults) } }))
 const wanted = computed(() => ({ enabled: form.enabled, view: form.own ? form.view : null }))
-const changed = computed(() => portal.value && JSON.stringify(wanted.value) !== JSON.stringify({ enabled: portal.value.enabled, view: portal.value.view }))
+const differs = (p: ClientPortal) => JSON.stringify(wanted.value) !== JSON.stringify({ enabled: p.enabled, view: p.view })
+const changed = computed(() => portal.value && differs(portal.value))
+// It loads again while an invite is on its way, which must not undo changes.
+watch(portal, (p, before) => {
+  if (p && !(before && differs(before))) Object.assign(form, { enabled: p.enabled, own: !!p.view, view: { ...(p.view ?? p.defaults) } })
+})
 const { busy, error, run } = useAction()
 const save = async () => {
   if (!(await run(() => api.put(path, wanted.value)))) return
@@ -56,6 +60,7 @@ const sent = async (request: Promise<unknown>, email: string) => {
   await request
   inviting.value = false
   toast.success(`A link is on its way to ${email}`)
+  watchAgain()
   await reload()
 }
 const invite = (send: boolean) =>
@@ -75,7 +80,7 @@ const remove = async () => {
   await api.delete(`/contacts/${doomed.value!.id}`)
   await reload()
 }
-const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.emailProblem} Email a new one, or make a link.` : c.emailStatus === 'waiting' ? 'Waiting to be emailed' : c.lastSignInAt ? `Last signed in ${mediumDate(c.lastSignInAt.slice(0, 10))}` : c.joined ? 'Joined' : c.linkExpiresAt! < new Date().toISOString() ? 'Invite expired' : 'Invited')
+const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.emailProblem} Email a new one, or make a link.` : c.emailStatus === 'waiting' ? `Waiting to be emailed. ${c.emailProblem}`.trim() : c.lastSignInAt ? `Last signed in ${mediumDate(c.lastSignInAt.slice(0, 10))}` : c.joined ? 'Joined' : c.linkExpiresAt! < new Date().toISOString() ? 'Invite expired' : 'Invited')
 </script>
 
 <template>

@@ -104,7 +104,7 @@ Every route in the API needs exactly one scope. A test tries each of them as eac
 | Work | Own time, assigned projects, own account | Everyone |
 | Clients | Dashboards, clients and teams, limited to the clients of their own teams | Anyone on a team, managers, admins |
 | Billing | Every client, agreements, projects, teams, month end, invoices | Managers, admins |
-| Admin | People, roles, company details, the client portal, authentication, activity | Admins |
+| Admin | People, roles, company details, email, the client portal, authentication, activity | Admins |
 | Portal | One client's own time and invoices, as far as the portal's settings allow | That client's contacts, who have no other access |
 
 ### Teams
@@ -192,7 +192,7 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Off by default. An admin enters the company's own mail server, so nothing goes through anyone else.
 - Mail waits in a queue in the database. A slow or broken server holds nobody up, and a restart loses nothing.
 - Invoices go with a PDF. Invites and password links can be emailed or copied.
-- Late payment reminders go on up to three days after the due date, in office hours, and stop once an invoice is paid.
+- Late payment reminders go out on up to three chosen days, counted from the due date, in office hours, and stop once an invoice is paid.
 
 ## Activity
 
@@ -247,7 +247,7 @@ compose.demo.yaml     sample data, nothing kept
 - `invoices`, `invoice_lines`
 - `logo`, `portal_settings`, `client_portals` (a client's own settings), `contacts`
 - `saved_reports`, `events` (the activity log)
-- `email_settings`, `emails` (waiting and sent), `invoice_reminders`
+- `email_settings`, `emails` (waiting and sent), `invoice_reminders`, `contact_resets` (password links that contacts asked for)
 
 Each installation serves one company, so there is no `accounts` table.
 

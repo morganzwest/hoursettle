@@ -95,14 +95,28 @@ export function useLoad<T>(load: () => Promise<T>) {
   return { data, error, reload }
 }
 
-/** Loads again every two seconds while something is under way, for up to half a minute. */
+/**
+ * Loads again every two seconds while something is under way, for up to half a
+ * minute. Call what it returns when something new is started.
+ */
 export function useWatching<T>({ data, reload }: { data: Ref<T | null>; reload: () => Promise<void> }, underWay: (data: T) => boolean) {
-  let left = 0
+  const most = 15
+  let left = most
   let timer: ReturnType<typeof setTimeout> | undefined
   watch(data, (now) => {
     clearTimeout(timer)
-    if (now === null || !underWay(now)) left = 15
+    if (now === null || !underWay(now)) left = most
     else if (left-- > 0) timer = setTimeout(reload, 2000)
   })
   onScopeDispose(() => clearTimeout(timer))
+  return () => (left = most)
 }
+
+/**
+ * Puts focus on the page's title if whatever had it has gone, such as a button
+ * that did its job. Otherwise it is back at the top, and a screen reader is lost.
+ */
+export const keepFocus = () =>
+  setTimeout(() => {
+    if (!document.activeElement || document.activeElement === document.body) document.querySelector<HTMLElement>('h1')?.focus()
+  }, 300) // once a dialog has closed

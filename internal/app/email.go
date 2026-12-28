@@ -290,7 +290,8 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			return err
 		}
 		from := old.RemindersFrom
-		if s.Reminders && (!old.Reminders || !slices.Equal(s.Days, old.ReminderDays) || s.Enabled && !old.Enabled) {
+		later := s.Reminders && (!old.Reminders || !slices.Equal(s.Days, old.ReminderDays) || s.Enabled && !old.Enabled)
+		if later {
 			from = a.tomorrow() // so that there is time to check who is about to get one
 		}
 		if err := q.UpdateEmailSettings(ctx, store.UpdateEmailSettingsParams{
@@ -305,7 +306,7 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 				return err
 			}
 		}
-		if old.Reminders && !s.Reminders {
+		if later || old.Reminders && !s.Reminders {
 			if err := q.CancelEmails(ctx, store.CancelEmailsParams{Kind: new(mailReminder)}); err != nil {
 				return err
 			}
@@ -369,7 +370,7 @@ func (a *App) TestEmail(ctx context.Context, u User, s EmailSettings) error {
 	if old.Problem == "" || !sameServer(s, old) || s.Password != "" {
 		return nil
 	}
-	if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
+	if err := setProblem(ctx, a.q, old, "", nil); err != nil {
 		return err
 	}
 	a.wake() // for whatever was waiting

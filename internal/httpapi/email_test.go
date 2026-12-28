@@ -626,6 +626,118 @@ func TestReminders(t *testing.T) {
 	}
 }
 
+// The ways a reminder could still go to somebody who should not get it today.
+func TestRemindersAreNotSentByMistake(t *testing.T) {
+	w := newWorld(t, "2026-04-01")
+	priya := w.admin()
+	smtp := priya.mail(obj{"reminders": true})
+	_, invoice := priya.issued(obj{"name": "Harbour", "contactEmail": "ruth@harbour.example"}) // due Friday 1 May
+	path := "/api/invoices/" + invoice
+	email := func(to ...string) {
+		t.Helper()
+		w.now = w.now.Add(time.Minute)
+		priya.call("POST", path+"/email", obj{"to": to, "message": "Here it is."}, 204)
+	}
+
+	// One address is refused, so the invoice goes to another instead. The next
+	// reminder is for everybody who got it.
+	smtp.Answer("RCPT <ruht", "550 no")
+	email("boss@harbour.example", "ruht@harbour.example")
+	w.deliver(smtp)
+	smtp.Answer("RCPT <ruht", "")
+	email("ruth@harbour.example")
+	w.deliver(smtp)
+	to := func() any { return at(priya.get(path+"/email"), "reminder", "to") }
+	w.expect("both", to(), []string{"boss@harbour.example", "ruth@harbour.example"})
+	email("accounts@harbour.example")
+	w.deliver(smtp)
+	w.expect("only the last, as nothing went wrong before it", to(), []string{"accounts@harbour.example"})
+
+	// Emailed while a reminder is waiting for a busy server.
+	w.travel("2026-05-04")
+	smtp.Answer("RCPT", "450 busy")
+	w.expect("waiting", len(w.deliver(smtp)), 0)
+	smtp.Answer("RCPT", "")
+	email("ruth@harbour.example")
+	w.now = w.now.Add(time.Hour)
+	got := w.deliver(smtp)
+	if len(got) != 1 || got[0].Subject != "Invoice 0001 from Marlow" {
+		t.Errorf("sent %+v", got)
+	}
+
+	// The days change while one is waiting.
+	w.travel("2026-05-11")
+	smtp.Answer("RCPT", "450 busy")
+	w.expect("waiting", len(w.deliver(smtp)), 0)
+	smtp.Answer("RCPT", "")
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.call("PUT", "/api/email", emailSettings(smtp, obj{"reminders": true, "reminderDays": []int{3, 11, 21}}), 204)
+	w.now = w.now.Add(time.Hour)
+	w.expect("not today", len(w.deliver(smtp)), 0)
+
+	// A restored backup, with email held back until payments are up to date.
+	options := app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }}
+	held, open := options, options
+	held.EmailOff = true
+	work := func(o app.Options) int {
+		t.Helper()
+		a, err := app.New(w.pool, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Work(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return len(smtp.Take())
+	}
+	w.travel("2026-05-12")
+	smtp.Answer("RCPT", "450 busy")
+	w.expect("waiting", len(w.deliver(smtp)), 0)
+	smtp.Answer("RCPT", "")
+	w.travel("2026-05-22")
+	w.expect("held back", work(held), 0)
+	w.expect("still nothing on the day it is let go", work(open), 0)
+	w.travel("2026-05-25")
+	w.expect("the one that was due meanwhile is left out", work(open), 0)
+}
+
+// Mail that waits is not kept for ever, nor its secrets, if email is blocked.
+func TestLinksThatNoLongerWork(t *testing.T) {
+	w := newWorld(t, "2026-04-02")
+	priya := w.admin()
+	client := priya.add("/api/clients", obj{"name": "Harbour"})
+	priya.contact(client, "ruth@harbour.example")
+	sam := w.join(priya, "sam@example.com", "member")
+	smtp := priya.mail(nil)
+	ruth := str(at(priya.get("/api/clients/"+client+"/portal"), "contacts", 0, "id"))
+
+	link := func() {
+		t.Helper()
+		priya.call("POST", "/api/contacts/"+ruth+"/link", obj{"send": true}, 200)
+		priya.call("POST", "/api/people/"+str(sam.id)+"/reset", obj{"send": true}, 200)
+	}
+	link()
+	w.expect("both go", len(w.deliver(smtp)), 2)
+	link()
+	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": false, "view": nil}, 204)
+	priya.call("PUT", "/api/people/"+str(sam.id), obj{"role": "member", "active": false}, 204)
+	w.expect("neither goes", len(w.deliver(smtp)), 0)
+
+	priya.call("POST", "/api/invites", obj{"email": "tom@example.com", "role": "member", "send": true}, 200)
+	a, err := app.New(w.pool, app.Options{URL: address, Now: func() time.Time { return w.now }}) // the key is gone
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.now = w.now.Add(25 * time.Hour)
+	if err := a.Work(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var secrets int
+	if err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM emails WHERE secret IS NOT NULL").Scan(&secrets); err != nil || secrets != 0 {
+		t.Errorf("%d secrets kept, %v", secrets, err)
+	}
+}
+
 // With passwords off, a link to choose one would lead nowhere. With a changed
 // secret key, everybody who can do something about it is told.
 func TestEmailWithoutPasswords(t *testing.T) {

@@ -158,6 +158,15 @@ func (a *App) queueReminders(ctx context.Context, s store.EmailSetting) error {
 			if err != nil || !s.Enabled || !s.Reminders {
 				return err
 			}
+			client, err := q.GetClient(ctx, inv.ClientID)
+			if err != nil || client.RemindersPaused {
+				return err
+			}
+			for _, from := range []*time.Time{inv.RemindersFrom, client.RemindersFrom, s.RemindersFrom} {
+				if from != nil && billing.DateOf(*from).After(today) {
+					return nil
+				}
+			}
 			n, err := q.AddReminder(ctx, store.AddReminderParams{InvoiceID: inv.ID, Day: p.day, SentOn: today.Time()})
 			if err != nil || n == 0 {
 				return err
@@ -228,7 +237,10 @@ func (a *App) emailInvoice(ctx context.Context, q *store.Queries, inv store.Invo
 	if err := a.queueInvoice(ctx, q, s, store.AddEmailParams{Kind: mailInvoice, InvoiceID: &inv.ID, Note: m.Message}, m.To); err != nil {
 		return err
 	}
-	// A reminder on the same day would be one too many.
+	// A reminder on the same day would be one too many, even one on its way.
+	if err := q.CancelEmails(ctx, store.CancelEmailsParams{Invoice: &inv.ID, Kind: new(mailReminder)}); err != nil {
+		return err
+	}
 	if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
 		ID: inv.ID, RemindersStopped: inv.RemindersStopped, RemindersFrom: a.tomorrow(),
 	}); err != nil {

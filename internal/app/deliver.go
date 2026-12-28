@@ -52,13 +52,6 @@ func (a *App) Work(ctx context.Context) (err error) {
 }
 
 func (a *App) sendMail(ctx context.Context) error {
-	s, on, err := a.mailSettings(ctx, a.q)
-	if err != nil || !on {
-		return err
-	}
-	if err := a.queueReminders(ctx, s); err != nil {
-		return err
-	}
 	now := a.now()
 	if err := a.q.ExpireEmails(ctx, store.ExpireEmailsParams{Before: now.Add(-mailWaits), Now: now}); err != nil {
 		return err
@@ -69,10 +62,26 @@ func (a *App) sendMail(ctx context.Context) error {
 	if err := a.q.DeleteOldContactResets(ctx, now); err != nil {
 		return err
 	}
-	if err := a.answerAll(ctx); err != nil {
+	s, on, err := a.mailSettings(ctx, a.q)
+	if err != nil {
+		return err
+	}
+	if !on {
+		// It may be a backup, whose payments are out of date.
+		if err := a.q.CancelEmails(ctx, store.CancelEmailsParams{Kind: new(mailReminder)}); err != nil {
+			return err
+		}
+		return a.q.DelayReminders(ctx, a.tomorrow())
+	}
+	if err := a.queueReminders(ctx, s); err != nil {
 		return err
 	}
 	for ctx.Err() == nil {
+		// Whoever asked for a link while others were being sent is not kept
+		// waiting for the rest.
+		if err := a.answerAll(ctx); err != nil {
+			return err
+		}
 		// Read each time, in case it was changed or turned off meanwhile.
 		s, on, err := a.mailSettings(ctx, a.q)
 		if err != nil || !on || s.RetryAt != nil && a.now().Before(*s.RetryAt) {
@@ -111,9 +120,17 @@ func (a *App) checkAgain(ctx context.Context, s store.EmailSetting) error {
 		return err
 	}
 	if err == nil {
-		return a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{})
+		return setProblem(ctx, a.q, s, "", nil)
 	}
-	return a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{Problem: err.Error(), RetryAt: new(a.now().Add(15 * time.Minute))})
+	return setProblem(ctx, a.q, s, err.Error(), new(a.now().Add(15*time.Minute)))
+}
+
+// setProblem notes what is wrong with the mail server that s describes, or
+// that nothing is.
+func setProblem(ctx context.Context, q *store.Queries, s store.EmailSetting, problem string, retry *time.Time) error {
+	return q.SetEmailProblem(ctx, store.SetEmailProblemParams{
+		Problem: problem, RetryAt: retry, Host: s.Host, Port: s.Port, Security: s.Security, Username: s.Username, Password: s.Password,
+	})
 }
 
 // deliver sends one message, or decides that it should not go. An error means
@@ -154,6 +171,9 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 	}
 
 	err = mailer.Send(ctx, a.mailServer(settings, password), message)
+	// However long that took, there is time to note what came of it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	if err == nil {
 		return a.delivered(ctx, s, e)
 	}
@@ -167,7 +187,7 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 	}
 	// The server works, whatever it thought of this message.
 	if s.Problem != "" {
-		if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
+		if err := setProblem(ctx, a.q, s, "", nil); err != nil {
 			return err
 		}
 	}
@@ -184,7 +204,7 @@ func (a *App) holdEverything(ctx context.Context, s store.EmailSetting, e store.
 	if s.Problem != "" {
 		wait = 5 * time.Minute
 	}
-	if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{Problem: problem, RetryAt: new(a.now().Add(wait))}); err != nil {
+	if err := setProblem(ctx, a.q, s, problem, new(a.now().Add(wait))); err != nil {
 		return err
 	}
 	return a.q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: a.now(), Problem: problem})
@@ -195,7 +215,7 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 		// The settings first, as UpdateEmail does, or the two could each wait
 		// for the other.
 		if s.Problem != "" {
-			if err := q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
+			if err := setProblem(ctx, q, s, "", nil); err != nil {
 				return err
 			}
 		}
@@ -219,7 +239,10 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email) (bool, error) {
 	if e.LinkHash != nil {
 		works, err := a.q.LinkWorks(ctx, store.LinkWorksParams{TokenHash: e.LinkHash, ExpiresAt: a.now()})
-		return works, err
+		if err != nil || !works {
+			return false, err
+		}
+		return a.leadsSomewhere(ctx, e)
 	}
 	if e.InvoiceID == nil {
 		return true, nil
@@ -233,6 +256,31 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)
 	return s.Reminders && inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err
+}
+
+// leadsSomewhere reports whether whoever gets a link can still use it.
+func (a *App) leadsSomewhere(ctx context.Context, e store.Email) (bool, error) {
+	switch e.Kind {
+	case mailPortalInvite, mailPortalReset:
+		c, err := a.q.GetContactByEmail(ctx, e.Recipient)
+		if err == nil {
+			_, err = a.Contact(ctx, c.ID)
+		}
+		if errors.Is(err, pgx.ErrNoRows) || isProblem(err) {
+			return false, nil // removed, or the portal is off for them
+		}
+		return err == nil, err
+	case mailReset:
+		u, err := a.q.GetUserByEmail(ctx, e.Recipient)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		signIn, err := a.q.GetAuth(ctx)
+		return u.Active && signIn.PasswordOn, err
+	}
+	return true, nil
 }
 
 // answerAll turns requests for links into emails. It needs no mail server, so

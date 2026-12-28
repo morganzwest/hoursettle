@@ -23,7 +23,7 @@ It works if:
 5. The saved password works only with the server, port, encryption and username it was entered for. Changing one asks for it again, for a test too, so nobody can point it at a server of their own to read it.
 6. Mail without encryption is allowed only to a server on the same machine or private network, and never with a password.
 7. Email cannot be turned on while Hoursettle's own address is `localhost`, because the links in it would not work. A mail server on the same machine or network is the exception, for trying it out.
-8. `HOURSETTLE_EMAIL=off` stops all sending, whatever the settings say. It is for test copies and restored backups.
+8. `HOURSETTLE_EMAIL=off` stops all sending, whatever the settings say. It is for test copies and restored backups. Reminders that were waiting are dropped, those due meanwhile are left out, and none goes until the day after it is let go.
 
 ### Sending
 
@@ -37,7 +37,7 @@ It works if:
 
 ### Accounts
 
-16. Invites, password links and portal links can be emailed or, as now, copied. If the link stops working before the email goes, the email is not sent.
+16. Invites, password links and portal links can be emailed or, as now, copied. If the link stops working before the email goes, because it was replaced, the portal or passwords were turned off, or the account was deactivated, the email is not sent.
 17. A new link from an admin, or a new password, ends every link from before. So does a new address from SCIM.
 18. The sign-in page offers "Forgotten your password?" when email is on and passwords are allowed. The answer is the same whether or not the address is known. An account gets at most one link in five minutes and five in a day, and asking does not cancel a link they already have.
 19. Someone who does not use a password gets an email that says so, not a link.
@@ -53,7 +53,7 @@ It works if:
 26. Voiding an invoice stops any email about it that is still waiting.
 27. The invoice shows when it was emailed, to whom, and whether it failed. The page that lists invoices names any that did not reach everybody. "Email again" offers only the addresses that failed.
 28. An email about a paid invoice says when it was paid, not that money is due. The company's copy says that it is one, and who the original is for.
-29. The same PDF can be downloaded by staff, and by clients in the portal.
+29. The same PDF can be downloaded by staff, and by clients in the portal. Once an invoice is paid or void, it no longer says that money is due or how to pay.
 
 ### Late payment reminders
 
@@ -61,9 +61,9 @@ It works if:
 31. Reminders go out from 9 am to 6 pm on weekdays. One due at a weekend goes on Monday.
 32. Each one has the invoice attached, and says how much is owed and how late it is on the day it goes. The company can add a sentence of its own.
 33. An invoice gets each reminder once, and never two in a day. If several are due, only the latest is sent.
-34. No reminder goes out on the day somebody makes it possible: by turning reminders on, changing the days, starting them again for a client or an invoice, adding a missing address, emailing the invoice, or marking it as unpaid. One whose day had already come is left out. So there is always time to check the list, and never a pile of them.
+34. No reminder goes out on the day somebody makes it possible: by turning reminders on, changing the days, starting them again for a client or an invoice, adding a missing address, emailing the invoice, or marking it as unpaid. One whose day had already come is left out, even if it was waiting to go. So there is always time to check the list, and never a pile of them.
 35. They stop when the invoice is paid or voided, even if one is already waiting to go. An invoice for nothing gets none.
-36. They go to whoever the invoice was last emailed to, not counting the company's own people and addresses, otherwise to the client's address for invoices. The invoice says who that is. With no address, none is sent, and it says that instead.
+36. They go to whoever the invoice was last emailed to, and to whoever the time before did reach if that one missed somebody, not counting the company's own people and addresses, otherwise to the client's address for invoices. The invoice says who that is. With no address, none is sent, and it says that instead.
 37. The Invoices page shows managers the reminders that go next, before they go, so that they can mark one as paid or stop it. That is the last chance to catch a payment nobody has recorded.
 38. A manager can stop reminders for one invoice, or pause them for a client, and start them again. Those missed in between are not sent.
 

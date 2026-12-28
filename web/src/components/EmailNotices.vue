@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import { dayMonth, invoiceNumber, listed, mediumDate, money, today, weekday } from '../format'
 import { can } from '../session'
 import type { EmailStatus } from '../types'
@@ -27,6 +27,7 @@ const settle = (id: number, paid: boolean) =>
     toast.success(paid ? 'Marked as paid' : 'Reminders stopped for this invoice')
     await reload()
     if (!status.value?.next.length) open.value = false
+    keepFocus()
     if (paid) emit('changed')
   })
 const day = (d: string) => (d === today() ? 'today' : `on ${weekday(d)} ${dayMonth(d)}`)

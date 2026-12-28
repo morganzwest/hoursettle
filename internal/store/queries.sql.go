@@ -324,7 +324,7 @@ const claimEmail = `-- name: ClaimEmail :one
 UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
 WHERE id = (
     SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz AND e.kind NOT IN ('forgot', 'portal-forgot')
-    ORDER BY e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ORDER BY e.invoice_id IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at
 `
 
@@ -333,7 +333,8 @@ type ClaimEmailParams struct {
 	Now   time.Time
 }
 
-// An abandoned claim ends by itself, in case a server stops while sending.
+// Links come first, as somebody is waiting for those. An abandoned claim ends
+// by itself, in case a server stops while sending.
 func (q *Queries) ClaimEmail(ctx context.Context, arg ClaimEmailParams) (Email, error) {
 	row := q.db.QueryRow(ctx, claimEmail, arg.Until, arg.Now)
 	var i Email
@@ -915,6 +916,17 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.ScimDeleted,
 	)
 	return i, err
+}
+
+const delayReminders = `-- name: DelayReminders :exec
+UPDATE email_settings SET reminders_from = $1 WHERE enabled AND reminders AND (reminders_from IS NULL OR reminders_from < $1)
+`
+
+// While nothing can be sent, the day that reminders start keeps moving, so
+// that those due meanwhile are left out.
+func (q *Queries) DelayReminders(ctx context.Context, remindersFrom *time.Time) error {
+	_, err := q.db.Exec(ctx, delayReminders, remindersFrom)
+	return err
 }
 
 const deleteAgreement = `-- name: DeleteAgreement :exec
@@ -2441,7 +2453,7 @@ func (q *Queries) ListInvites(ctx context.Context, expiresAt time.Time) ([]ListI
 }
 
 const listInvoiceEmails = `-- name: ListInvoiceEmails :many
-SELECT id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY id DESC
+SELECT id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC, id DESC
 `
 
 func (q *Queries) ListInvoiceEmails(ctx context.Context, invoiceID *int64) ([]Email, error) {
@@ -2845,9 +2857,14 @@ SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, 
     coalesce(greatest(i.reminders_from, c.reminders_from), '0001-01-01')::date AS starts, c.invoice_email, c.contact_email,
     coalesce((SELECT max(r.day) FROM invoice_reminders r WHERE r.invoice_id = i.id), -1)::integer AS last_day,
     coalesce((SELECT max(r.sent_on) FROM invoice_reminders r WHERE r.invoice_id = i.id), '0001-01-01')::date AS last_sent,
-    ARRAY(SELECT t.recipient FROM to_clients t
-        WHERE t.invoice_id = i.id AND t.created_at = (SELECT max(l.created_at) FROM to_clients l WHERE l.invoice_id = i.id)
-        ORDER BY t.id)::text[] AS sent_to
+    ARRAY(SELECT min(t.recipient) FROM to_clients t
+        WHERE t.invoice_id = i.id AND NOT EXISTS (
+            SELECT 1 FROM to_clients whole
+            WHERE whole.invoice_id = i.id AND whole.created_at >= t.created_at
+              AND whole.created_at < (SELECT max(l.created_at) FROM to_clients l WHERE l.invoice_id = i.id)
+              AND NOT EXISTS (SELECT 1 FROM emails f WHERE f.invoice_id = i.id AND f.kind = 'invoice' AND f.status = 'failed'
+                  AND NOT f.is_copy AND f.created_at = whole.created_at))
+        GROUP BY lower(t.recipient) ORDER BY min(t.id))::text[] AS sent_to
 FROM invoices i JOIN clients c ON c.id = i.client_id
 WHERE i.status = 'issued' AND ($1::bigint IS NULL OR i.id = $1)
   AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)
@@ -2872,7 +2889,8 @@ type ListRemindableRow struct {
 
 // Unpaid invoices that could have a reminder, with what decides when.
 // "sent_to" is whoever the invoice was last emailed to, leaving out the
-// company's own people and addresses.
+// company's own people and addresses. If that was to make up for a sending
+// that missed somebody, it is also whoever the one before did reach.
 func (q *Queries) ListRemindable(ctx context.Context, invoice *int64) ([]ListRemindableRow, error) {
 	rows, err := q.db.Query(ctx, listRemindable, invoice)
 	if err != nil {
@@ -4100,15 +4118,31 @@ func (q *Queries) SetContactPassword(ctx context.Context, arg SetContactPassword
 
 const setEmailProblem = `-- name: SetEmailProblem :exec
 UPDATE email_settings SET problem = $1, retry_at = $2
+WHERE host = $3 AND port = $4 AND security = $5 AND username = $6 AND password IS NOT DISTINCT FROM $7
 `
 
 type SetEmailProblemParams struct {
-	Problem string
-	RetryAt *time.Time
+	Problem  string
+	RetryAt  *time.Time
+	Host     string
+	Port     int32
+	Security string
+	Username string
+	Password []byte
 }
 
+// Only if the settings are still the ones that were tried. Entering the
+// password again always changes how it is stored.
 func (q *Queries) SetEmailProblem(ctx context.Context, arg SetEmailProblemParams) error {
-	_, err := q.db.Exec(ctx, setEmailProblem, arg.Problem, arg.RetryAt)
+	_, err := q.db.Exec(ctx, setEmailProblem,
+		arg.Problem,
+		arg.RetryAt,
+		arg.Host,
+		arg.Port,
+		arg.Security,
+		arg.Username,
+		arg.Password,
+	)
 	return err
 }
 

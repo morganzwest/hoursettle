@@ -52,8 +52,12 @@ watch(() => form.security, (now, before) => {
 })
 
 const { busy, error, run } = useAction()
+/** The button is at the top and the form is long, so an error may be out of sight. */
+const attempt = async (action: () => Promise<unknown>) => {
+  if (!busy.value && !(await run(action))) toast.error(error.value)
+}
 const save = () =>
-  run(async () => {
+  attempt(async () => {
     await api.put('/email', body())
     await Promise.all([reload(), list.reload()])
     Object.assign(session.value!, { email: panel.value!.enabled, reminders: panel.value!.enabled && panel.value!.reminders })
@@ -75,7 +79,7 @@ watch(() => JSON.stringify(body()), () => {
 const previewing = ref(false)
 const previews = ref<{ day: number; subject: string; text: string }[]>([])
 const preview = () =>
-  run(async () => {
+  attempt(async () => {
     const { reminderDays: days, reminderNote: note } = body()
     previews.value = await api.post('/email/reminders', { days, note })
     previewing.value = true
@@ -136,7 +140,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
             <TextField v-model="form.copyTo" label="Send a copy to" type="email" hint="Of every invoice and reminder. Optional." />
           </div>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Button type="button" variant="outline" :disabled="test.busy.value || !!panel.blocked || !form.host || !form.fromAddress" @click="sendTest">{{ test.busy.value ? 'Sending' : 'Send a test' }}</Button>
+            <Button type="button" variant="outline" :aria-disabled="test.busy.value" :disabled="!!panel.blocked || !form.host || !form.fromAddress" @click="sendTest">{{ test.busy.value ? 'Sending' : 'Send a test' }}</Button>
             <p role="status" class="min-w-0 flex-1" :class="test.error.value ? 'text-destructive' : 'text-muted-foreground'">{{ test.error.value || tested }}</p>
           </div>
         </CardContent>
@@ -171,9 +175,9 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         <ErrorNote :message="list.error.value" />
         <Tabs v-if="list.data.value" v-model="status" class="mb-2 max-w-full overflow-x-auto">
           <TabsList>
-            <TabsTrigger value="">All <span class="text-muted-foreground">{{ list.data.value.all }}</span></TabsTrigger>
-            <TabsTrigger value="waiting">Waiting <span class="text-muted-foreground">{{ list.data.value.waiting }}</span></TabsTrigger>
-            <TabsTrigger value="failed">Failed <span class="text-muted-foreground">{{ list.data.value.failed }}</span></TabsTrigger>
+            <TabsTrigger value="">All {{ list.data.value.all }}</TabsTrigger>
+            <TabsTrigger value="waiting">Waiting {{ list.data.value.waiting }}</TabsTrigger>
+            <TabsTrigger value="failed">Failed {{ list.data.value.failed }}</TabsTrigger>
           </TabsList>
         </Tabs>
         <Table v-if="emails.length">

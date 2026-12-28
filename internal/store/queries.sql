@@ -714,8 +714,16 @@ UPDATE email_settings SET enabled = $1, host = $2, port = $3, security = $4, use
     from_address = $8, reply_to = $9, copy_to = $10, reminders = $11, reminder_days = $12, reminder_note = $13,
     reminders_from = $14, problem = '', retry_at = NULL;
 
+-- Only if the settings are still the ones that were tried. Entering the
+-- password again always changes how it is stored.
 -- name: SetEmailProblem :exec
-UPDATE email_settings SET problem = $1, retry_at = $2;
+UPDATE email_settings SET problem = $1, retry_at = $2
+WHERE host = $3 AND port = $4 AND security = $5 AND username = $6 AND password IS NOT DISTINCT FROM $7;
+
+-- While nothing can be sent, the day that reminders start keeps moving, so
+-- that those due meanwhile are left out.
+-- name: DelayReminders :exec
+UPDATE email_settings SET reminders_from = $1 WHERE enabled AND reminders AND (reminders_from IS NULL OR reminders_from < $1);
 
 -- Sending the same again before it has gone replaces what it says. If it is
 -- going out right now, raising "attempts" has it go again with the new words.
@@ -743,12 +751,13 @@ WHERE id = (
     ORDER BY e.id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) RETURNING *;
 
--- An abandoned claim ends by itself, in case a server stops while sending.
+-- Links come first, as somebody is waiting for those. An abandoned claim ends
+-- by itself, in case a server stops while sending.
 -- name: ClaimEmail :one
 UPDATE emails SET attempts = attempts + 1, next_at = sqlc.arg(until)::timestamptz
 WHERE id = (
     SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= sqlc.arg(now)::timestamptz AND e.kind NOT IN ('forgot', 'portal-forgot')
-    ORDER BY e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ORDER BY e.invoice_id IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) RETURNING *;
 
 -- What was sent was sent, even if it was cancelled meanwhile.
@@ -800,7 +809,7 @@ SELECT count(*) AS everything, count(*) FILTER (WHERE status = 'waiting') AS wai
 FROM emails WHERE kind NOT IN ('forgot', 'portal-forgot') AND created_at > $1;
 
 -- name: ListInvoiceEmails :many
-SELECT * FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY id DESC;
+SELECT * FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC, id DESC;
 
 -- Who else had the same email. All of one sending have the same time.
 -- name: ListSentWith :many
@@ -815,7 +824,8 @@ ORDER BY i.number;
 
 -- Unpaid invoices that could have a reminder, with what decides when.
 -- "sent_to" is whoever the invoice was last emailed to, leaving out the
--- company's own people and addresses.
+-- company's own people and addresses. If that was to make up for a sending
+-- that missed somebody, it is also whoever the one before did reach.
 -- name: ListRemindable :many
 WITH to_clients AS (
     SELECT e.id, e.invoice_id, e.recipient, e.created_at FROM emails e CROSS JOIN email_settings s
@@ -827,9 +837,14 @@ SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, 
     coalesce(greatest(i.reminders_from, c.reminders_from), '0001-01-01')::date AS starts, c.invoice_email, c.contact_email,
     coalesce((SELECT max(r.day) FROM invoice_reminders r WHERE r.invoice_id = i.id), -1)::integer AS last_day,
     coalesce((SELECT max(r.sent_on) FROM invoice_reminders r WHERE r.invoice_id = i.id), '0001-01-01')::date AS last_sent,
-    ARRAY(SELECT t.recipient FROM to_clients t
-        WHERE t.invoice_id = i.id AND t.created_at = (SELECT max(l.created_at) FROM to_clients l WHERE l.invoice_id = i.id)
-        ORDER BY t.id)::text[] AS sent_to
+    ARRAY(SELECT min(t.recipient) FROM to_clients t
+        WHERE t.invoice_id = i.id AND NOT EXISTS (
+            SELECT 1 FROM to_clients whole
+            WHERE whole.invoice_id = i.id AND whole.created_at >= t.created_at
+              AND whole.created_at < (SELECT max(l.created_at) FROM to_clients l WHERE l.invoice_id = i.id)
+              AND NOT EXISTS (SELECT 1 FROM emails f WHERE f.invoice_id = i.id AND f.kind = 'invoice' AND f.status = 'failed'
+                  AND NOT f.is_copy AND f.created_at = whole.created_at))
+        GROUP BY lower(t.recipient) ORDER BY min(t.id))::text[] AS sent_to
 FROM invoices i JOIN clients c ON c.id = i.client_id
 WHERE i.status = 'issued' AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
   AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)
