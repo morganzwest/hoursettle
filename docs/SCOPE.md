@@ -1,6 +1,6 @@
 # Hoursettle: scope
 
-28 December 2026. Every stage in the [build order](#build-order) is built. Stages 0 to 4 were v1. Stages 5 to 8 were v2: teams, more ways to sign in and a new interface. Stages 9 to 11 were v3: what a business needs from day to day, a client portal, and reports. Stage 12 starts v4.
+28 December 2026. Every stage in the [build order](#build-order) is built. Stages 0 to 4 were v1. Stages 5 to 8 were v2: teams, more ways to sign in and a new interface. Stages 9 to 11 were v3: what a business needs from day to day, a client portal, and reports. Stages 12 onwards are v4.
 
 ## What it is
 
@@ -214,6 +214,15 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Invoices go with a PDF. Invites and password links can be emailed or copied.
 - Late payment reminders go out on up to three chosen days, counted from the due date, in office hours, and stop once an invoice is paid.
 
+## Connections
+
+[What they do, rule by rule](features/connections.md). All are off until somebody uses them.
+
+- **Import:** clients, projects and past time from CSV files. A preview shows what would happen. Then everything in the file is saved, or nothing. Importing a file twice adds nothing, and time never lands in a closed month.
+- **API keys:** each has a name, chosen permissions and an optional last day. A key that may not see money never receives an amount. [How to use the API](API.md).
+- **Webhooks:** signed messages that say what happened and to which record, and nothing else. They only go to public addresses.
+- **Xero and QuickBooks Online:** issued invoices are sent, and payments come back. An invoice is never created twice there, however a request ends. Each company uses an app of its own.
+
 ## Activity
 
 Admins can see who changed what, and when: sign-ins, access, clients, agreements and billing. It cannot be edited.
@@ -230,7 +239,7 @@ Anyone should be able to run this without signing up for a service, so Hoursettl
 | Login | Passwords, passkeys, codes, OpenID Connect, SAML and SCIM, with sessions stored in Postgres | No outside service needed. Maintained libraries do the hashing, sessions and protocols. |
 | Invites and resets | A link, emailed or copied | Works without an email server. |
 | Email | go-mail, through any SMTP server | Most companies already have one. |
-| Calendars | golang-ical for the format, rrule-go for repeats, ssrf to guard the connection | An iCal address works with Google and Outlook, and needs no app registered with either. A private address on the server's own network cannot be reached. |
+| Calendars | golang-ical for the format, rrule-go for repeats | An iCal address works with Google and Outlook, and needs no app registered with either. A private address on the server's own network cannot be reached. |
 | Invoices as PDFs | go-pdf | No browser needed on the server. |
 | Frontend | Vue 3, Tailwind, shadcn-vue and Vite | Built to static files that the Go program serves. The components live in the repo, and no dropdown or date picker is left to the browser. |
 | Excel | excelize | Writes large files without holding them all in memory. |
@@ -246,6 +255,9 @@ internal/workbook/    writes Excel files
 internal/invoicepdf/  writes invoices as PDFs
 internal/mailer/      talks to the mail server
 internal/calendar/    reads people's calendars
+internal/csvfile/     reads CSV files as people save them
+internal/books/       talks to Xero and QuickBooks
+internal/outbound/    connects to public addresses only, for webhooks and calendars
 internal/demo/        sample data
 migrations/
 web/                  the Vue app
@@ -272,6 +284,8 @@ compose.demo.yaml     sample data, nothing kept
 - `logo`, `portal_settings`, `client_portals` (a client's own settings), `contacts`
 - `saved_reports`, `events` (the activity log)
 - `email_settings`, `emails` (waiting and sent), `invoice_reminders`, `contact_resets` (password links that contacts asked for)
+- `imports`, `api_keys`, `webhooks`, `webhook_messages`
+- `accounting` (the connection), `books` (each set of accounts it has been to), `book_contacts`, `book_invoices` (where each invoice is on its way there)
 
 Each installation serves one company, so there is no `accounts` table.
 
@@ -294,13 +308,14 @@ Each installation serves one company, so there is no `accounts` table.
 | 12. Email | Mail server, PDFs, invoices, links, late payment reminders | A test server that misbehaves loses nothing and sends nothing twice |
 | 13. Invoices | Drafts that can be changed, one invoice for several agreements, hiding an invoice | The same total appears on screen, in the PDF, in the portal, by email and in Excel |
 | 14. Time | Weekly approval, missing time emails, a live timer, calendar suggestions | Time that changes after it was approved always needs approving again |
+| 17. Connections | Import, API keys, webhooks, Xero and QuickBooks | Every way a request can end leaves one invoice in the accounts |
 
 ## Not included
 
 | Left out | Why |
 |---|---|
 | Subscriptions, public signup, several companies per installation | It is not being sold as a service |
-| Xero or QuickBooks sync | A good first request for contributors |
+| Part payments, and invoices that start in Xero or QuickBooks | An invoice is paid or it is not. The accounts can say more |
 | Prepaid blocks of hours | Has no monthly cycle, so it needs its own rules |
 | Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |

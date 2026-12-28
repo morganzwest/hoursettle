@@ -487,7 +487,8 @@ func TestMissingTimeEmails(t *testing.T) {
 	priya.add("/api/projects", obj{"name": "Research", "memberIds": []int64{joined.id}})
 	sam.add("/api/time", entry(project, "2026-03-16", 600))
 	sam.add("/api/time", entry(project, "2026-03-18", 150))
-	tom.add("/api/time", entry(project, "2026-03-17", 1200))
+	// Time from a file counts too.
+	priya.saveFile("time", "Date,Person,Client,Project,Hours,Description\n17/03/2026,tom@example.com,Harbour,Website,20,Old\n", "")
 	maya.submit(204, "2026-03-16")
 	w.expect("not before four", recipients(w.deliver(smtp)), []string{})
 	friday("2026-03-20", 16)
@@ -977,4 +978,57 @@ func TestCalendar(t *testing.T) {
 	tom.call("PUT", "/api/calendar", save, 204)
 	priya.setTime(nil)
 	left("turned off")
+}
+
+// Time from a file or a program follows the rule for time typed in: an
+// approved week goes back, unless whoever did it could have approved it.
+func TestApprovalOfTimeFromElsewhere(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	grace, sam := w.join(priya, "grace@example.com", "manager"), w.join(priya, "sam@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+	priya.setTime(obj{"approval": "block", "approvalFrom": "2026-03-02"})
+	week := "2026-03-09"
+	sam.add("/api/time", entry(project, week, 300))
+	grace.add("/api/time", entry(project, week, 300))
+	again := func(who, by *person) {
+		t.Helper()
+		who.submit(204, week)
+		by.approve(who, week, 204)
+		w.expect("approved", who.statuses(week), "approved")
+	}
+	again(sam, grace)
+	again(grace, priya)
+
+	// A manager brings in time for both. It could be Sam's approver, but not
+	// Grace's own.
+	file := "Date,Person,Client,Project,Hours,Description\n" +
+		"10/03/2026,sam@example.com,Harbour,Website,2,Old\n10/03/2026,grace@example.com,Harbour,Website,2,Old\n18/02/2026,sam@example.com,Harbour,Website,1,Older\n"
+	grace.upload("time", file, "", 200)
+	w.expect("a preview changes nothing", grace.statuses(week), "approved")
+	w.expect("saved", counts(grace.saveFile("time", file, "")), "3 0 0")
+	w.expect("Sam's, by a manager", sam.statuses(week), "approved")
+	w.expect("Sam's from before approval", sam.statuses("2026-02-18"), "open")
+	w.expect("Grace's own", grace.statuses(week), "submitted changed")
+
+	again(grace, priya)
+	grace.call("DELETE", "/api/imports/"+str(at(grace.get("/api/imports"), 0, "id")), nil, 204)
+	w.expect("Sam's, undone by a manager", sam.statuses(week), "approved")
+	w.expect("Grace's own, undone", grace.statuses(week), "submitted changed")
+
+	// A key acts as the person whose time it is, whoever made the key.
+	p := priya.key("Tracker", "time:change")
+	id := str(at(p.call("POST", "/v1/time", obj{"personId": sam.id, "projectId": json.RawMessage(project), "date": week, "minutes": 30, "description": "Work"}, 200), "id"))
+	w.expect("logged", sam.statuses(week), "submitted changed")
+	again2 := func() {
+		t.Helper()
+		grace.approve(sam, week, 204)
+		w.expect("approved", sam.statuses(week), "approved")
+	}
+	again2()
+	p.call("PATCH", "/v1/time/"+id, obj{"minutes": 60}, 204)
+	w.expect("changed", sam.statuses(week), "submitted changed")
+	again2()
+	p.call("DELETE", "/v1/time/"+id, nil, 204)
+	w.expect("deleted", sam.statuses(week), "submitted changed")
 }

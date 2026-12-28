@@ -53,11 +53,12 @@ type actorKey struct{}
 type actor struct {
 	id   *int64
 	name string
+	key  bool // an API key
 }
 
 // As returns a context in which changes are recorded as made by u.
 func As(ctx context.Context, u User) context.Context {
-	return context.WithValue(ctx, actorKey{}, actor{&u.ID, u.Name})
+	return context.WithValue(ctx, actorKey{}, actor{id: &u.ID, name: u.Name})
 }
 
 // AsContact returns a context in which changes are recorded as made by someone
@@ -70,6 +71,16 @@ func AsContact(ctx context.Context, c Contact) context.Context {
 // identity provider.
 func AsProvider(ctx context.Context) context.Context {
 	return context.WithValue(ctx, actorKey{}, actor{name: "Identity provider"})
+}
+
+// AsKey returns a context in which changes are recorded as made by an API key.
+func AsKey(ctx context.Context, k Key) context.Context {
+	return context.WithValue(ctx, actorKey{}, actor{name: k.Name + " (API key)", key: true})
+}
+
+func byKey(ctx context.Context) bool {
+	who, _ := ctx.Value(actorKey{}).(actor)
+	return who.key
 }
 
 // record adds to the activity log. Call it in the same transaction as the

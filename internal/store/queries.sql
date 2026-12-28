@@ -1008,6 +1008,9 @@ DELETE FROM expected_hours WHERE user_id = $1;
 -- name: LockPerson :one
 SELECT * FROM users WHERE id = $1 FOR NO KEY UPDATE;
 
+-- name: LockPeople :many
+SELECT id FROM users WHERE id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY id FOR NO KEY UPDATE;
+
 -- name: OwnerOfTime :one
 SELECT user_id FROM time_entries WHERE id = $1;
 
@@ -1241,3 +1244,339 @@ FROM time_entries t JOIN projects p ON p.id = t.project_id
 WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on >= sqlc.arg(since) AND lower(t.description) = ANY(sqlc.arg(descriptions)::text[]) AND p.active
   AND (sqlc.arg(any_project)::boolean OR EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = p.id AND x.user_id = t.user_id))
 ORDER BY lower(t.description), t.worked_on DESC, t.id DESC;
+
+-- Connections: import
+
+-- One import at a time, so that a file sent twice is seen twice.
+-- name: LockImports :exec
+SELECT pg_advisory_xact_lock(76001);
+
+-- name: AddImport :one
+INSERT INTO imports (kind, file, added, by_name, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id;
+
+-- name: LockImport :one
+SELECT * FROM imports WHERE id = $1 FOR UPDATE;
+
+-- name: ListImports :many
+SELECT i.*, (SELECT count(*) FROM time_entries t WHERE t.import_id = i.id) AS remaining,
+    EXISTS (SELECT 1 FROM time_entries t JOIN periods p ON p.agreement_id = t.agreement_id AND p.month = t.counts_in WHERE t.import_id = i.id) AS locked
+FROM imports i
+WHERE i.id IN (SELECT n.id FROM imports n ORDER BY n.id DESC LIMIT 20)
+    OR i.kind = 'time' AND i.undone_at IS NULL AND i.created_at > sqlc.arg(since)::timestamptz
+ORDER BY i.id DESC;
+
+-- name: LockAgreements :many
+SELECT id FROM agreements WHERE id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY id FOR UPDATE;
+
+-- name: ShareProjects :many
+SELECT id FROM projects ORDER BY id FOR SHARE;
+
+-- name: ListImportedAgreements :many
+SELECT DISTINCT agreement_id::bigint FROM time_entries WHERE import_id = $1 AND agreement_id IS NOT NULL;
+
+-- name: ImportIsLocked :one
+SELECT EXISTS (SELECT 1 FROM time_entries t JOIN periods p ON p.agreement_id = t.agreement_id AND p.month = t.counts_in WHERE t.import_id = $1);
+
+-- name: ListImportedDays :many
+SELECT DISTINCT user_id, worked_on FROM time_entries WHERE import_id = $1 ORDER BY 1, 2;
+
+-- name: DeleteImportedTime :execrows
+DELETE FROM time_entries WHERE import_id = $1;
+
+-- name: SetImportUndone :exec
+UPDATE imports SET undone_at = $2 WHERE id = $1;
+
+-- name: ListImportKeys :many
+SELECT import_key FROM time_entries WHERE import_key = ANY(sqlc.arg(keys)::bytea[]);
+
+-- Time that was typed in by hand, for finding what is already there.
+-- name: ListUnkeyedTime :many
+SELECT id, user_id, project_id, worked_on, minutes, description FROM time_entries
+WHERE import_key IS NULL AND project_id = ANY(sqlc.arg(projects)::bigint[]) AND worked_on BETWEEN sqlc.arg(from_date) AND sqlc.arg(to_date)
+ORDER BY id;
+
+-- name: SetImportKeys :exec
+UPDATE time_entries t SET import_key = x.key
+FROM (SELECT unnest(sqlc.arg(ids)::bigint[]) AS id, unnest(sqlc.arg(keys)::bytea[]) AS key) x WHERE t.id = x.id;
+
+-- An agreement of 0 means none.
+-- name: ImportTime :exec
+INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key)
+SELECT x.user_id, x.project_id, nullif(x.agreement_id, 0), x.worked_on, date_trunc('month', x.worked_on)::date, x.minutes, x.description,
+    sqlc.arg(import_id)::bigint, x.key
+FROM (SELECT unnest(sqlc.arg(users)::bigint[]) AS user_id, unnest(sqlc.arg(projects)::bigint[]) AS project_id,
+    unnest(sqlc.arg(agreements)::bigint[]) AS agreement_id, unnest(sqlc.arg(days)::date[]) AS worked_on,
+    unnest(sqlc.arg(minutes)::bigint[]) AS minutes, unnest(sqlc.arg(descriptions)::text[]) AS description,
+    unnest(sqlc.arg(keys)::bytea[]) AS key) x;
+
+-- Connections: API keys
+
+-- name: ListKeys :many
+SELECT k.*, coalesce(u.name, '') AS made_by, coalesce(u.active, false) AS maker_active
+FROM api_keys k LEFT JOIN users u ON u.id = k.created_by ORDER BY lower(k.name);
+
+-- name: CountKeys :one
+SELECT count(*) FROM api_keys;
+
+-- name: CreateKey :one
+INSERT INTO api_keys (name, hash, ending, permissions, last_day, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
+
+-- name: DeleteKey :one
+DELETE FROM api_keys WHERE id = $1 RETURNING name;
+
+-- name: GetKeyByHash :one
+SELECT * FROM api_keys WHERE hash = $1;
+
+-- name: LockKeys :exec
+LOCK TABLE api_keys IN SHARE ROW EXCLUSIVE MODE;
+
+-- name: LockProject :one
+SELECT * FROM projects WHERE id = $1 FOR UPDATE;
+
+-- name: CountTheseUsers :one
+SELECT count(*) FROM users WHERE id = ANY(sqlc.arg(ids)::bigint[]);
+
+-- name: ListProjectMembers :many
+SELECT user_id FROM project_members WHERE project_id = $1 ORDER BY user_id;
+
+-- name: TouchKey :exec
+UPDATE api_keys SET last_used_at = sqlc.arg(now)::timestamptz
+WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < sqlc.arg(now)::timestamptz - interval '1 minute');
+
+-- Connections: webhooks
+
+-- name: LockWebhooks :exec
+LOCK TABLE webhooks IN SHARE ROW EXCLUSIVE MODE;
+
+-- name: CountWebhooks :one
+SELECT count(*) FROM webhooks;
+
+-- The latest message that was tried says whether the address works.
+-- name: ListWebhooks :many
+SELECT w.id, w.url, w.events, w.enabled, w.created_at, coalesce(m.status, '') AS last_status, coalesce(m.answer, 0)::integer AS last_answer,
+    coalesce(m.problem, '') AS last_problem, m.tried_at AS last_tried_at
+FROM webhooks w LEFT JOIN LATERAL (
+    SELECT * FROM webhook_messages x WHERE x.webhook_id = w.id AND x.tried_at IS NOT NULL AND (x.status <> 'waiting' OR x.problem <> '')
+    ORDER BY x.tried_at DESC, x.id DESC LIMIT 1
+) m ON true
+ORDER BY w.id;
+
+-- name: GetWebhook :one
+SELECT * FROM webhooks WHERE id = $1;
+
+-- name: LockWebhook :one
+SELECT * FROM webhooks WHERE id = $1 FOR UPDATE;
+
+-- name: CreateWebhook :one
+INSERT INTO webhooks (url, events, enabled, secret, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id;
+
+-- name: UpdateWebhook :exec
+UPDATE webhooks SET url = $2, events = $3, enabled = $4 WHERE id = $1;
+
+-- name: SetWebhookSecret :exec
+UPDATE webhooks SET secret = $2 WHERE id = $1;
+
+-- name: DeleteWebhook :exec
+DELETE FROM webhooks WHERE id = $1;
+
+-- name: Announce :exec
+INSERT INTO webhook_messages (webhook_id, message_id, event, body, next_at, created_at)
+SELECT w.id, sqlc.arg(message_id), sqlc.arg(event)::text, sqlc.arg(body), sqlc.arg(now), sqlc.arg(now)
+FROM webhooks w WHERE w.enabled AND sqlc.arg(event)::text = ANY(w.events) ORDER BY w.id FOR SHARE;
+
+-- name: AddWebhookMessage :exec
+INSERT INTO webhook_messages (webhook_id, message_id, event, body, next_at, created_at) VALUES ($1, $2, $3, $4, $5, $5);
+
+-- Addresses with something to send now.
+-- name: ListWebhooksDue :many
+SELECT w.id FROM webhooks w WHERE w.enabled
+    AND EXISTS (SELECT 1 FROM webhook_messages m WHERE m.webhook_id = w.id AND m.status = 'waiting' AND m.next_at <= $1) ORDER BY w.id;
+
+-- name: ClaimWebhookMessage :one
+UPDATE webhook_messages SET attempts = attempts + 1, next_at = sqlc.arg(until)::timestamptz, tried_at = sqlc.arg(now)::timestamptz
+WHERE id = (
+    SELECT m.id FROM webhook_messages m WHERE m.webhook_id = $1 AND m.status = 'waiting' AND m.next_at <= sqlc.arg(now)::timestamptz
+    ORDER BY m.next_at, m.id LIMIT 1 FOR UPDATE SKIP LOCKED
+) RETURNING *;
+
+-- name: FinishWebhookMessage :exec
+UPDATE webhook_messages SET status = $3, next_at = $4, answer = $5, problem = $6 WHERE id = $1 AND attempts = $2 AND status = 'waiting';
+
+-- name: CancelWebhookMessages :exec
+UPDATE webhook_messages SET status = 'cancelled', problem = 'The address was turned off before it went.' WHERE webhook_id = $1 AND status = 'waiting';
+
+-- For a server that has connections turned off.
+-- name: CancelAllWebhookMessages :exec
+UPDATE webhook_messages SET status = 'cancelled', problem = 'Connections are turned off on the server.' WHERE status = 'waiting';
+
+-- Nothing old goes out after a long stop.
+-- name: ExpireWebhookMessages :exec
+UPDATE webhook_messages SET status = 'failed', problem = CASE WHEN problem = '' THEN 'It could not be sent within a day.' ELSE problem END
+WHERE status = 'waiting' AND created_at < sqlc.arg(before)::timestamptz AND next_at <= sqlc.arg(now)::timestamptz;
+
+-- name: DeleteOldWebhookMessages :exec
+DELETE FROM webhook_messages WHERE created_at < $1 AND status <> 'waiting';
+
+-- Tries again now what waits for its next try. Anything that is due within a
+-- minute may be on its way already, so it is left.
+-- name: HurryWebhookMessages :exec
+UPDATE webhook_messages SET next_at = sqlc.arg(now) WHERE webhook_id = $1 AND status = 'waiting' AND next_at > tried_at + interval '2 minutes'
+  AND (sqlc.narg(message)::bigint IS NULL OR id = sqlc.narg(message));
+
+-- name: ListWebhookMessages :many
+SELECT * FROM webhook_messages WHERE webhook_id = $1 AND (sqlc.narg(before)::bigint IS NULL OR id < sqlc.narg(before)) ORDER BY id DESC LIMIT 51;
+
+-- name: GetWebhookMessage :one
+SELECT * FROM webhook_messages WHERE id = $1 AND webhook_id = $2;
+
+-- Connections: accounting
+
+-- name: GetAccounting :one
+SELECT * FROM accounting;
+
+-- name: LockAccounting :one
+SELECT * FROM accounting FOR UPDATE;
+
+-- Nobody can disconnect before the transaction ends.
+-- name: ShareAccounting :one
+SELECT * FROM accounting FOR SHARE;
+
+-- name: SetAccountingApp :exec
+UPDATE accounting SET provider = $1, client_id = $2, client_secret = $3, sandbox = $4;
+
+-- name: PutBook :one
+INSERT INTO books (provider, org_id, name) VALUES ($1, $2, $3)
+ON CONFLICT (provider, org_id) DO UPDATE SET name = excluded.name RETURNING *;
+
+-- name: GetBook :one
+SELECT * FROM books WHERE id = $1;
+
+-- name: UpdateBook :exec
+UPDATE books SET account = $2, account_name = $3, taxes = $4, send = $5 WHERE id = $1;
+
+-- name: ConnectBook :exec
+UPDATE accounting SET connection = connection + 1, book_id = $1, remote_id = $2, access_token = $3, access_until = $4, refresh_token = $5,
+    signed_out = false, checked_at = NULL, next_check_at = $6, problem = '', retry_at = NULL;
+
+-- name: DisconnectBook :exec
+UPDATE accounting SET connection = connection + 1, book_id = NULL, remote_id = '', access_token = NULL, access_until = NULL, refresh_token = NULL,
+    signed_out = false, checked_at = NULL, next_check_at = NULL, problem = '', retry_at = NULL;
+
+-- name: SetTokens :execrows
+UPDATE accounting SET access_token = $2, access_until = $3, refresh_token = $4 WHERE connection = $1;
+
+-- Payments are looked for at the next try, which finds out whether the problem
+-- has gone.
+-- name: SetAccountingProblem :exec
+UPDATE accounting SET problem = $2, retry_at = $3, signed_out = $4, next_check_at = LEAST(next_check_at, $3) WHERE connection = $1;
+
+-- name: ClaimCheck :execrows
+UPDATE accounting SET next_check_at = sqlc.arg(until)::timestamptz
+WHERE connection = $1 AND book_id IS NOT NULL AND next_check_at <= sqlc.arg(now)::timestamptz;
+
+-- name: CheckSoon :exec
+UPDATE accounting SET next_check_at = $1 WHERE book_id IS NOT NULL;
+
+-- name: SetChecked :exec
+UPDATE accounting SET checked_at = $2, next_check_at = $3 WHERE connection = $1;
+
+-- name: GetBookContact :one
+SELECT * FROM book_contacts WHERE book_id = $1 AND client_id = $2;
+
+-- name: PutBookContact :exec
+INSERT INTO book_contacts (book_id, client_id, remote_id, name) VALUES ($1, $2, $3, $4)
+ON CONFLICT (book_id, client_id) DO UPDATE SET remote_id = excluded.remote_id, name = excluded.name;
+
+-- name: AddBookContact :exec
+INSERT INTO book_contacts (book_id, client_id, remote_id, name) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING;
+
+-- Asking again for one that stopped starts it again. One that is there, or may
+-- be, is left alone.
+-- name: QueueBookInvoice :exec
+INSERT INTO book_invoices (book_id, invoice_id, next_at, add_client) VALUES ($1, $2, $3, $4)
+ON CONFLICT (book_id, invoice_id) DO UPDATE SET state = 'waiting', problem = '', remedy = '', next_at = excluded.next_at, add_client = excluded.add_client
+WHERE book_invoices.state IN ('waiting', 'stopped');
+
+-- Those that no person has to choose anything for, once the settings change.
+-- name: RequeueBookInvoices :exec
+UPDATE book_invoices SET state = 'waiting', problem = '', next_at = $2 WHERE book_id = $1 AND state = 'stopped' AND remedy = '';
+
+-- Those of one client that stopped, once somebody has said who it is there.
+-- name: RequeueForContact :exec
+UPDATE book_invoices b SET state = 'waiting', problem = '', remedy = '', next_at = $3 FROM invoices i
+WHERE i.id = b.invoice_id AND b.book_id = $1 AND i.client_id = $2 AND b.state = 'stopped';
+
+-- name: GetBookInvoice :one
+SELECT * FROM book_invoices WHERE book_id = $1 AND invoice_id = $2;
+
+-- name: LockBookInvoice :one
+SELECT * FROM book_invoices WHERE book_id = $1 AND invoice_id = $2 FOR UPDATE;
+
+-- name: LookForVoided :exec
+UPDATE book_invoices SET state = 'sending', problem = '', remedy = '', next_at = $2
+WHERE invoice_id = $1 AND state IN ('waiting', 'stopped') AND asked_at IS NOT NULL;
+
+-- name: DropBookInvoice :exec
+DELETE FROM book_invoices WHERE invoice_id = $1 AND state IN ('waiting', 'stopped');
+
+-- name: ClaimBookInvoice :one
+UPDATE book_invoices SET attempts = attempts + 1, next_at = sqlc.arg(until)::timestamptz
+WHERE (book_id, invoice_id) = (
+    SELECT b.book_id, b.invoice_id FROM book_invoices b
+    WHERE b.book_id = $1 AND b.state IN ('waiting', 'sending') AND b.next_at <= sqlc.arg(now)::timestamptz
+    ORDER BY b.next_at, b.invoice_id LIMIT 1 FOR UPDATE SKIP LOCKED
+) RETURNING *;
+
+-- "Attempts" says that nobody else has taken it over since it was claimed.
+-- name: MoveBookInvoice :execrows
+UPDATE book_invoices SET state = $4, problem = $5, remedy = $6, next_at = $7, asked_at = $8, asked_contact = $9 WHERE book_id = $1 AND invoice_id = $2 AND attempts = $3;
+
+-- name: BookInvoiceSent :execrows
+UPDATE book_invoices SET state = 'sent', remote_id = $4, problem = '', remedy = '', seen = '', total_pence = $5, our_pence = $6 WHERE book_id = $1 AND invoice_id = $2 AND attempts = $3;
+
+-- name: SeeBookInvoice :exec
+UPDATE book_invoices SET seen = $3, total_pence = $4, paid_pence = $5, seen_at = $6 WHERE book_id = $1 AND invoice_id = $2;
+
+-- Unpaid ones, those paid lately in case a payment is taken back, and any that
+-- differ from what is here, such as those that were voided only here.
+-- name: ListToCheck :many
+SELECT b.invoice_id, b.remote_id::text AS remote_id FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
+WHERE b.book_id = $1 AND b.state = 'sent' AND i.status IN ('issued', 'paid')
+  AND (i.status = 'issued' OR b.seen <> 'paid' OR i.paid_on > sqlc.arg(since)::date)
+  OR b.book_id = $1 AND b.state = 'sent' AND i.status = 'void' AND b.seen <> 'void'
+ORDER BY b.invoice_id;
+
+-- Those that are not there yet, and those that are not as they should be.
+-- name: ListBookInvoices :many
+SELECT sqlc.embed(b), i.number, i.buyer_name, i.status FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
+WHERE b.book_id = $1 AND CASE WHEN i.status = 'void' THEN b.state = 'sent' AND b.seen <> 'void'
+    ELSE b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence END
+ORDER BY i.number DESC;
+
+-- Invoices that are owed and were never sent, as they were issued before.
+-- name: ListNotInBook :many
+SELECT i.id FROM invoices i
+WHERE i.status = 'issued' AND NOT EXISTS (SELECT 1 FROM book_invoices b WHERE b.invoice_id = i.id AND b.book_id = $1);
+
+-- Whether some of an invoice, but not all, is paid in the accounts, or it is
+-- void there. A reminder would ask for too much.
+-- name: PartPaidInBooks :one
+SELECT EXISTS (
+    SELECT 1 FROM book_invoices b JOIN accounting a ON a.book_id = b.book_id
+    WHERE b.invoice_id = $1 AND b.state = 'sent' AND (b.seen = 'void' OR b.seen <> 'paid' AND b.paid_pence > 0)
+);
+
+-- An invoice in accounts that are no longer connected.
+-- name: ListOldBooks :many
+SELECT k.name, k.provider FROM book_invoices b JOIN books k ON k.id = b.book_id
+WHERE b.invoice_id = $1 AND b.state IN ('sending', 'sent') AND b.seen <> 'void' AND b.book_id IS DISTINCT FROM (SELECT a.book_id FROM accounting a) ORDER BY k.id;
+
+-- name: ListInvoiceTaxRates :many
+SELECT DISTINCT i.tax_rate_bp FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id WHERE b.book_id = $1 AND b.state = 'stopped' ORDER BY 1;
+
+-- Reminders wait if payments could not be checked.
+-- name: ReminderMustWait :one
+SELECT EXISTS (
+    SELECT 1 FROM book_invoices b JOIN accounting a ON a.book_id = b.book_id
+    WHERE b.invoice_id = $1 AND b.state = 'sent' AND (a.checked_at IS NULL OR a.checked_at < sqlc.arg(before)::timestamptz)
+);

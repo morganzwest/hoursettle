@@ -71,8 +71,8 @@ It also handles agreements that start or end partway through a month, terms that
 |---|---|---|
 | **Member** | Their own time, their projects and the hours left on them | Their own time |
 | **Member on a team** | Also the team's dashboard and clients, and their fees and invoices if the team is allowed to see money | A team's lead chooses who looks after each client, and approves the team's weeks |
-| **Manager** | Every client, agreement and invoice | Clients, agreements, projects, teams, everyone's time and month end |
-| **Admin** | Everything | Also people, roles, company details, time settings, email, the client portal and authentication |
+| **Manager** | Every client, agreement and invoice | Clients, agreements, projects, teams, everyone's time and month end. Can import |
+| **Admin** | Everything | Also people, roles, company details, time settings, email, the client portal, authentication and connections |
 | **Client's contact** | In the portal only, what you have chosen to show their company | Their own password |
 
 The API enforces this. It leaves money out of its answers for anyone who may not see it, and treats a client out of someone's reach as if it did not exist.
@@ -113,6 +113,12 @@ Optional, through your own mail server:
 - Remind clients about late invoices on the days you choose. You can pause it for a client, stop it for one invoice, and check the list before each one goes.
 
 Everything that was sent, or failed, is listed. Without email, invites and password links are ones you copy and share yourself.
+
+## Connections
+
+- **Import** clients, projects and past time from CSV files. You see what would happen before anything is saved, and time can be undone.
+- **Xero and QuickBooks Online:** an invoice you issue appears there, and is marked as paid here once it is paid there. It never appears twice.
+- **API keys and webhooks** let other programs ask questions, log time, and hear when an invoice is paid. Each key does only what you choose. [How to use them](docs/API.md).
 
 ## Reports and Excel
 
@@ -171,6 +177,9 @@ After changing `internal/store/queries.sql` or a migration, run [sqlc](https://s
 | [`internal/workbook`](internal/workbook) | Writes Excel files |
 | [`internal/invoicepdf`](internal/invoicepdf) | Writes invoices as PDFs |
 | [`internal/mailer`](internal/mailer) | Talks to the mail server |
+| [`internal/csvfile`](internal/csvfile) | Reads CSV files as people save them |
+| [`internal/books`](internal/books) | Talks to Xero and QuickBooks. [`internal/bookstest`](internal/bookstest) stands in for them in tests, and to try things out. |
+| [`internal/outbound`](internal/outbound) | Connects to public addresses only, for webhooks |
 | [`internal/store`](internal/store) | SQL queries, and the Go that sqlc generates from them |
 | [`migrations`](migrations) | The database schema |
 | [`web`](web) | The Vue app, built into the Go program. Its components are [shadcn-vue](https://www.shadcn-vue.com). |

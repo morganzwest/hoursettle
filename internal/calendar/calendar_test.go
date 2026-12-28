@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"code.dny.dev/ssrf"
+	"github.com/morganzwest/hoursettle/internal/outbound"
 )
 
 func TestCheckAddress(t *testing.T) {
@@ -37,44 +37,17 @@ func TestCheckAddress(t *testing.T) {
 }
 
 // Whatever a name leads to, the check is on the address being connected to.
+// There is more about that in the outbound package.
 func TestOnlyReachesPublicAddresses(t *testing.T) {
-	transport := publicOnly()
-	for host, want := range map[string]error{
-		"localhost":               ssrf.ErrProhibitedIP,
-		"127.0.0.1":               ssrf.ErrProhibitedIP,
-		"127.1.2.3":               ssrf.ErrProhibitedIP,
-		"0.0.0.0":                 ssrf.ErrProhibitedIP,
-		"10.1.2.3":                ssrf.ErrProhibitedIP,
-		"172.16.0.1":              ssrf.ErrProhibitedIP,
-		"192.168.1.1":             ssrf.ErrProhibitedIP,
-		"100.64.0.1":              ssrf.ErrProhibitedIP,
-		"169.254.169.254":         ssrf.ErrProhibitedIP, // cloud metadata
-		"168.63.129.16":           ssrf.ErrProhibitedIP, // Azure
-		"100.100.100.200":         ssrf.ErrProhibitedIP, // Alibaba
-		"224.0.0.1":               ssrf.ErrProhibitedIP,
-		"[::1]":                   ssrf.ErrProhibitedIP,
-		"[::ffff:127.0.0.1]":      ssrf.ErrProhibitedIP,
-		"[::ffff:10.0.0.1]":       ssrf.ErrProhibitedIP,
-		"[64:ff9b::a9fe:a9fe]":    ssrf.ErrProhibitedIP,
-		"[fe80::1]":               ssrf.ErrProhibitedIP,
-		"[fd00:ec2::254]":         ssrf.ErrProhibitedIP,
-		"[2002:7f00:1::]":         ssrf.ErrProhibitedIP,
-		"192.0.2.1:8080":          ssrf.ErrProhibitedPort,
-		"calendar.example:22":     nil, // there is no such name
-		"169.254.169.254:80":      ssrf.ErrProhibitedPort,
-		"metadata.google.invalid": nil,
-	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/", nil)
-		if err != nil {
-			t.Fatal(err)
+	r := NewReader(nil)
+	for _, host := range []string{"localhost", "127.0.0.1", "10.1.2.3", "169.254.169.254", "168.63.129.16", "[::1]", "[::ffff:10.0.0.1]", "[fd00:ec2::254]"} {
+		_, err := r.client.Get("https://" + host + "/x.ics")
+		if !errors.Is(err, outbound.ErrPrivate) {
+			t.Errorf("%s: got %v", host, err)
 		}
-		_, err = transport.RoundTrip(req)
-		if err == nil || want != nil && !errors.Is(err, want) {
-			t.Errorf("%s: got %v, want %v", host, err, want)
+		if _, err := r.Read(t.Context(), "https://"+host+"/x.ics", march(t)); err != unreachable {
+			t.Errorf("%s: said %v", host, err)
 		}
-	}
-	if transport.(*http.Transport).Proxy != nil {
-		t.Error("a proxy would connect without the check")
 	}
 }
 

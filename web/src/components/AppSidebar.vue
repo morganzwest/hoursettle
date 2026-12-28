@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
-  Building2Icon, CalendarCheckIcon, ChartColumnIcon, ChevronsUpDownIcon, ClockIcon, DoorOpenIcon, FolderIcon, HistoryIcon, KeyRoundIcon, LayoutDashboardIcon,
-  LogOutIcon, MailIcon, ListChecksIcon, TimerIcon, MonitorIcon, MoonIcon, ReceiptTextIcon, SettingsIcon, SunIcon, UserCogIcon, UsersIcon,
+  Building2Icon, CalendarCheckIcon, ChartColumnIcon, ChevronsUpDownIcon, ClockIcon, DoorOpenIcon, FileUpIcon, FolderIcon, HistoryIcon, KeyRoundIcon, LayoutDashboardIcon,
+  ListChecksIcon, LogOutIcon, MailIcon, MonitorIcon, MoonIcon, PlugIcon, ReceiptTextIcon, SettingsIcon, SunIcon, TimerIcon, UserCogIcon, UsersIcon,
 } from '@lucide/vue'
 import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -23,9 +23,9 @@ const groups = computed(() =>
   (
     [
       ['Clients', 'clients', [['/dashboard', 'Dashboard', LayoutDashboardIcon], ['/clients', 'Clients', Building2Icon], ['/teams', 'Teams', UsersIcon]]],
-      ['Work', 'work', [['/week', 'Time', ClockIcon], ...(features.value.approver ? [['/approvals', 'Approvals', ListChecksIcon]] : []), ['/projects', 'Projects', FolderIcon]]],
+      ['Work', 'work', [['/week', 'Time', ClockIcon], ...(features.value.approver ? [['/approvals', 'Approvals', ListChecksIcon]] : []), ['/projects', 'Projects', FolderIcon], ['/import', 'Import', FileUpIcon, 'billing']]],
       ['Billing', 'billing', [['/month-end', 'Month end', CalendarCheckIcon], ['/invoices', 'Invoices', ReceiptTextIcon], ['/reports', 'Reports', ChartColumnIcon]]],
-      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/time-settings', 'Time settings', TimerIcon, 'admin'], ['/email', 'Email', MailIcon, 'admin'], ['/client-portal', 'Client portal', DoorOpenIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin'], ['/activity', 'Activity', HistoryIcon, 'admin']]],
+      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/time-settings', 'Time settings', TimerIcon, 'admin'], ['/email', 'Email', MailIcon, 'admin'], ['/client-portal', 'Client portal', DoorOpenIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin'], ['/connections', 'Connections', PlugIcon, 'admin'], ['/activity', 'Activity', HistoryIcon, 'admin']]],
     ] as [string, Scope, [string, string, typeof ClockIcon, Scope?][]][]
   )
     .filter(([, scope]) => can(scope))

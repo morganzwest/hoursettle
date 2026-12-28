@@ -71,6 +71,9 @@ func approvers(ctx context.Context, q *store.Queries, person int64, s billing.St
 // owner of the time is locked. It does this while approval is off too, or a
 // change made then would pass as approved when it is turned on again.
 func (a *App) weekChanged(ctx context.Context, q *store.Queries, by User, owner int64, days ...billing.Date) error {
+	if owner != by.ID && by.Can(ScopeBilling) {
+		return nil // whichever week it is
+	}
 	s, err := q.GetTimeSettings(ctx)
 	if err != nil {
 		return err

@@ -7,14 +7,12 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
-	"code.dny.dev/ssrf"
+	"github.com/morganzwest/hoursettle/internal/outbound"
 )
 
 const (
@@ -62,29 +60,12 @@ type Reader struct{ client *http.Client }
 // unless a test gives another.
 func NewReader(transport http.RoundTripper) *Reader {
 	if transport == nil {
-		transport = publicOnly()
+		// It checks each address that it is about to connect to, after its name
+		// was looked up. A name that leads somewhere private, now or on a second
+		// look, is refused, and so is a redirect to one.
+		transport = outbound.New().Transport
 	}
 	return &Reader{&http.Client{Transport: transport, CheckRedirect: checkRedirect}}
-}
-
-// publicOnly returns a transport that checks each address it is about to
-// connect to, after its name was looked up. A name that leads somewhere
-// private, now or on a second look, is refused, and so is a redirect to one.
-func publicOnly() http.RoundTripper {
-	guard := ssrf.New(
-		ssrf.WithPorts(443),
-		// Azure's own services are on an address that is otherwise public.
-		ssrf.WithDeniedV4Prefixes(netip.MustParsePrefix("168.63.129.16/32")),
-	)
-	dialer := &net.Dialer{Timeout: patience / 2, Control: guard.Safe}
-	return &http.Transport{
-		Proxy:                  nil, // it would be the one to connect, unchecked
-		DialContext:            dialer.DialContext,
-		TLSHandshakeTimeout:    patience / 2,
-		MaxResponseHeaderBytes: 64 << 10,
-		DisableKeepAlives:      true,
-		ForceAttemptHTTP2:      true,
-	}
 }
 
 func checkRedirect(next *http.Request, before []*http.Request) error {
