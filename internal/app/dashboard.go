@@ -157,7 +157,7 @@ func (a *App) figures(ctx context.Context, r reach, clients []store.Client) (*fi
 		if r.seesMoney(c.ID) {
 			card.MonthlyValue = new(billing.Pence)
 		} else {
-			card.InvoiceEmail, card.RemindersPaused = "", false
+			card.InvoiceEmail, card.RemindersPaused, card.CombineInvoices = "", false, false
 		}
 		if err := a.assess(&card, f.ledgers[c.ID], today); err != nil {
 			return nil, err
@@ -418,15 +418,11 @@ func (a *App) Client(ctx context.Context, u User, id int64) (ClientDetail, error
 		d.Work = append(d.Work, Work{w.ID, billing.DateOf(w.WorkedOn), w.UserName, w.ProjectName, billing.Minutes(w.Minutes), w.Description})
 	}
 	if r.seesMoney(id) {
-		rows, err := a.q.ListClientInvoices(ctx, id)
+		rows, err := a.q.ListInvoices(ctx, &id)
 		if err != nil {
 			return d, err
 		}
-		list := []store.ListInvoicesRow{}
-		for _, i := range rows {
-			list = append(list, store.ListInvoicesRow(i))
-		}
-		if d.Invoices, err = a.invoiceSummaries(ctx, list); err != nil {
+		if d.Invoices, err = a.invoiceSummaries(ctx, rows); err != nil {
 			return d, err
 		}
 	}

@@ -20,7 +20,15 @@ import (
 )
 
 // Row is a line with an amount, already written out.
-type Row struct{ Label, Amount string }
+type Row struct {
+	Label, Amount string
+	Bold          bool // a heading, or a sum
+	Indent        bool // under the heading before it
+}
+
+// Stands for the number of pages until it is known. Nobody can type it, as
+// "clean" takes out what is not text.
+const pages = "{\x01}"
 
 // Invoice is what to print. Every value is text, ready to show.
 type Invoice struct {
@@ -35,6 +43,7 @@ type Invoice struct {
 	Lines   []Row
 	Sums    []Row // what leads to the total
 	Total   Row
+	Note    string // for the client, below the total
 	Hours   []Hours
 	Payment string
 	Made    time.Time // when the PDF was made
@@ -85,16 +94,21 @@ func Write(inv Invoice) ([]byte, error) {
 	p.SetTitle(p.clean(inv.Title+", "+inv.Buyer), true)
 	p.SetAuthor(p.clean(inv.Seller), true)
 	p.SetCellMargin(0)
-	p.AliasNbPages("")
+	p.AliasNbPages(pages)
 	p.SetFooterFunc(func() {
 		p.SetY(-13)
 		p.ink(true)
 		p.SetFont("Geist", "", 8)
-		p.CellFormat(width, 4, p.clean(inv.Title)+", page "+fmt.Sprint(p.PageNo())+" of {nb}", "", 0, "L", false, 0, "")
+		p.CellFormat(width, 4, p.clean(inv.Title)+", page "+fmt.Sprint(p.PageNo())+" of "+pages, "", 0, "L", false, 0, "")
 	})
 	p.AddPage()
 	p.header(inv)
 	p.table(inv)
+	if note := p.clean(inv.Note); note != "" {
+		p.gap(5)
+		p.text(normal, "", false)
+		p.MultiCell(width, line, note, "", "L", false)
+	}
 	for _, h := range inv.Hours {
 		p.hours(h)
 	}
@@ -173,14 +187,25 @@ func (p *page) header(inv Invoice) {
 func (p *page) table(inv Invoice) {
 	const amount = 34.0
 	row := func(r Row, style string, size float64, rule int) {
-		p.text(size, style, false)
+		if r.Bold {
+			style = "B"
+		}
+		indent := 0.0
+		if r.Indent {
+			indent = 5
+		}
+		p.text(size, style, r.Indent)
 		label := p.clean(r.Label)
-		h := float64(max(1, len(p.SplitText(label, width-amount))))*line + 3.4
-		p.keep(h)
+		h := float64(max(1, len(p.SplitText(label, width-amount-indent))))*line + 3.4
+		if r.Bold {
+			p.keep(h + line + 3.4) // with the line after it
+		} else {
+			p.keep(h)
+		}
 		p.rule(rule)
 		x, y := p.GetXY()
-		p.SetXY(x, y+1.7)
-		p.MultiCell(width-amount, line, label, "", "L", false)
+		p.SetXY(x+indent, y+1.7)
+		p.MultiCell(width-amount-indent, line, label, "", "L", false)
 		p.SetXY(x+width-amount, y+1.7)
 		p.CellFormat(amount, line, p.clean(r.Amount), "", 0, "R", false, 0, "")
 		p.SetXY(x, y+h)

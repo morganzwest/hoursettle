@@ -6,10 +6,10 @@ ALTER TABLE agreements ADD CONSTRAINT agreements_kind_check
     CHECK (kind IN ('payg', 'retainer', 'monthly', 'rollover', 'averaged', 'fixed', 'prepaid'));
 
 -- An agreement has one invoice for each month, but any number of top-ups.
-ALTER TABLE invoices ADD COLUMN IF NOT EXISTS top_up boolean NOT NULL DEFAULT false;
-DROP INDEX IF EXISTS invoices_month_idx;
-CREATE UNIQUE INDEX invoices_month_idx ON invoices (agreement_id, coalesce(month, '0001-01-01'))
-    WHERE status <> 'void' AND NOT top_up;
+ALTER TABLE invoice_parts ADD COLUMN IF NOT EXISTS top_up boolean NOT NULL DEFAULT false;
+DROP INDEX invoice_parts_live_idx;
+CREATE UNIQUE INDEX invoice_parts_live_idx ON invoice_parts (agreement_id, coalesce(month, '0001-01-01'))
+    WHERE live AND NOT top_up;
 
 -- One whose invoice was voided no longer counts, but stays for the record.
 CREATE TABLE hour_blocks (
@@ -61,11 +61,9 @@ ALTER TABLE email_settings DROP COLUMN staff_alerts, DROP COLUMN client_alerts, 
 ALTER TABLE emails DROP COLUMN alert_id;
 DROP TABLE hour_alerts, hour_blocks;
 -- The version before this has no prepaid hours. What is left of them is an
--- agreement without a fee, and invoices, which have to be kept.
+-- agreement without a fee, and invoices, which have to be kept. So top_up
+-- stays too, with the index that allows several for one agreement.
 UPDATE agreements SET kind = 'payg' WHERE kind = 'prepaid';
 ALTER TABLE agreements DROP CONSTRAINT agreements_kind_check;
 ALTER TABLE agreements ADD CONSTRAINT agreements_kind_check
     CHECK (kind IN ('payg', 'retainer', 'monthly', 'rollover', 'averaged', 'fixed'));
-DROP INDEX IF EXISTS invoices_month_idx;
-CREATE UNIQUE INDEX invoices_month_idx ON invoices (agreement_id, coalesce(month, '0001-01-01'))
-    WHERE status <> 'void' AND NOT top_up;

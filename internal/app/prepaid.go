@@ -226,11 +226,21 @@ func (a *App) addBlock(ctx context.Context, q *store.Queries, l *ledger, in TopU
 		what += ", to use by " + formatDate(until)
 	}
 	if in.Price > 0 {
-		ref, err := a.draftInvoice(ctx, q, l, nil, []InvoiceLine{{what, in.Price}}, nil)
+		if _, err := q.LockClient(ctx, l.row.ClientID); err != nil {
+			return err
+		}
+		id, err := newInvoice(ctx, q, l.row.ClientID, "", true, false)
 		if err != nil {
 			return err
 		}
-		p.InvoiceID = &ref.ID
+		part, err := q.CreatePart(ctx, store.CreatePartParams{InvoiceID: id, AgreementID: l.row.ID, Name: l.row.Name, TopUp: true})
+		if err != nil {
+			return err
+		}
+		if err := addCharges(ctx, q, id, part, []InvoiceLine{{Description: what, Amount: in.Price}}); err != nil {
+			return err
+		}
+		p.InvoiceID = &id
 	}
 	if _, err := q.CreateBlock(ctx, p); err != nil {
 		return err
@@ -248,6 +258,9 @@ func (a *App) RemoveTopUp(ctx context.Context, id, blockID int64) error {
 		b := l.blocks[i]
 		if b.invoice != nil {
 			// Look again under a lock, in case it is being issued right now.
+			if _, err := q.LockClient(ctx, l.row.ClientID); err != nil {
+				return err
+			}
 			inv, err := q.LockInvoice(ctx, b.invoice.ID)
 			if err != nil {
 				return err

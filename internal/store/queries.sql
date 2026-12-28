@@ -98,15 +98,16 @@ ORDER BY active DESC, lower(name);
 SELECT * FROM clients WHERE id = $1;
 
 -- name: CreateClient :one
-INSERT INTO clients (name, contact_name, contact_email, address, reference, payment_days, invoice_email)
-VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
+INSERT INTO clients (name, contact_name, contact_email, address, reference, payment_days, invoice_email, combine_invoices)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id;
 
+-- Others can still add rows that belong to the client.
 -- name: LockClient :one
-SELECT * FROM clients WHERE id = $1 FOR UPDATE;
+SELECT * FROM clients WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: UpdateClient :exec
 UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $5, active = $6, reference = $7,
-    payment_days = $8, invoice_email = $9, reminders_paused = $10, alerts_paused = $11
+    payment_days = $8, invoice_email = $9, reminders_paused = $10, combine_invoices = $11, alerts_paused = $12
 WHERE id = $1;
 
 -- name: SetClientRemindersFrom :exec
@@ -263,19 +264,20 @@ SELECT * FROM settlements WHERE agreement_id = $1 ORDER BY month;
 -- Invoices
 
 -- name: CreateInvoice :one
-INSERT INTO invoices (client_id, agreement_id, month, seller_name, seller_address, payment_details,
-    buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, seller_company_number,
-    seller_tax_number, buyer_reference, top_up)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id;
+INSERT INTO invoices (client_id, seller_name, seller_address, payment_details, buyer_name, buyer_contact,
+    buyer_address, tax_label, tax_rate_bp, seller_company_number, seller_tax_number, buyer_reference, note,
+    in_portal, joins)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id;
 
--- name: CreateInvoiceLine :exec
-INSERT INTO invoice_lines (invoice_id, position, description, amount_pence) VALUES ($1, $2, $3, $4);
-
+-- Months and names go together. A fixed price has no month, which is the year 1.
 -- name: ListInvoices :many
-SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
-    i.buyer_name, i.buyer_reference, a.name AS agreement_name, i.client_id,
+SELECT i.id, i.status, i.number, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
+    i.buyer_name, i.buyer_reference, i.client_id, i.in_portal,
+    ARRAY(SELECT p.name FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::text[] AS names,
+    ARRAY(SELECT coalesce(p.month, '0001-01-01') FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::date[] AS months,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
-FROM invoices i JOIN agreements a ON a.id = i.agreement_id
+FROM invoices i
+WHERE sqlc.narg(client)::bigint IS NULL OR i.client_id = sqlc.narg(client)
 ORDER BY i.number DESC NULLS FIRST, i.id DESC;
 
 -- name: GetInvoice :one
@@ -283,13 +285,6 @@ SELECT * FROM invoices WHERE id = $1;
 
 -- name: LockInvoice :one
 SELECT * FROM invoices WHERE id = $1 FOR UPDATE;
-
--- name: ListInvoiceLines :many
-SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY position;
-
--- name: GetLiveInvoice :one
-SELECT * FROM invoices
-WHERE agreement_id = $1 AND month IS NOT DISTINCT FROM sqlc.narg(month)::date AND status <> 'void' AND NOT top_up;
 
 -- name: IssueInvoice :exec
 UPDATE invoices SET status = 'issued', number = $2, issued_on = $3, due_on = $4, seller_name = $5,
@@ -303,16 +298,122 @@ UPDATE invoices SET status = $2, paid_on = $3 WHERE id = $1;
 -- name: DeleteInvoice :exec
 DELETE FROM invoices WHERE id = $1;
 
+-- What is on an invoice
+
+-- What came from the agreements is first, then what was added, then discounts.
+-- name: ListInvoiceLines :many
+SELECT l.* FROM invoice_lines l LEFT JOIN invoice_parts p ON p.id = l.part_id
+WHERE l.invoice_id = $1
+ORDER BY CASE l.kind WHEN 'charge' THEN 0 WHEN 'added' THEN 1 ELSE 2 END, p.position, p.id, l.position, l.id;
+
+-- name: CreateInvoiceLine :exec
+INSERT INTO invoice_lines (invoice_id, part_id, position, kind, description, amount_pence, percent_bp, discount_pence)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+
+-- name: SetLineAmount :exec
+UPDATE invoice_lines SET amount_pence = $2 WHERE id = $1;
+
+-- Makes a discount the amount that it came to.
+-- name: FixDiscount :exec
+UPDATE invoice_lines SET percent_bp = NULL, discount_pence = -amount_pence, description = $2 WHERE id = $1;
+
+-- name: MoveAddedLines :exec
+UPDATE invoice_lines SET invoice_id = sqlc.arg(into_invoice), position = position + sqlc.arg(after)::integer
+WHERE invoice_id = sqlc.arg(from_invoice) AND kind <> 'charge';
+
+-- name: DeleteAddedLines :exec
+DELETE FROM invoice_lines WHERE invoice_id = $1 AND kind <> 'charge';
+
+-- name: DeletePartLines :exec
+DELETE FROM invoice_lines WHERE part_id = $1;
+
+-- name: ListParts :many
+SELECT * FROM invoice_parts WHERE invoice_id = $1 ORDER BY position, id;
+
+-- The one invoice that a month or a fixed price is on, unless that is void.
+-- name: GetLivePart :one
+SELECT p.id AS part_id, p.drafted_at, i.id, i.status, i.number
+FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
+WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM sqlc.narg(month)::date AND p.live AND NOT p.top_up;
+
+-- name: CreatePart :one
+INSERT INTO invoice_parts (invoice_id, position, agreement_id, name, month, statement, top_up, drafted_at)
+SELECT sqlc.arg(invoice_id), coalesce(max(p.position) + 1, 0), sqlc.arg(agreement_id), sqlc.arg(name), sqlc.narg(month),
+    sqlc.narg(statement), sqlc.arg(top_up), coalesce(sqlc.narg(drafted_at)::timestamptz, now())
+FROM invoice_parts p WHERE p.invoice_id = sqlc.arg(invoice_id)
+RETURNING id;
+
+-- name: FillPart :exec
+UPDATE invoice_parts SET statement = $2, drafted_at = now() WHERE id = $1;
+
+-- Keeps its place on a draft while the month is open.
+-- name: EmptyPart :exec
+UPDATE invoice_parts SET statement = NULL, drafted_at = NULL WHERE id = $1;
+
+-- Its lines go with it.
+-- name: MovePart :exec
+UPDATE invoice_parts SET invoice_id = $2, position = $3 WHERE id = $1;
+
+-- name: DeletePart :exec
+DELETE FROM invoice_parts WHERE id = $1;
+
+-- name: ReleaseParts :exec
+UPDATE invoice_parts SET live = false WHERE invoice_id = $1;
+
+-- What is on a void invoice and could be drafted again: a month that is still
+-- closed as it was then, or a fixed price, and on no other invoice.
+-- name: ListFreeParts :many
+SELECT p.* FROM invoice_parts p
+WHERE p.invoice_id = $1 AND NOT p.live AND p.drafted_at IS NOT NULL AND NOT p.top_up
+  AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
+      WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
+  AND NOT EXISTS (SELECT 1 FROM invoice_parts o
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+ORDER BY p.position, p.id;
+
+-- The void invoice that a closed month was last on.
+-- name: GetVoidInvoice :one
+SELECT i.id, i.status, i.number FROM invoice_parts p
+JOIN invoices i ON i.id = p.invoice_id
+JOIN periods x ON x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at
+WHERE p.agreement_id = $1 AND p.month = sqlc.arg(month)::date AND i.status = 'void'
+ORDER BY i.id DESC LIMIT 1;
+
+-- Every month and fixed price that is on a void invoice and no other, unless
+-- it was opened again since.
+-- name: ListUninvoiced :many
+SELECT DISTINCT ON (p.agreement_id, p.month) p.agreement_id, c.name AS client_name, p.name, p.month, i.id, i.status, i.number
+FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id JOIN clients c ON c.id = i.client_id
+WHERE i.status = 'void' AND i.issued_on > sqlc.arg(after)::date AND p.drafted_at IS NOT NULL AND NOT p.top_up
+  AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
+      WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
+  AND NOT EXISTS (SELECT 1 FROM invoice_parts o
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+ORDER BY p.agreement_id, p.month, i.id DESC;
+
+-- Whether a month or a fixed price was last on an invoice that was hidden.
+-- name: WasHidden :one
+SELECT coalesce((SELECT NOT i.in_portal FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
+    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM sqlc.narg(month)::date AND i.status = 'void'
+    ORDER BY i.id DESC LIMIT 1), false)::boolean;
+
+-- A client's other drafts, or all of them.
+-- name: ListDrafts :many
+SELECT * FROM invoices WHERE client_id = $1 AND status = 'draft' AND id <> sqlc.arg(leave_out)::bigint ORDER BY id;
+
+-- The drafts that new charges could join, oldest first.
+-- name: ListJoinable :many
+SELECT id FROM invoices WHERE client_id = $1 AND status = 'draft' AND joins AND in_portal ORDER BY id;
+
+-- name: ChangeDraft :exec
+UPDATE invoices SET note = $2, in_portal = $3, joins = $4, revision = revision + 1 WHERE id = $1;
+
+-- Whoever issues a draft has to have seen how they are set.
+-- name: SetInvoiceOptions :exec
+UPDATE invoices SET in_portal = $2, joins = $3, revision = revision + (status = 'draft')::integer WHERE id = $1;
+
 -- name: DeleteAgreement :exec
 DELETE FROM agreements WHERE id = $1;
-
--- name: ListClientInvoices :many
-SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
-    i.buyer_name, i.buyer_reference, a.name AS agreement_name, i.client_id,
-    coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
-FROM invoices i JOIN agreements a ON a.id = i.agreement_id
-WHERE i.client_id = $1
-ORDER BY i.number DESC NULLS FIRST, i.id DESC;
 
 -- Teams
 
@@ -855,7 +956,7 @@ SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, 
     coalesce((SELECT max(r.sent_on) FROM invoice_reminders r WHERE r.invoice_id = i.id), '0001-01-01')::date AS last_sent
 FROM invoices i JOIN clients c ON c.id = i.client_id
 WHERE i.status = 'issued' AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
-  AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)
+  AND (SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id) > 0
 ORDER BY i.due_on, i.id;
 
 -- name: AddReminder :execrows

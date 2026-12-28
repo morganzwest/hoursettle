@@ -72,7 +72,7 @@ func TestInvoiceDetails(t *testing.T) {
 		}
 	}
 	check("on a draft")
-	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 204)
 	details["reference"] = "PO 5000"
 	priya.call("PUT", "/api/clients/"+client, details, 204)
 	priya.call("PUT", "/api/settings", company(obj{"taxNumber": "GB 2", "companyNumber": "", "nextInvoice": 500}), 204)
@@ -167,8 +167,8 @@ func TestActivity(t *testing.T) {
 	w.expect("to close", at(grace.get("/api/dashboard"), "toClose"), 1)
 	id := str(at(grace.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-01", 60, -540), 200), "invoice", "id"))
 	w.expect("none left", at(grace.get("/api/dashboard"), "toClose"), 0)
-	grace.call("POST", "/api/invoices/"+id+"/issue", nil, 204)
-	grace.call("POST", "/api/invoices/"+id+"/issue", nil, 409) // refused, so not logged
+	grace.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 204)
+	grace.call("POST", "/api/invoices/"+id+"/issue", obj{"revision": 0}, 409) // refused, so not logged
 	grace.call("PUT", "/api/invoices/"+id+"/status", obj{"status": "void"}, 204)
 	grace.call("POST", "/api/agreements/"+agreement+"/reopen", nil, 204)
 	w.expect("billing", priya.activity("?area=billing"), []string{

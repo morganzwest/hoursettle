@@ -352,7 +352,7 @@ func TestPrepaidHours(t *testing.T) {
 	second := str(block(0, "invoice").(obj)["id"])
 	w.expect("two invoices for one agreement", second != invoice, true)
 	priya.call("DELETE", page+"/top-ups/999", nil, 404)
-	priya.call("POST", "/api/invoices/"+second+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+second+"/issue", obj{"revision": 0}, 204)
 	priya.call("DELETE", page+"/top-ups/"+str(block(0, "id")), nil, 409)
 	priya.call("PUT", "/api/invoices/"+second+"/status", obj{"status": "void"}, 204)
 	w.expect("over again", []any{at(sam.get("/api/balances"), 0, "usedMinutes"), at(sam.get("/api/balances"), 0, "allowedMinutes")}, []any{3180, 3000})
@@ -426,7 +426,7 @@ func TestPrepaidAlerts(t *testing.T) {
 
 	// Voiding it is not time, so it says nothing. Nor does putting it right.
 	invoice := str(at(priya.get(page), "prepaid", "blocks", 0, "invoice", "id"))
-	priya.call("POST", "/api/invoices/"+invoice+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
 	priya.call("PUT", "/api/invoices/"+invoice+"/status", obj{"status": "void"}, 204)
 	w.expect("over now", at(priya.get("/api/balances"), 0, "usedMinutes"), 3420)
 	w.expect("voided", send(), []string{})
@@ -522,4 +522,38 @@ func prepaidOf(p *person, client string) (string, error) {
 	return p.add("/api/agreements", obj{
 		"clientId": json.RawMessage(client), "name": "Hours", "kind": "prepaid", "start": "2026-01-01", "block": obj{"minutes": 60, "pricePence": 0},
 	}), nil
+}
+
+// A top-up's invoice can be added to, but nothing else ever joins it.
+func TestTopUpsStayApart(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	agreement, _ := prepaid(priya, nil)
+	page, client := "/api/agreements/"+agreement, clientOf(priya, agreement)
+	priya.change(client, obj{"combineInvoices": true})
+	first := "/api/invoices/" + str(at(priya.get(page), "prepaid", "blocks", 0, "invoice", "id"))
+	fixed := func(name string) string {
+		id := str(at(priya.call("POST", "/api/agreements", obj{"clientId": json.RawMessage(client), "name": name, "kind": "fixed", "start": "2026-02-01", "fixedFeePence": 500_00}, 200), "id"))
+		return "/api/invoices/" + str(at(priya.call("POST", "/api/agreements/"+id+"/invoice", nil, 200), "invoice", "id"))
+	}
+	site, app := fixed("Site"), fixed("App")
+	w.expect("the others share one", site, app)
+	w.expect("without the top-up", []any{len(at(priya.get(site), "parts").([]any)), at(priya.get(site), "others")}, []any{2, nil})
+	w.expect("and it stands alone", []any{len(at(priya.get(first), "parts").([]any)), at(priya.get(first), "others"), at(priya.get(first), "joins")}, []any{1, nil, nil})
+	ref := func(path string) obj {
+		return obj{"id": json.RawMessage(path[len("/api/invoices/"):]), "revision": at(priya.get(path), "revision")}
+	}
+	for into, from := range map[string]string{first: site, site: first} {
+		priya.call("POST", into+"/combine", obj{"revision": at(priya.get(into), "revision"), "drafts": []obj{ref(from)}}, 422)
+	}
+	priya.call("PUT", first+"/options", obj{"joins": true}, 422)
+
+	// A discount on it changes what is paid, not the hours.
+	priya.call("PUT", first+"/draft", obj{"revision": 0, "lines": []obj{{"kind": "discount", "description": "Thank you", "amountPence": 100_00}}}, 204)
+	w.expect("less to pay", at(priya.get(first), "subtotalPence"), 3900_00)
+	priya.call("POST", first+"/issue", obj{"revision": 1}, 204)
+	priya.call("PUT", first+"/status", obj{"status": "void"}, 204)
+	w.expect("it is topped up again, not drafted again", at(priya.get(first), "canRedraft"), nil)
+	priya.call("POST", first+"/redraft", nil, 409)
+	w.expect("nor is it waiting at month end", at(priya.get("/api/month-end"), "uninvoiced"), []any{})
 }

@@ -13,6 +13,7 @@ const router = useRouter()
 const step = 100
 const most = ref(step)
 watch(() => props.invoices, () => (most.value = step))
+const what = (i: InvoiceSummary) => i.agreementName + (i.month ? `, ${longMonth(i.month)}` : '')
 const shown = computed(() => props.invoices.slice(0, most.value))
 </script>
 
@@ -29,13 +30,13 @@ const shown = computed(() => props.invoices.slice(0, most.value))
         </TableHeader>
         <TableBody>
           <TableRow v-for="i in shown" :key="i.id" class="cursor-pointer" :class="{ 'text-muted-foreground': i.status === 'void' }" @click="router.push(`${base}/${i.id}`)">
-            <TableCell><RouterLink :to="`${base}/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p></TableCell>
+            <TableCell><RouterLink :to="`${base}/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p><p class="max-w-28 truncate text-xs text-muted-foreground sm:max-w-48 md:hidden">{{ what(i) }}</p></TableCell>
             <TableCell v-if="showClient" class="max-w-56 truncate max-sm:hidden">{{ i.clientName }}</TableCell>
-            <TableCell class="max-w-72 truncate max-md:hidden">{{ i.agreementName }}{{ i.month ? `, ${longMonth(i.month)}` : '' }}</TableCell>
+            <TableCell class="max-w-72 truncate max-md:hidden" :title="what(i)">{{ what(i) }}</TableCell>
             <TableCell class="max-w-40 truncate text-muted-foreground max-lg:hidden">{{ i.reference }}</TableCell>
             <TableCell class="text-muted-foreground max-lg:hidden">{{ i.issuedOn ? mediumDate(i.issuedOn) : '' }}</TableCell>
             <TableCell class="max-sm:hidden">{{ i.dueOn ? mediumDate(i.dueOn) : '' }}</TableCell>
-            <TableCell><InvoiceStatus :invoice="i" :portal="portal" /><p v-if="notEmailed?.includes(i.id)" class="mt-0.5 text-xs text-destructive">Not emailed</p></TableCell>
+            <TableCell><InvoiceStatus :invoice="i" :portal="portal" /><p v-if="notEmailed?.includes(i.id)" class="mt-0.5 text-xs text-destructive">Not emailed</p><p v-if="i.hidden" class="mt-0.5 text-xs text-muted-foreground">Not in portal</p></TableCell>
             <TableCell class="text-right" :class="{ 'line-through': i.status === 'void' }">{{ money(i.totalPence) }}</TableCell>
           </TableRow>
         </TableBody>

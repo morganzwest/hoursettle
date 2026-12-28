@@ -130,6 +130,8 @@ export interface Client {
   remindersPaused?: boolean
   /** No emails about hours used. */
   alertsPaused?: boolean
+  /** One invoice for everything. */
+  combineInvoices?: boolean
 }
 
 export interface ClientTeam {
@@ -408,6 +410,8 @@ export interface MonthEndItem {
   line: MonthLine
   window: Window
   invoice: InvoiceRef | null
+  /** The void invoice it was on, if it is on no other. */
+  voided?: InvoiceRef
   time: {
     id: number
     userName: string
@@ -422,13 +426,19 @@ export interface MonthEndItem {
 export interface MonthEnd {
   month: string
   items: MonthEndItem[]
+  /** Whatever else was on an invoice that was voided, and is on no other. */
+  uninvoiced: { agreementId: number; clientName: string; name: string; invoice: InvoiceRef }[]
 }
 
 export interface InvoiceSummary extends InvoiceRef {
   clientId: number
   clientName: string
+  /** Every agreement on it. */
   agreementName: string
+  /** Null if they differ, and then each name has its month. */
   month: string | null
+  /** Not shown in the portal. */
+  hidden?: boolean
   issuedOn: string | null
   dueOn: string | null
   paidOn: string | null
@@ -451,9 +461,43 @@ export interface Statement {
   carriedOutMinutes: number
 }
 
-export interface Invoice extends InvoiceRef {
-  agreementId: number
+/** What an invoice is for: a month of an agreement, or its fixed price. */
+export interface InvoicePart {
+  id?: number
+  agreementId?: number
+  name: string
+  /** Null for a fixed price. */
   month: string | null
+  /** Its month is open again. */
+  waiting?: boolean
+  amountPence: number
+  statement: Statement | null
+}
+
+export interface InvoiceLine {
+  description: string
+  /** Below zero for a discount. */
+  amountPence: number
+  /** Nothing if it was worked out from an agreement. */
+  kind?: 'added' | 'discount'
+  /** Which part it came from, or the first if missing. */
+  part?: number
+  percentBasisPoints?: number
+  /** What a discount is meant to be, if there is not enough to take it from. */
+  wantedPence?: number
+}
+
+export interface OtherDraft {
+  id: number
+  revision: number
+  name: string
+  subtotalPence: number
+  percent?: boolean
+  hidden?: boolean
+}
+
+export interface Invoice extends InvoiceRef {
+  parts: InvoicePart[]
   issuedOn: string | null
   dueOn: string | null
   paidOn: string | null
@@ -467,13 +511,28 @@ export interface Invoice extends InvoiceRef {
   buyerContact: string
   buyerAddress: string
   reference: string
-  lines: { description: string; amountPence: number }[]
+  lines: InvoiceLine[]
   subtotalPence: number
   taxLabel: string
   taxRateBasisPoints: number
   taxPence: number
   totalPence: number
-  statement: Statement | null
+  note: string
+  // The rest is for staff, and missing in the portal.
+  clientId?: number
+  revision?: number
+  inPortal?: boolean
+  /** The client has the portal. */
+  portalOn?: boolean
+  /** And can see invoices there at present. */
+  portalOpen?: boolean
+  /** Why a draft cannot be issued yet. */
+  problem?: string
+  others?: OtherDraft[]
+  /** Whether new charges join this draft, for a client with one invoice for everything. */
+  joins?: boolean
+  unclosed?: string[]
+  canRedraft?: boolean
   /** The prepaid hours it is for. */
   topUpMinutes?: number
 }
