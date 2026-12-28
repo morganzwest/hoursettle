@@ -8800,6 +8800,23 @@ func (q *Queries) PutTerms(ctx context.Context, arg PutTermsParams) error {
 	return err
 }
 
+const putTimeBack = `-- name: PutTimeBack :exec
+UPDATE time_entries SET counts_in = date_trunc('month', worked_on)::date
+WHERE agreement_id = $1::bigint AND worked_on < $2::date AND counts_in <> date_trunc('month', worked_on)::date
+`
+
+type PutTimeBackParams struct {
+	AgreementID  int64
+	InvoicedFrom time.Time
+}
+
+// Time that was logged late, while its month was closed for a while, does not
+// count in a later one if that month was invoiced elsewhere.
+func (q *Queries) PutTimeBack(ctx context.Context, arg PutTimeBackParams) error {
+	_, err := q.db.Exec(ctx, putTimeBack, arg.AgreementID, arg.InvoicedFrom)
+	return err
+}
+
 const putTimesheet = `-- name: PutTimesheet :exec
 INSERT INTO timesheets (user_id, first_day, status, changed, late, note, submitted_at, reason, decided_by, decided_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)

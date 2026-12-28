@@ -54,7 +54,7 @@ configs:
 networks:
   inside:
     # Without this, everyone who visits over IPv6 seems to come from one
-    # address, and shares one limit on signing in.
+    # address, and shares one limit on signing in. It needs Docker Engine 27.
     enable_ipv6: true
 volumes:
   db:

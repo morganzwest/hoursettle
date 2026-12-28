@@ -118,7 +118,7 @@ func (in *AgreementInput) normalise() error {
 		in.InvoicedFrom = nil
 	}
 	var err error
-	if in.InvoicedFrom, err = invoicedFrom(in.InvoicedFrom, in.Start, in.End); err != nil {
+	if in.InvoicedFrom, err = invoicedFrom(in.InvoicedFrom, in.Start); err != nil {
 		return err
 	}
 
@@ -147,15 +147,13 @@ func (in *AgreementInput) normalise() error {
 }
 
 // invoicedFrom checks the first month to invoice. It is nil if that is the
-// first month there is.
-func invoicedFrom(m *billing.Month, start billing.Date, end *billing.Date) (*billing.Month, error) {
+// first month there is. It can be after the end, if none of it is invoiced here.
+func invoicedFrom(m *billing.Month, start billing.Date) (*billing.Month, error) {
 	switch {
 	case m == nil || !m.After(start.In()):
 		return nil, nil
 	case m.Year > latestYear:
 		return nil, invalid("Check the first month to invoice. It is after %d.", latestYear)
-	case end != nil && m.After(end.In()):
-		return nil, invalid("The first month to invoice here is after the agreement ends.")
 	}
 	return m, nil
 }
@@ -177,7 +175,7 @@ func (a *App) SetInvoicedFrom(ctx context.Context, id int64, m *billing.Month) e
 		if l.lastClosed != nil {
 			return conflict("%s is closed. Reopen every closed month before you change this.", formatMonth(*l.lastClosed))
 		}
-		m, err := invoicedFrom(m, billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate))
+		m, err := invoicedFrom(m, billing.DateOf(l.row.StartDate))
 		if err != nil {
 			return err
 		}
@@ -185,6 +183,9 @@ func (a *App) SetInvoicedFrom(ctx context.Context, id int64, m *billing.Month) e
 			return err
 		}
 		l.row.InvoicedFrom = monthTime(m)
+		if err := q.PutTimeBack(ctx, store.PutTimeBackParams{AgreementID: id, InvoicedFrom: l.nextToClose().First().Time()}); err != nil {
+			return err
+		}
 		moved, err := l.placeBilled(ctx, q)
 		if err != nil {
 			return err
@@ -347,7 +348,7 @@ func stillElsewhere(ctx context.Context, q *store.Queries, in AgreementInput) (*
 	if m := monthPtr(old.Agreement.InvoicedFrom); m != nil && hasMonths(in.Kind) && (in.InvoicedFrom == nil || m.After(*in.InvoicedFrom)) {
 		in.InvoicedFrom = m
 	}
-	m, err := invoicedFrom(in.InvoicedFrom, in.Start, in.End)
+	m, err := invoicedFrom(in.InvoicedFrom, in.Start)
 	return monthTime(m), err
 }
 

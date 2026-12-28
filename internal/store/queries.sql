@@ -1067,6 +1067,12 @@ SELECT * FROM agreements WHERE replaces_id = $1;
 -- name: PullTimeBack :exec
 UPDATE time_entries SET counts_in = sqlc.arg(last_month)::date WHERE agreement_id = $1 AND counts_in > sqlc.arg(last_month)::date;
 
+-- Time that was logged late, while its month was closed for a while, does not
+-- count in a later one if that month was invoiced elsewhere.
+-- name: PutTimeBack :exec
+UPDATE time_entries SET counts_in = date_trunc('month', worked_on)::date
+WHERE agreement_id = sqlc.arg(agreement_id)::bigint AND worked_on < sqlc.arg(invoiced_from)::date AND counts_in <> date_trunc('month', worked_on)::date;
+
 -- Whoever issues the draft has to have seen it.
 -- name: RenameTopUp :exec
 WITH changed AS (UPDATE invoices SET revision = revision + 1 WHERE id = sqlc.arg(invoice_id)::bigint)

@@ -320,7 +320,7 @@ func TestOldTimeFollowsItsProject(t *testing.T) {
 func TestOldTimeWhenAnAgreementIsReplaced(t *testing.T) {
 	w := newWorld(t, "2026-12-02")
 	priya := w.admin()
-	old, project := harbour(priya, obj{"start": "2026-07-01"})
+	old, _ := harbour(priya, obj{"start": "2026-07-01"})
 	file := oldTime(priya, map[string]int{"2026-08": 14, "2026-09": 14, "2026-10": 14})
 	priya.saveFile("time", file, "billedTo=2026-10-31")
 	client := at(priya.get("/api/agreements/"+old), "clientId")
@@ -330,10 +330,36 @@ func TestOldTimeWhenAnAgreementIsReplaced(t *testing.T) {
 		"terms": obj{"from": "2026-09-01", "monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00},
 	})
 	w.expect("its own months", used(id), 1680)
-	priya.call("PUT", "/api/agreements/"+old+"/invoiced-from", obj{"month": "2026-09"}, 422)
-	w.expect("not the old one's", used(old), 0)
+	priya.call("PUT", "/api/agreements/"+old+"/invoiced-from", obj{"month": "2026-12"}, 204)
+	w.expect("the old one's", used(old), 840)
 	priya.call("DELETE", "/api/agreements/"+id, nil, 204)
 	priya.call("PUT", "/api/agreements/"+old+"/invoiced-from", obj{"month": "2026-11"}, 204)
 	w.expect("all of it", used(old), 3*840)
-	_ = project
+}
+
+// Time logged late, while its month was closed by mistake, is not charged in the
+// first month invoiced here if its own was invoiced elsewhere.
+func TestLateTimeFromAMonthInvoicedElsewhere(t *testing.T) {
+	w := newWorld(t, "2026-09-02")
+	priya := w.admin()
+	agreement, project := harbour(priya, obj{"start": "2026-07-01", "kind": "monthly"})
+	path := "/api/agreements/" + agreement
+	priya.call("POST", path+"/close", closing("2026-07", 0, -600), 200)
+	priya.add("/api/time", entry(project, "2026-07-10", 1200))
+	priya.call("POST", path+"/reopen", nil, 204)
+	priya.call("PUT", path+"/invoiced-from", obj{"month": "2026-08"}, 204)
+	item := at(priya.get("/api/month-end"), "items", 0)
+	w.expect("not in August", []any{at(item, "month"), at(item, "window", "billedMinutes"), at(item, "time")}, []any{"2026-08", 0, []obj{}})
+}
+
+// All of an agreement can have been invoiced elsewhere, such as one that has
+// been replaced since.
+func TestAnAgreementInvoicedElsewhereToItsEnd(t *testing.T) {
+	w := newWorld(t, "2026-12-20")
+	priya := w.admin()
+	agreement, _ := harbour(priya, obj{"start": "2026-07-01", "end": "2026-09-30", "kind": "monthly"})
+	w.expect("July", at(priya.get("/api/month-end"), "items", 0, "month"), "2026-07")
+	priya.call("PUT", "/api/agreements/"+agreement+"/invoiced-from", obj{"month": "2026-12"}, 204)
+	w.expect("nothing to close", at(priya.get("/api/month-end"), "items"), []obj{})
+	w.expect("it opens", at(priya.get("/api/agreements/"+agreement), "invoicedFrom"), "2026-12")
 }

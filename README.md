@@ -20,7 +20,7 @@ Clients can have a portal under your own logo. You choose what each one sees: ev
 
 ## Try it
 
-You need Docker.
+You need Docker Engine 27 or later, or a current Docker Desktop.
 
 ```sh
 git clone https://github.com/morganzwest/hoursettle.git

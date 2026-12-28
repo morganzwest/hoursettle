@@ -1,6 +1,6 @@
 # Running Hoursettle
 
-You need a computer with Docker that stays on. For use outside that computer, you also need a domain name.
+You need a computer that stays on, with Docker Engine 27 or later (`docker version` shows it) or a current Docker Desktop. For use outside that computer, you also need a domain name.
 
 ## Install it
 
