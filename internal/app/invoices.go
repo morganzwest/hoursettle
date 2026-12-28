@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,19 +29,67 @@ type InvoiceRef struct {
 	Number *int32 `json:"number"`
 }
 
-// InvoiceLine is one charge, before tax.
+// Kinds of line that a manager adds. One worked out from an agreement has none.
+const (
+	LineAdded    = "added"
+	LineDiscount = "discount"
+
+	lineCharge = "charge" // in the database
+)
+
+// InvoiceLine is one charge or discount, before tax.
 type InvoiceLine struct {
 	Description string        `json:"description"`
-	Amount      billing.Pence `json:"amountPence"`
+	Amount      billing.Pence `json:"amountPence"` // below zero for a discount
+	Kind        string        `json:"kind,omitempty"`
+	// Part is which of the invoice's parts it came from, counted from 0.
+	Part int `json:"part,omitempty"`
+	// Percent is set for a discount that is a percentage.
+	Percent int32 `json:"percentBasisPoints,omitempty"`
+	// Wanted is what a discount is meant to be, if there is not enough to take
+	// it all from.
+	Wanted billing.Pence `json:"wantedPence,omitempty"`
+}
+
+// label is the line's description, with its percentage.
+func (l InvoiceLine) label() string {
+	if l.Percent == 0 {
+		return l.Description
+	}
+	return l.Description + ", " + formatPercent(l.Percent)
+}
+
+// InvoicePart is what an invoice is for: a month of an agreement, or its fixed
+// price.
+type InvoicePart struct {
+	ID          int64          `json:"id,omitempty"`
+	AgreementID int64          `json:"agreementId,omitempty"`
+	Name        string         `json:"name"`
+	Month       *billing.Month `json:"month"`             // nil for a fixed price
+	Waiting     bool           `json:"waiting,omitempty"` // for its month to be closed again
+	Amount      billing.Pence  `json:"amountPence"`
+	Statement   *Statement     `json:"statement"`
+}
+
+func (p InvoicePart) label() string { return partLabel(p.Name, p.Month) }
+
+func partLabel(name string, m *billing.Month) string {
+	if m == nil {
+		return name
+	}
+	return name + ", " + formatMonth(*m)
 }
 
 // InvoiceSummary is an invoice as shown in a list.
 type InvoiceSummary struct {
 	InvoiceRef
-	ClientID      int64          `json:"clientId"`
-	ClientName    string         `json:"clientName"`
+	ClientID   int64  `json:"clientId"`
+	ClientName string `json:"clientName"`
+	// AgreementName names every agreement on it. Month is the one they are all
+	// for. If they differ it is nil, and each name has its month.
 	AgreementName string         `json:"agreementName"`
 	Month         *billing.Month `json:"month"`
+	Hidden        bool           `json:"hidden,omitempty"` // from the portal
 	IssuedOn      *billing.Date  `json:"issuedOn"`
 	DueOn         *billing.Date  `json:"dueOn"`
 	PaidOn        *billing.Date  `json:"paidOn"`
@@ -54,28 +104,29 @@ type InvoiceSummary struct {
 // Invoice is an invoice in full.
 type Invoice struct {
 	InvoiceRef
-	AgreementID    int64          `json:"agreementId"`
-	Month          *billing.Month `json:"month"`
-	IssuedOn       *billing.Date  `json:"issuedOn"`
-	DueOn          *billing.Date  `json:"dueOn"`
-	PaidOn         *billing.Date  `json:"paidOn"`
-	Overdue        bool           `json:"overdue"`
-	SellerName     string         `json:"sellerName"`
-	SellerAddress  string         `json:"sellerAddress"`
-	CompanyNumber  string         `json:"companyNumber"`
-	TaxNumber      string         `json:"taxNumber"`
-	PaymentDetails string         `json:"paymentDetails"`
-	BuyerName      string         `json:"buyerName"`
-	BuyerContact   string         `json:"buyerContact"`
-	BuyerAddress   string         `json:"buyerAddress"`
-	Reference      string         `json:"reference"`
-	Lines          []InvoiceLine  `json:"lines"`
-	Subtotal       billing.Pence  `json:"subtotalPence"`
-	TaxLabel       string         `json:"taxLabel"`
-	TaxRate        int32          `json:"taxRateBasisPoints"`
-	Tax            billing.Pence  `json:"taxPence"`
-	Total          billing.Pence  `json:"totalPence"`
-	Statement      *Statement     `json:"statement"`
+	Parts          []InvoicePart `json:"parts"`
+	IssuedOn       *billing.Date `json:"issuedOn"`
+	DueOn          *billing.Date `json:"dueOn"`
+	PaidOn         *billing.Date `json:"paidOn"`
+	Overdue        bool          `json:"overdue"`
+	SellerName     string        `json:"sellerName"`
+	SellerAddress  string        `json:"sellerAddress"`
+	CompanyNumber  string        `json:"companyNumber"`
+	TaxNumber      string        `json:"taxNumber"`
+	PaymentDetails string        `json:"paymentDetails"`
+	BuyerName      string        `json:"buyerName"`
+	BuyerContact   string        `json:"buyerContact"`
+	BuyerAddress   string        `json:"buyerAddress"`
+	Reference      string        `json:"reference"`
+	Lines          []InvoiceLine `json:"lines"`
+	Subtotal       billing.Pence `json:"subtotalPence"`
+	TaxLabel       string        `json:"taxLabel"`
+	TaxRate        int32         `json:"taxRateBasisPoints"`
+	Tax            billing.Pence `json:"taxPence"`
+	Total          billing.Pence `json:"totalPence"`
+	Note           string        `json:"note"`
+	// For staff only.
+	*InvoiceDesk
 }
 
 // letterhead is the part of an invoice copied from settings and the client.
@@ -93,44 +144,24 @@ func loadLetterhead(ctx context.Context, q *store.Queries, clientID int64) (lett
 	return letterhead{s, c}, err
 }
 
-func (a *App) draftInvoice(ctx context.Context, q *store.Queries, l *ledger, m *billing.Month, lines []InvoiceLine, s *Statement) (*InvoiceRef, error) {
-	h, err := loadLetterhead(ctx, q, l.row.ClientID)
+// newInvoice starts an empty draft.
+func newInvoice(ctx context.Context, q *store.Queries, clientID int64, note string, inPortal, joins bool) (int64, error) {
+	h, err := loadLetterhead(ctx, q, clientID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	statement, err := s.encode()
-	if err != nil {
-		return nil, err
-	}
-	p := store.CreateInvoiceParams{
-		ClientID: l.row.ClientID, AgreementID: l.row.ID,
+	return q.CreateInvoice(ctx, store.CreateInvoiceParams{
+		ClientID: clientID, Note: note, InPortal: inPortal, Joins: joins,
 		SellerName: h.settings.CompanyName, SellerAddress: h.settings.Address, PaymentDetails: h.settings.PaymentDetails,
 		BuyerName: h.client.Name, BuyerContact: h.client.ContactName, BuyerAddress: h.client.Address,
-		TaxLabel: h.settings.TaxLabel, TaxRateBp: h.settings.TaxRateBp, Statement: statement,
+		TaxLabel: h.settings.TaxLabel, TaxRateBp: h.settings.TaxRateBp,
 		SellerCompanyNumber: h.settings.CompanyNumber, SellerTaxNumber: h.settings.TaxNumber, BuyerReference: h.client.Reference,
-	}
-	if m != nil {
-		month := m.First().Time()
-		p.Month = &month
-	}
-	id, err := q.CreateInvoice(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	for i, line := range lines {
-		err := q.CreateInvoiceLine(ctx, store.CreateInvoiceLineParams{
-			InvoiceID: id, Position: int32(i), Description: line.Description, AmountPence: int64(line.Amount),
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return &InvoiceRef{ID: id, Status: Draft}, nil
+	})
 }
 
 // InvoiceFixedFee drafts the invoice for a fixed-price project.
-func (a *App) InvoiceFixedFee(ctx context.Context, agreementID int64) (*InvoiceRef, error) {
-	var ref *InvoiceRef
+func (a *App) InvoiceFixedFee(ctx context.Context, agreementID int64) (*Drafted, error) {
+	var ref *Drafted
 	err := a.changeAgreement(ctx, agreementID, func(q *store.Queries, l *ledger) error {
 		if l.row.Kind != Fixed {
 			return invalid("Only a fixed-price project is invoiced this way.")
@@ -141,8 +172,8 @@ func (a *App) InvoiceFixedFee(ctx context.Context, agreementID int64) (*InvoiceR
 			return conflict("This project already has an invoice.")
 		}
 		var err error
-		lines := []InvoiceLine{{l.row.Name + ", fixed price", billing.Pence(*l.row.FixedFeePence)}}
-		if ref, err = a.draftInvoice(ctx, q, l, nil, lines, nil); err != nil {
+		lines := []InvoiceLine{{Description: l.row.Name + ", fixed price", Amount: billing.Pence(*l.row.FixedFeePence)}}
+		if ref, err = a.draftCharges(ctx, q, l, nil, lines, nil); err != nil {
 			return err
 		}
 		return a.record(ctx, q, AreaBilling, "Drafted the invoice for %s", l)
@@ -153,18 +184,22 @@ func (a *App) InvoiceFixedFee(ctx context.Context, agreementID int64) (*InvoiceR
 // liveInvoice finds the invoice for an agreement's month that has not been
 // voided, or nil. A nil month means a fixed-price project.
 func (a *App) liveInvoice(ctx context.Context, q *store.Queries, agreementID int64, m *billing.Month) (*InvoiceRef, error) {
-	p := store.GetLiveInvoiceParams{AgreementID: agreementID}
-	if m != nil {
-		month := m.First().Time()
-		p.Month = &month
-	}
-	row, err := q.GetLiveInvoice(ctx, p)
+	row, err := q.GetLivePart(ctx, livePart(agreementID, m))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
 	return &InvoiceRef{row.ID, row.Status, row.Number}, nil
+}
+
+func livePart(agreementID int64, m *billing.Month) store.GetLivePartParams {
+	p := store.GetLivePartParams{AgreementID: agreementID}
+	if m != nil {
+		month := m.First().Time()
+		p.Month = &month
+	}
+	return p
 }
 
 func (a *App) overdue(status string, due *billing.Date) bool {
@@ -193,18 +228,43 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 		}
 		subtotal, due := billing.Pence(r.SubtotalPence), datePtr(r.DueOn)
 		tax := billing.Tax(subtotal, int64(rate))
-		s := InvoiceSummary{
-			InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, ClientID: r.ClientID, ClientName: r.BuyerName, AgreementName: r.AgreementName,
+		name, month := describeParts(r.Names, r.Months)
+		out = append(out, InvoiceSummary{
+			InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, ClientID: r.ClientID, ClientName: r.BuyerName,
+			AgreementName: name, Month: month, Hidden: !r.InPortal && r.Status != Void,
 			IssuedOn: datePtr(r.IssuedOn), DueOn: due, PaidOn: datePtr(r.PaidOn), Overdue: a.overdue(r.Status, due),
 			Reference: r.BuyerReference, Subtotal: subtotal, TaxRate: rate, Tax: tax, Total: subtotal + tax,
-		}
-		if r.Month != nil {
-			m := monthOf(*r.Month)
-			s.Month = &m
-		}
-		out = append(out, s)
+		})
 	}
 	return out, nil
+}
+
+// describeParts names what an invoice is for, with the month if that is the
+// same for all of it. A fixed price has none, given as the year 1.
+func describeParts(names []string, months []time.Time) (string, *billing.Month) {
+	var month *billing.Month
+	same := true
+	for _, t := range months {
+		if t.Year() == 1 {
+			continue
+		}
+		m := monthOf(t)
+		same = same && (month == nil || *month == m)
+		month = &m
+	}
+	list := []string{}
+	for i, name := range names {
+		if !same && months[i].Year() != 1 {
+			name += " " + formatMonth(monthOf(months[i]))
+		}
+		if !slices.Contains(list, name) {
+			list = append(list, name)
+		}
+	}
+	if !same {
+		month = nil
+	}
+	return joinWords(list), month
 }
 
 // Invoice returns one invoice, to anyone who may see its client's money. A
@@ -220,7 +280,12 @@ func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 	} else if !reach.seesMoney(r.ClientID) {
 		return Invoice{}, errNoInvoice
 	}
-	return a.invoice(ctx, r)
+	inv, err := a.invoice(ctx, r)
+	if err != nil {
+		return inv, err
+	}
+	inv.InvoiceDesk, err = a.desk(ctx, r)
+	return inv, err
 }
 
 var errNoInvoice = &Error{NotFound, "That invoice does not exist."}
@@ -228,16 +293,12 @@ var errNoInvoice = &Error{NotFound, "That invoice does not exist."}
 func (a *App) invoice(ctx context.Context, r store.Invoice) (Invoice, error) {
 	due := datePtr(r.DueOn)
 	inv := Invoice{
-		InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, AgreementID: r.AgreementID,
+		InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, Parts: []InvoicePart{}, Note: r.Note,
 		IssuedOn: datePtr(r.IssuedOn), DueOn: due, PaidOn: datePtr(r.PaidOn), Overdue: a.overdue(r.Status, due),
 		CompanyNumber: r.SellerCompanyNumber, TaxNumber: r.SellerTaxNumber, Reference: r.BuyerReference,
 		SellerName: r.SellerName, SellerAddress: r.SellerAddress, PaymentDetails: r.PaymentDetails,
 		BuyerName: r.BuyerName, BuyerContact: r.BuyerContact, BuyerAddress: r.BuyerAddress,
 		TaxLabel: r.TaxLabel, TaxRate: r.TaxRateBp, Lines: []InvoiceLine{},
-	}
-	if r.Month != nil {
-		m := monthOf(*r.Month)
-		inv.Month = &m
 	}
 	if r.Status == Draft {
 		h, err := loadLetterhead(ctx, a.q, r.ClientID)
@@ -249,24 +310,47 @@ func (a *App) invoice(ctx context.Context, r store.Invoice) (Invoice, error) {
 		inv.TaxLabel, inv.TaxRate = h.settings.TaxLabel, h.settings.TaxRateBp
 		inv.CompanyNumber, inv.TaxNumber, inv.Reference = h.settings.CompanyNumber, h.settings.TaxNumber, h.client.Reference
 	}
-	if r.Statement != nil {
-		if err := json.Unmarshal(r.Statement, &inv.Statement); err != nil {
-			return inv, err
-		}
+	sheet, err := loadSheet(ctx, a.q, r)
+	if err != nil {
+		return inv, err
 	}
-	lines, err := a.q.ListInvoiceLines(ctx, r.ID)
-	for _, l := range lines {
-		inv.Lines = append(inv.Lines, InvoiceLine{l.Description, billing.Pence(l.AmountPence)})
-		inv.Subtotal += billing.Pence(l.AmountPence)
+	places := map[int64]int{}
+	for i, p := range sheet.parts {
+		part := InvoicePart{ID: p.ID, AgreementID: p.AgreementID, Name: p.Name, Month: monthPtr(p.Month), Waiting: p.DraftedAt == nil}
+		if p.Statement != nil {
+			if err := json.Unmarshal(p.Statement, &part.Statement); err != nil {
+				return inv, err
+			}
+		}
+		places[p.ID] = i
+		inv.Parts = append(inv.Parts, part)
+	}
+	for _, l := range sheet.lines {
+		line := InvoiceLine{Description: l.Description, Amount: billing.Pence(l.AmountPence)}
+		if l.PartID != nil {
+			line.Part = places[*l.PartID]
+			inv.Parts[line.Part].Amount += line.Amount
+		} else {
+			line.Kind = l.Kind
+		}
+		if l.PercentBp != nil {
+			line.Percent = *l.PercentBp
+		}
+		if l.DiscountPence != nil && *l.DiscountPence > -l.AmountPence {
+			line.Wanted = billing.Pence(*l.DiscountPence)
+		}
+		inv.Lines = append(inv.Lines, line)
+		inv.Subtotal += line.Amount
 	}
 	inv.Tax = billing.Tax(inv.Subtotal, int64(inv.TaxRate))
 	inv.Total = inv.Subtotal + inv.Tax
-	return inv, err
+	return inv, nil
 }
 
 // IssueInvoice gives a draft its number and dates, and fixes its details. It
-// emails the invoice too, unless mail is nil.
-func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) error {
+// emails the invoice too, unless mail is nil. The revision is the one that
+// whoever issues it has seen.
+func (a *App) IssueInvoice(ctx context.Context, id int64, revision *int32, mail *InvoiceMail) error {
 	if mail != nil {
 		if err := mail.check(); err != nil {
 			return err
@@ -274,13 +358,14 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 		defer a.wake()
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
-		inv, err := q.LockInvoice(ctx, id)
+		sheet, err := lockDraft(ctx, q, id, revision)
 		if err != nil {
-			return missing(err, "invoice")
+			return err
 		}
-		if inv.Status != Draft {
-			return conflict("This invoice has already been issued.")
+		if problem := sheet.problem(); problem != "" {
+			return conflict("%s", problem)
 		}
+		inv := sheet.row
 		h, err := loadLetterhead(ctx, q, inv.ClientID)
 		if err != nil {
 			return err
@@ -305,6 +390,12 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 		if err != nil {
 			return err
 		}
+		if sheet.subtotal() == 0 {
+			// There is nothing to wait for.
+			if err := q.SetInvoiceStatus(ctx, store.SetInvoiceStatusParams{ID: id, Status: Paid, PaidOn: timePtr(&issued)}); err != nil {
+				return err
+			}
+		}
 		if err := a.record(ctx, q, AreaBilling, "Issued invoice %04d to %s", number, h.client.Name); err != nil || mail == nil {
 			return err
 		}
@@ -320,10 +411,21 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		if err != nil {
 			return missing(err, "invoice")
 		}
+		sheet, err := loadSheet(ctx, q, inv)
+		if err != nil {
+			return err
+		}
+		free := sheet.subtotal() == 0 // so it was paid from the start
 		switch [2]string{inv.Status, status} {
-		case [2]string{Issued, Paid}, [2]string{Issued, Void}, [2]string{Paid, Issued}:
+		case [2]string{Issued, Paid}, [2]string{Issued, Void}:
+		case [2]string{Paid, Issued}:
+			if free {
+				return conflict("There is nothing to pay on this invoice.")
+			}
 		default:
-			return conflict("A %s invoice cannot be marked %s.", inv.Status, status)
+			if !free || inv.Status != Paid || status != Void {
+				return conflict("A %s invoice cannot be marked %s.", inv.Status, status)
+			}
 		}
 		p, summary := store.SetInvoiceStatusParams{ID: id, Status: status}, "Marked invoice %04d to %s as not paid"
 		switch status {
@@ -335,6 +437,11 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		}
 		if err := q.SetInvoiceStatus(ctx, p); err != nil {
 			return err
+		}
+		if status == Void {
+			if err := q.ReleaseParts(ctx, id); err != nil {
+				return err
+			}
 		}
 		if status == Issued {
 			// Give them a day to see that it is owed after all.

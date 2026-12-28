@@ -68,12 +68,12 @@ function outcome(i: MonthEndItem): string {
 }
 
 const { busy, error, run } = useAction()
-const done = ref<{ text: string; invoice: InvoiceRef | null } | null>(null)
+const done = ref<{ text: string; invoice: (InvoiceRef & { joined?: boolean }) | null } | null>(null)
 
 const close = (i: MonthEndItem) =>
   run(async () => {
     const { invoice } = await api
-      .post<{ invoice: InvoiceRef | null }>(`/agreements/${i.agreement.id}/close`, {
+      .post<{ invoice: (InvoiceRef & { joined?: boolean }) | null }>(`/agreements/${i.agreement.id}/close`, {
         month: i.month,
         usedMinutes: i.line.usedMinutes,
         balanceMinutes: i.window.balanceMinutes,
@@ -84,7 +84,7 @@ const close = (i: MonthEndItem) =>
         await reload()
         throw e
       })
-    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed.`, invoice }
+    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.`, invoice }
     open.value = null
     reset()
     await reload()
@@ -121,6 +121,7 @@ const close = (i: MonthEndItem) =>
         <div class="justify-self-end">
           <template v-if="i.closed">
             <Button v-if="i.invoice" variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${i.invoice.id}`">{{ i.invoice.number ? invoiceNumber(i.invoice.number) : 'Draft' }}</RouterLink></Button>
+            <Button v-else-if="i.voided" variant="ghost" size="sm" class="text-destructive" as-child><RouterLink :to="`/invoices/${i.voided.id}`">Not invoiced</RouterLink></Button>
             <Badge v-else variant="secondary">Closed</Badge>
           </template>
           <Button v-else variant="outline" size="sm" :aria-expanded="open === i.agreement.id" @click="toggle(i)">

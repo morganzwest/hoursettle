@@ -14,12 +14,12 @@ const props = defineProps<{ client?: Client }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ saved: [id: number] }>()
 
-const form = reactive({ name: '', contactName: '', contactEmail: '', address: '', active: true, reference: '', paymentDays: '' as string | number, invoiceEmail: '', reminders: true })
+const form = reactive({ name: '', contactName: '', contactEmail: '', address: '', active: true, reference: '', paymentDays: '' as string | number, invoiceEmail: '', reminders: true, combineInvoices: false })
 const { busy, error, run } = useAction()
 watch(open, (now) => {
   if (!now) return
-  const { name = '', contactName = '', contactEmail = '', address = '', active = true, reference = '', paymentDays, invoiceEmail = '', remindersPaused } = props.client ?? {}
-  Object.assign(form, { name, contactName, contactEmail, address, active, reference, paymentDays: paymentDays ?? '', invoiceEmail, reminders: !remindersPaused })
+  const { name = '', contactName = '', contactEmail = '', address = '', active = true, reference = '', paymentDays, invoiceEmail = '', remindersPaused, combineInvoices = false } = props.client ?? {}
+  Object.assign(form, { name, contactName, contactEmail, address, active, reference, paymentDays: paymentDays ?? '', invoiceEmail, reminders: !remindersPaused, combineInvoices })
   error.value = ''
 }, { immediate: true })
 
@@ -49,6 +49,7 @@ const save = () =>
         <TextField v-model="form.reference" label="Reference" hint="A purchase order, for their invoices." maxlength="60" />
         <TextField v-model="form.paymentDays" label="Days to pay" hint="Leave empty for your usual." type="number" min="0" max="365" />
       </div>
+      <SwitchField v-model="form.combineInvoices" label="One invoice for everything" hint="New charges go on one draft until you issue it." />
       <SwitchField v-if="client && session?.reminders" v-model="form.reminders" label="Late payment reminders" hint="Turn this off to pause them for this client." />
       <SwitchField v-if="client" v-model="form.active" label="Current client" hint="Turn this off to archive them." />
       <ErrorNote :message="error" />

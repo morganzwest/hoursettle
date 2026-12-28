@@ -48,6 +48,7 @@ var scopes = map[string][]string{
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
 		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",
 		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
+		"PUT /api/invoices/{id}/draft", "POST /api/invoices/{id}/combine", "POST /api/invoices/{id}/move-out", "POST /api/invoices/{id}/redraft", "PUT /api/invoices/{id}/options",
 		"GET /api/invoices/{id}/email", "POST /api/invoices/{id}/email", "PUT /api/invoices/{id}/reminders", "GET /api/email-status",
 	},
 	"admin": {
@@ -171,7 +172,7 @@ func TestTeamsSeeTheirOwnClients(t *testing.T) {
 	other := priya.add("/api/clients", obj{"name": "Northfold"})
 	sam.add("/api/time", entry(project, "2026-01-05", 540))
 	invoice := str(at(priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-01", 540, -60), 200), "invoice", "id"))
-	priya.call("POST", "/api/invoices/"+invoice+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
 
 	// Nothing until the client is given to a team.
 	w.expect("clients", maya.get("/api/clients"), []obj{})

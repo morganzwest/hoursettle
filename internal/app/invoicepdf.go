@@ -99,20 +99,61 @@ func (a *App) invoicePDF(ctx context.Context, inv Invoice) ([]byte, error) {
 		out.Details = append(out.Details, "Company number "+inv.CompanyNumber)
 	}
 	out.Address = append(addressLines(inv.BuyerContact), addressLines(inv.BuyerAddress)...)
-	for _, l := range inv.Lines {
-		out.Lines = append(out.Lines, invoicepdf.Row{Label: l.Description, Amount: formatPence(l.Amount)})
-	}
+	out.Lines, out.Note = inv.rows(), inv.Note
 	if inv.TaxRate != 0 {
-		rate := strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", float64(inv.TaxRate)/100), "0"), ".")
 		out.Sums = []invoicepdf.Row{
 			{Label: "Total before " + inv.TaxLabel, Amount: formatPence(inv.Subtotal)},
-			{Label: inv.TaxLabel + " at " + rate + "%", Amount: formatPence(inv.Tax)},
+			{Label: inv.TaxLabel + " at " + formatPercent(inv.TaxRate), Amount: formatPence(inv.Tax)},
 		}
 	}
-	if inv.Statement != nil {
-		out.Hours = append(out.Hours, statementHours(inv.Statement))
+	for _, p := range inv.Parts {
+		if p.Statement == nil {
+			continue
+		}
+		hours := statementHours(p.Statement)
+		if len(inv.Parts) > 1 {
+			hours.Heading = p.label() + ": " + strings.ToLower(hours.Heading[:1]) + hours.Heading[1:]
+		}
+		out.Hours = append(out.Hours, hours)
 	}
 	return invoicepdf.Write(out)
+}
+
+// rows lays out the lines as on screen. If the invoice has several parts, each
+// month's lines are under a heading with what they came to.
+func (inv Invoice) rows() []invoicepdf.Row {
+	var out []invoicepdf.Row
+	var charges billing.Pence
+	charged, headed, discounts := 0, -1, false
+	for i, l := range inv.Lines {
+		row := invoicepdf.Row{Label: l.label(), Amount: formatPence(l.Amount)}
+		switch l.Kind {
+		case "":
+			part := inv.Parts[l.Part]
+			if row.Indent = len(inv.Parts) > 1 && part.Month != nil; row.Indent && headed != l.Part {
+				heading := invoicepdf.Row{Label: part.label(), Bold: true}
+				if i+1 < len(inv.Lines) && inv.Lines[i+1].Kind == "" && inv.Lines[i+1].Part == l.Part {
+					heading.Amount = formatPence(part.Amount)
+				}
+				headed, out = l.Part, append(out, heading)
+			}
+		case LineDiscount:
+			if !discounts && charged > 1 {
+				out = append(out, invoicepdf.Row{Label: "Charges", Amount: formatPence(charges), Bold: true})
+			}
+			discounts = true
+		}
+		if l.Kind != LineDiscount {
+			charges, charged = charges+l.Amount, charged+1
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// formatPercent writes basis points as 20% or 12.5%.
+func formatPercent(basisPoints int32) string {
+	return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", float64(basisPoints)/100), "0"), ".") + "%"
 }
 
 // cachedLogo is the logo made ready to print, which is slow for a large one.

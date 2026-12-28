@@ -58,7 +58,7 @@ func TestExport(t *testing.T) {
 	invoice := ""
 	for _, c := range []obj{closing("2026-01", 540, -60), closing("2026-02", 900, 240), closing("2026-03", 480, 120)} {
 		invoice = str(at(priya.call("POST", "/api/agreements/"+agreement+"/close", c, 200), "invoice", "id"))
-		priya.call("POST", "/api/invoices/"+invoice+"/issue", nil, 204)
+		priya.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
 	}
 	priya.call("PUT", "/api/invoices/"+invoice+"/status", obj{"status": "paid"}, 204)
 

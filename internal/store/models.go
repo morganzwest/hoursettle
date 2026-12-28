@@ -80,6 +80,7 @@ type Client struct {
 	InvoiceEmail    string
 	RemindersPaused bool
 	RemindersFrom   *time.Time
+	CombineInvoices bool
 }
 
 type ClientPortal struct {
@@ -169,8 +170,6 @@ type Identity struct {
 type Invoice struct {
 	ID                  int64
 	ClientID            int64
-	AgreementID         int64
-	Month               *time.Time
 	Status              string
 	Number              *int32
 	IssuedOn            *time.Time
@@ -183,7 +182,6 @@ type Invoice struct {
 	BuyerAddress        string
 	TaxLabel            string
 	TaxRateBp           int32
-	Statement           []byte
 	CreatedAt           time.Time
 	SellerCompanyNumber string
 	SellerTaxNumber     string
@@ -191,13 +189,34 @@ type Invoice struct {
 	PaidOn              *time.Time
 	RemindersStopped    bool
 	RemindersFrom       *time.Time
+	Note                string
+	InPortal            bool
+	Joins               bool
+	Revision            int32
 }
 
 type InvoiceLine struct {
+	InvoiceID     int64
+	Position      int32
+	Description   string
+	AmountPence   int64
+	PartID        *int64
+	Kind          string
+	PercentBp     *int32
+	DiscountPence *int64
+	ID            int64
+}
+
+type InvoicePart struct {
+	ID          int64
 	InvoiceID   int64
 	Position    int32
-	Description string
-	AmountPence int64
+	AgreementID int64
+	Name        string
+	Month       *time.Time
+	Statement   []byte
+	DraftedAt   *time.Time
+	Live        bool
 }
 
 type InvoiceReminder struct {

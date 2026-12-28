@@ -157,7 +157,7 @@ func TestPortalShowsOnlyWhatIsChosen(t *testing.T) {
 	ana.call("GET", "/api/portal/time?month=January", nil, 400)
 
 	// Issued, it appears for them and nobody else.
-	priya.call("POST", "/api/invoices/"+january+"/issue", nil, 204)
+	priya.call("POST", "/api/invoices/"+january+"/issue", obj{"revision": 0}, 204)
 	w.expect("unpaid", at(ana.get("/api/portal/home"), "unpaidPence"), 1000_00)
 	w.expect("invoice", at(ana.get("/api/portal/invoices/"+january), "totalPence"), 1000_00)
 	joe.call("GET", "/api/portal/invoices/"+january, nil, 404)

@@ -22,6 +22,9 @@ const held = (list: SentEmail[]) => {
   return e ? ` ${e.problem} The next try is ${moment(e.nextAt!)}.` : ''
 }
 
+/** The portal's switch is in the same box. */
+const portal = computed(() => props.invoice.status !== 'void' && (props.invoice.portalOn || !props.invoice.inPortal))
+
 const { busy, error, run } = useAction()
 const reminder = computed(() => props.emails.reminder)
 const client = computed(() => props.invoice.buyerName)
@@ -40,7 +43,7 @@ const toggle = () => run(async () => { await api.put(`/invoices/${props.invoice.
 </script>
 
 <template>
-  <div v-if="reached.length || reminded.length || waiting.length || failed || next" class="mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden">
+  <div v-if="reached.length || reminded.length || waiting.length || failed || next || portal" class="mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden">
     <p v-for="s in waiting" :key="s.at" role="status">{{ s.kind === 'reminder' ? 'A reminder is on its way' : 'On its way' }} to <span class="font-medium break-words">{{ to(s.waiting) }}</span>.{{ held(s.waiting) }}</p>
     <div v-if="failed" class="flex flex-wrap items-center justify-between gap-2">
       <p class="text-destructive">{{ failed.kind === 'reminder' ? 'The reminder did not reach' : 'Not emailed to' }} {{ to(failed.failed) }}. {{ failed.failed[0]!.problem }}</p>
@@ -52,6 +55,7 @@ const toggle = () => run(async () => { await api.put(`/invoices/${props.invoice.
       <p class="text-muted-foreground">{{ next }}</p>
       <Button v-if="stopped || reminder?.state === 'next'" variant="outline" size="sm" :aria-disabled="busy" @click="toggle">{{ stopped ? 'Start reminders' : 'Stop reminders' }}</Button>
     </div>
+    <slot />
     <ErrorNote :message="error" />
   </div>
 </template>

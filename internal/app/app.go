@@ -184,6 +184,14 @@ func datePtr(t *time.Time) *billing.Date {
 	return &d
 }
 
+func monthPtr(t *time.Time) *billing.Month {
+	if t == nil {
+		return nil
+	}
+	m := monthOf(*t)
+	return &m
+}
+
 func timePtr(d *billing.Date) *time.Time {
 	if d == nil {
 		return nil

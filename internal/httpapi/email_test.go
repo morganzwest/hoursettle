@@ -74,7 +74,7 @@ func (p *person) issued(client obj) (id, invoice string) {
 		}
 	}
 	invoice = str(at(p.call("POST", "/api/agreements/"+agreement+"/invoice", nil, 200), "invoice", "id"))
-	p.call("POST", "/api/invoices/"+invoice+"/issue", nil, 204)
+	p.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
 	return id, invoice
 }
 
@@ -386,12 +386,12 @@ func TestIssueAndEmail(t *testing.T) {
 		}
 	}
 	draft := "/api/invoices/" + str(at(priya.call("POST", "/api/agreements/"+agreement+"/invoice", nil, 200), "invoice", "id"))
-	mail := obj{"email": obj{"to": []string{"ruth@harbour.example"}, "message": "Here it is."}}
+	mail := obj{"revision": 0, "email": obj{"to": []string{"ruth@harbour.example"}, "message": "Here it is."}}
 
 	// If it cannot be emailed, it is not issued either.
 	priya.call("POST", draft+"/issue", mail, 409)
 	smtp := priya.mail(nil)
-	priya.call("POST", draft+"/issue", obj{"email": obj{"to": []string{"?"}, "message": "Here it is."}}, 422)
+	priya.call("POST", draft+"/issue", obj{"revision": 0, "email": obj{"to": []string{"?"}, "message": "Here it is."}}, 422)
 	priya.call("POST", draft+"/email", mail["email"], 409)
 	priya.call("GET", draft+"/pdf", nil, 409)
 	w.expect("still a draft", at(priya.get(draft), "status"), "draft")
