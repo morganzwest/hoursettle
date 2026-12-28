@@ -78,13 +78,14 @@ func (l *ledger) empty(windows []billing.Window) *EmptyMonths {
 	var out *EmptyMonths
 	last := windows[len(windows)-1]
 	from := l.settlesFrom(last)
+	carries := l.row.CarryUnused && (l.row.EndDate == nil || monthOf(*l.row.EndDate).After(last.Last))
 	for _, w := range windows {
 		for _, m := range w.Months {
 			if m.Month.Before(from) || !l.agreement().Elsewhere(m.Month) || m.Used > 0 || m.Allowed == 0 {
 				continue
 			}
 			if out == nil {
-				out = &EmptyMonths{Now: last.Settled, Later: !last.Settled || l.row.CarryUnused}
+				out = &EmptyMonths{Now: last.Settled, Later: !last.Settled || carries}
 			}
 			out.Months = append(out.Months, m.Month)
 			out.Allowed += m.Allowed

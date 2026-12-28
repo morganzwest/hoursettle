@@ -1073,6 +1073,19 @@ UPDATE time_entries SET counts_in = sqlc.arg(last_month)::date WHERE agreement_i
 UPDATE time_entries SET counts_in = date_trunc('month', worked_on)::date
 WHERE agreement_id = sqlc.arg(agreement_id)::bigint AND worked_on < sqlc.arg(invoiced_from)::date AND counts_in <> date_trunc('month', worked_on)::date;
 
+-- The projects whose time was imported as already billed and counts towards an
+-- agreement. They may have moved to others since, which could take it over.
+-- name: ShareProjectsOfBilled :many
+SELECT id, agreement_id FROM projects
+WHERE id IN (SELECT t.project_id FROM time_entries t WHERE t.billed_before AND t.agreement_id = sqlc.arg(agreement_id)::bigint)
+ORDER BY id FOR SHARE;
+
+-- For the agreement that replaces another, which its projects move to.
+-- name: FreeBilledTime :execrows
+UPDATE time_entries t SET agreement_id = NULL, counts_in = date_trunc('month', t.worked_on)::date
+WHERE t.billed_before AND t.agreement_id = sqlc.arg(agreement_id)::bigint AND t.worked_on > sqlc.arg(last_day)::date
+  AND t.project_id IN (SELECT p.id FROM projects p WHERE p.agreement_id = sqlc.arg(agreement_id)::bigint);
+
 -- Whoever issues the draft has to have seen it.
 -- name: RenameTopUp :exec
 WITH changed AS (UPDATE invoices SET revision = revision + 1 WHERE id = sqlc.arg(invoice_id)::bigint)

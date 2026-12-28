@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -362,4 +363,186 @@ func TestAnAgreementInvoicedElsewhereToItsEnd(t *testing.T) {
 	priya.call("PUT", "/api/agreements/"+agreement+"/invoiced-from", obj{"month": "2026-12"}, 204)
 	w.expect("nothing to close", at(priya.get("/api/month-end"), "items"), []obj{})
 	w.expect("it opens", at(priya.get("/api/agreements/"+agreement), "invoicedFrom"), "2026-12")
+}
+
+// moving is a client with hours that were already billed, and what changes its
+// agreements.
+type moving struct {
+	p               *person
+	client, project string
+}
+
+func newMoving(p *person) *moving {
+	client := p.add("/api/clients", obj{"name": "Harbour"})
+	return &moving{p, client, p.add("/api/projects", obj{"name": "Website", "clientId": json.RawMessage(client)})}
+}
+
+func (m *moving) agreement(name string, more obj) string {
+	in := obj{
+		"clientId": json.RawMessage(m.client), "name": name, "kind": "averaged", "windowMonths": 3, "billOverage": true, "start": "2026-09-01", "invoicedFrom": "2026-11",
+		"terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00},
+	}
+	maps.Copy(in, more)
+	return m.p.add("/api/agreements", in)
+}
+
+func (m *moving) to(id string) {
+	m.p.call("PUT", "/api/projects/"+m.project, obj{"name": "Website", "clientId": json.RawMessage(m.client), "agreementId": json.RawMessage(id), "active": true, "memberIds": []int{}}, 204)
+}
+
+func (m *moving) used(id string) any { return at(m.p.get("/api/agreements/"+id), "usedMinutes") }
+
+// Hours that one agreement lets go of are taken over by the one that their
+// project has now.
+func TestOldTimeThatAnAgreementLetsGoOf(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	m := newMoving(priya)
+	wrong := m.agreement("Wrong", nil)
+	m.to(wrong)
+	priya.saveFile("time", oldTime(priya, map[string]int{"2026-09": 14, "2026-10": 14}), "billedTo=2026-10-31")
+	w.expect("they count", m.used(wrong), 1680)
+	right := m.agreement("Right", nil)
+	m.to(right)
+	w.expect("still where they were", []any{m.used(wrong), m.used(right)}, []any{1680, 0})
+
+	priya.call("PUT", "/api/agreements/"+wrong+"/invoiced-from", obj{"month": "2026-10"}, 204)
+	w.expect("October moves", []any{m.used(wrong), m.used(right)}, []any{840, 840})
+	priya.call("DELETE", "/api/agreements/"+wrong, nil, 204)
+	w.expect("and September", m.used(right), 1680)
+	priya.call("PUT", "/api/agreements/999/invoiced-from", obj{"month": "2026-10"}, 404)
+	priya.call("DELETE", "/api/agreements/999", nil, 404)
+}
+
+// Replacing an agreement from a date in the past takes along hours that count in
+// it only because they were billed elsewhere.
+func TestReplacingFromBeforeOldTime(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	m := newMoving(priya)
+	a := m.agreement("A", nil)
+	m.to(a)
+	priya.saveFile("time", oldTime(priya, map[string]int{"2026-09": 14, "2026-10": 14}), "billedTo=2026-10-31")
+	refused := priya.call("PUT", "/api/agreements/"+a+"/end", obj{"end": "2026-09-30"}, 409)
+	w.expect("not by itself", at(refused, "error"), "Time has been logged up to 2 October 2026. Move it, or choose a later date.")
+	b := m.agreement("B", obj{"start": "2026-10-01", "invoicedFrom": nil, "replaces": json.RawMessage(a)})
+	w.expect("each has its days", []any{m.used(a), m.used(b)}, []any{840, 840})
+	c := m.agreement("C", obj{"start": "2026-11-01", "invoicedFrom": nil, "replaces": json.RawMessage(b)})
+	w.expect("all three", []any{m.used(a), m.used(b), m.used(c)}, []any{840, 840, 0})
+}
+
+// An agreement in the middle of a chain gets its days too, whichever of them is
+// chosen for a project.
+func TestOldTimeAcrossAChainOfAgreements(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	m := newMoving(priya)
+	priya.saveFile("time", oldTime(priya, map[string]int{"2026-09": 14, "2026-10": 14}), "billedTo=2026-10-31")
+	a := m.agreement("A", nil)
+	b := m.agreement("B", obj{"start": "2026-10-01", "replaces": json.RawMessage(a)})
+	c := m.agreement("C", obj{"start": "2026-11-01", "invoicedFrom": nil, "replaces": json.RawMessage(b)})
+	m.to(a)
+	w.expect("all three", []any{m.used(a), m.used(b), m.used(c)}, []any{840, 840, 0})
+}
+
+// That all of an agreement was invoiced elsewhere says nothing about the rest of
+// the month it ended in.
+func TestReplacingOneThatEndedPartwayThroughAMonth(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	m := newMoving(priya)
+	a := m.agreement("A", obj{"end": "2026-09-15", "invoicedFrom": "2026-10"})
+	b := m.agreement("B", obj{"start": "2026-09-16", "invoicedFrom": nil, "replaces": json.RawMessage(a)})
+	w.expect("from its start", at(priya.get("/api/agreements/"+b), "invoicedFrom"), nil)
+}
+
+// Whatever the order, hours that were already billed count if their project's
+// agreement for that day has them in a month that was invoiced elsewhere, and
+// never in a month that is charged for here.
+func TestOldTimeInAnyOrder(t *testing.T) {
+	w := newWorld(t, "2026-12-02")
+	priya := w.admin()
+	const wrong = `
+WITH RECURSIVE chain AS (
+    SELECT p.id AS project, a.* FROM projects p JOIN agreements a ON a.id = p.agreement_id
+    UNION ALL
+    SELECT c.project, a.* FROM chain c JOIN agreements a ON a.id = c.replaces_id
+)
+SELECT (SELECT count(*) FROM time_entries t JOIN chain c ON c.project = t.project_id
+        WHERE t.billed_before AND t.agreement_id IS NULL AND t.worked_on >= c.start_date AND (c.end_date IS NULL OR t.worked_on <= c.end_date)
+          AND t.worked_on < c.invoiced_from AND NOT EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = c.id)),
+    (SELECT count(*) FROM time_entries t JOIN agreements a ON a.id = t.agreement_id
+        WHERE t.billed_before AND t.worked_on >= coalesce(a.invoiced_from, a.start_date))`
+	for seed := uint64(4); seed < 8; seed++ {
+		r := rand.New(rand.NewPCG(seed, 1))
+		m := newMoving(priya)
+		priya.call("PUT", "/api/clients/"+m.client, obj{"name": fmt.Sprint("Harbour ", seed), "active": true}, 204)
+		log := []string{}
+		do := func(method, path string, body obj) bool {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := priya.status(method, path, string(raw))
+			log = append(log, fmt.Sprint(status, " ", method, " ", path, " ", string(raw)))
+			if status >= 500 {
+				t.Fatalf("seed %d: %s", seed, strings.Join(log, "\n"))
+			}
+			return status < 300
+		}
+		month := func(from, to int) string { return fmt.Sprintf("2026-%02d", from+r.IntN(to-from+1)) }
+		for step := range 40 {
+			ids := []string{}
+			for _, a := range at(priya.get("/api/clients/"+m.client), "agreementList").([]any) {
+				ids = append(ids, str(at(a, "id")))
+			}
+			a := "0"
+			if len(ids) > 0 {
+				a = ids[r.IntN(len(ids))]
+			}
+			switch n := r.IntN(20); {
+			case step%20 == 0: // there is a limit on imports
+				file := strings.ReplaceAll(oldTime(priya, map[string]int{"2026-07": 2, "2026-08": 3, "2026-09": 4, "2026-10": 5, "2026-11": 6}), ",Harbour,", fmt.Sprintf(",Harbour %d,", seed))
+				priya.saveFile("time", strings.ReplaceAll(file, ",Work", fmt.Sprint(",Work ", step)), "billedTo="+month(9, 11)+"-28&notBillable=true")
+				log = append(log, "imported")
+			case step < 4 || n < 5:
+				in := obj{
+					"clientId": json.RawMessage(m.client), "name": fmt.Sprint("A", step), "kind": []string{"monthly", "averaged", "rollover", "payg"}[r.IntN(4)], "windowMonths": 3, "billOverage": true,
+					"start": month(7, 10) + "-01", "terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00},
+				}
+				if r.IntN(3) > 0 {
+					in["invoicedFrom"] = month(8, 12)
+				}
+				if step > 1 && r.IntN(2) == 0 {
+					in["replaces"] = json.RawMessage(a)
+				}
+				do("POST", "/api/agreements", in)
+			case n < 10:
+				do("PUT", "/api/projects/"+m.project, obj{"name": "Website", "clientId": json.RawMessage(m.client), "agreementId": json.RawMessage(a), "active": true, "memberIds": []int{}})
+			case n < 13:
+				do("PUT", "/api/agreements/"+a+"/invoiced-from", obj{"month": month(7, 12)})
+			case n < 15:
+				do("DELETE", "/api/agreements/"+a, obj{})
+			case n < 16:
+				do("PUT", "/api/agreements/"+a+"/end", obj{"end": month(8, 12) + "-28"})
+			case n < 17:
+				do("PUT", "/api/agreements/"+a+"/end", obj{"end": nil})
+			case n < 18:
+				for _, i := range at(priya.get("/api/month-end"), "items").([]any) {
+					if id := str(at(i, "agreement", "id")); id == a && at(i, "closed") != true {
+						do("POST", "/api/agreements/"+id+"/close", obj{"month": at(i, "month"), "usedMinutes": at(i, "usedMinutes"), "balanceMinutes": at(i, "window", "balanceMinutes")})
+					}
+				}
+			default:
+				do("POST", "/api/agreements/"+a+"/reopen", obj{})
+			}
+			var lost, twice int
+			if err := w.pool.QueryRow(t.Context(), wrong).Scan(&lost, &twice); err != nil {
+				t.Fatal(err)
+			}
+			if lost+twice > 0 {
+				t.Fatalf("seed %d: %d hours lost and %d charged after\n%s", seed, lost, twice, strings.Join(log, "\n"))
+			}
+		}
+	}
 }

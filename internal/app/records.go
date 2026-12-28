@@ -304,7 +304,14 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 			}
 			if id != 0 && !equalPtr(current.AgreementID, p.AgreementID) {
 				// Its old time can be for the ones before, which come first.
-				if before, err = withReplaced(ctx, q, map[int64]bool{*p.AgreementID: true}); err != nil {
+				last := *p.AgreementID
+				for next, err := q.ReplacementOf(ctx, &last); !noRows(err); next, err = q.ReplacementOf(ctx, &last) {
+					if err != nil {
+						return err
+					}
+					last = next.ID
+				}
+				if before, err = withReplaced(ctx, q, map[int64]bool{last: true}); err != nil {
 					return err
 				}
 				if _, err := q.LockAgreements(ctx, before); err != nil {

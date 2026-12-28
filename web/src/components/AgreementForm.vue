@@ -5,7 +5,7 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, useAction } from '../api'
-import { addDays, lastsUntil, longDate, longMonth, money, parseMoney, parseTime, today, words } from '../format'
+import { addDays, addMonths, lastsUntil, longDate, longMonth, money, parseMoney, parseTime, today, words } from '../format'
 import type { Ending, OtherTerms } from '../types'
 import AppSelect from './AppSelect.vue'
 import DatePicker from './DatePicker.vue'
@@ -61,6 +61,12 @@ watch(lastDay, async (on) => {
   const answer = await api.get<Ending>(`/agreements/${props.replaces.id}/ending?on=${on}`).catch(() => undefined) // saving says what is wrong with it
   if (mine === asked) ending.value = answer
 }, { immediate: true })
+/** The first month to invoice that it takes from the old one, unless that only says that none of the old one is. */
+const inherited = computed(() => {
+  const { invoicedFrom: month, end } = props.replaces ?? {}
+  if (!month || month <= form.start.slice(0, 7) || (end && addMonths(end.slice(0, 7) + '-01', 1).startsWith(month))) return ''
+  return longMonth(month)
+})
 const settling = computed(() => {
   const e = ending.value
   if (!e) return ''
@@ -119,7 +125,7 @@ const submit = () =>
     <p v-if="replaces" class="rounded-lg bg-muted/60 px-3 py-2">
       <template v-if="over">{{ replaces.name }} {{ replaces.end! < today() ? 'ended' : 'ends' }} on {{ longDate(replaces.end!) }}. Its projects move to this one.{{ replaces.end! < lastDay ? ' Work between the two is covered by neither, so it cannot be billable.' : '' }}</template>
       <template v-else>{{ replaces.name }} ends on {{ longDate(lastDay) }}, and its projects move to this one. Time worked up to then still counts in it. {{ settling }}{{ replaces.asked ? ' If that cuts short the period the client was asked about, the request for extra hours is withdrawn.' : '' }}</template>
-      <template v-if="!prepaid && replaces.invoicedFrom && replaces.invoicedFrom > form.start.slice(0, 7)">{{ ` Months before ${longMonth(replaces.invoicedFrom)} were invoiced elsewhere, and are not invoiced under this one either.` }}</template>
+      <template v-if="!prepaid && inherited">{{ ` Months before ${inherited} were invoiced elsewhere, and are not invoiced under this one either.` }}</template>
     </p>
     <p class="text-xs text-muted-foreground">
       <template v-if="prepaid">{{ parseMoney(form.price) === 0 ? '' : 'This drafts the invoice for the first hours. ' }}You can top up at any time.</template>

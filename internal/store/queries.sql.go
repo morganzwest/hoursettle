@@ -2555,6 +2555,26 @@ func (q *Queries) ForgetWaiver(ctx context.Context, arg ForgetWaiverParams) erro
 	return err
 }
 
+const freeBilledTime = `-- name: FreeBilledTime :execrows
+UPDATE time_entries t SET agreement_id = NULL, counts_in = date_trunc('month', t.worked_on)::date
+WHERE t.billed_before AND t.agreement_id = $1::bigint AND t.worked_on > $2::date
+  AND t.project_id IN (SELECT p.id FROM projects p WHERE p.agreement_id = $1::bigint)
+`
+
+type FreeBilledTimeParams struct {
+	AgreementID int64
+	LastDay     time.Time
+}
+
+// For the agreement that replaces another, which its projects move to.
+func (q *Queries) FreeBilledTime(ctx context.Context, arg FreeBilledTimeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, freeBilledTime, arg.AgreementID, arg.LastDay)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getAccounting = `-- name: GetAccounting :one
 
 SELECT only_row, provider, client_id, client_secret, sandbox, connection, book_id, remote_id, access_token, access_until, refresh_token, signed_out, checked_at, next_check_at, problem, retry_at FROM accounting
@@ -9621,6 +9641,39 @@ func (q *Queries) ShareProjects(ctx context.Context) ([]int64, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const shareProjectsOfBilled = `-- name: ShareProjectsOfBilled :many
+SELECT id, agreement_id FROM projects
+WHERE id IN (SELECT t.project_id FROM time_entries t WHERE t.billed_before AND t.agreement_id = $1::bigint)
+ORDER BY id FOR SHARE
+`
+
+type ShareProjectsOfBilledRow struct {
+	ID          int64
+	AgreementID *int64
+}
+
+// The projects whose time was imported as already billed and counts towards an
+// agreement. They may have moved to others since, which could take it over.
+func (q *Queries) ShareProjectsOfBilled(ctx context.Context, agreementID int64) ([]ShareProjectsOfBilledRow, error) {
+	rows, err := q.db.Query(ctx, shareProjectsOfBilled, agreementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ShareProjectsOfBilledRow{}
+	for rows.Next() {
+		var i ShareProjectsOfBilledRow
+		if err := rows.Scan(&i.ID, &i.AgreementID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
