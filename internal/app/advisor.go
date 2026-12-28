@@ -198,6 +198,9 @@ func (l *ledger) lastPeriod(from, last billing.Month) *billing.Month {
 // charged compares what closed periods were charged with what the terms come
 // to. It is nil if that is the same.
 func (a *App) charged(ctx context.Context, l *ledger, from, to billing.Month) (*ReplayCharged, error) {
+	if l.agreement().Elsewhere(from) {
+		return nil, nil // nobody here knows
+	}
 	agreed, err := billing.Replay(l.agreement(), l.used, from, to)
 	if err != nil {
 		return nil, err

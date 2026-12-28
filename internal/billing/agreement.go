@@ -79,6 +79,17 @@ type Agreement struct {
 
 	// Extras are the hours over that the client agreed to, oldest first.
 	Extras []Extra
+
+	// InvoicedFrom is the first month that is charged for here. Those before
+	// it were invoiced somewhere else: their hours count, and nothing is
+	// charged for them. A window that began before it and ends after settles as
+	// usual, because what it comes to is only known at its end.
+	InvoicedFrom *Month
+}
+
+// Elsewhere reports whether a month was invoiced somewhere else.
+func (a Agreement) Elsewhere(m Month) bool {
+	return a.InvoicedFrom != nil && m.Before(*a.InvoicedFrom)
 }
 
 // Validate reports every problem with the agreement.
@@ -172,6 +183,9 @@ func (a Agreement) allowance(m Month) Minutes {
 }
 
 func (a Agreement) fee(m Month) Pence {
+	if a.Elsewhere(m) {
+		return 0
+	}
 	return Pence(a.prorated(m, func(t Terms) int64 { return int64(t.MonthlyFee) }))
 }
 

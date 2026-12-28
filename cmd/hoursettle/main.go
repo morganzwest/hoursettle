@@ -4,6 +4,8 @@
 // address of a test mail server, as in "hoursettle demo mail:1025", it sends
 // email there.
 // "hoursettle unlock <email>" lets a locked-out admin back in.
+// "hoursettle signout" signs everyone out and cancels every link, for after a
+// backup is restored.
 // "hoursettle healthcheck" asks a running server whether it is well.
 package main
 
@@ -128,6 +130,12 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		fmt.Printf("Passwords are on, and the passkeys and authenticator app of %s are removed.\nOpen this link to choose a new password:\n%s\n", args[1], link)
+		return nil
+	case len(args) == 1 && args[0] == "signout":
+		if err := hoursettle.SignOutEveryone(ctx); err != nil {
+			return err
+		}
+		fmt.Println("Everyone is signed out, and every invite and password link is cancelled.")
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q", strings.Join(args, " "))

@@ -101,7 +101,19 @@ func hashPassword(password string) (string, error) {
 	} else if n > 200 {
 		return "", invalid("Use a password of 200 characters or fewer.")
 	}
+	hashing <- struct{}{}
+	defer func() { <-hashing }()
 	return argon2id.CreateHash(password, argon2id.DefaultParams)
+}
+
+// hashing holds one for each password being worked on. Each takes 64 MB, so
+// many at once would use up the server's memory.
+var hashing = make(chan struct{}, 2)
+
+func matches(password, hash string) (bool, error) {
+	hashing <- struct{}{}
+	defer func() { <-hashing }()
+	return argon2id.ComparePasswordAndHash(password, hash)
 }
 
 // nobody is a hash to check against when the email is unknown, so that a

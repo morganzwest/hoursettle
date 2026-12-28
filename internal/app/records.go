@@ -21,9 +21,9 @@ type Client struct {
 	Reference string `json:"reference"`
 	// PaymentDays is how long they have to pay. Nil means the company's usual.
 	PaymentDays *int32 `json:"paymentDays"`
-	// InvoiceEmail is where invoices go. Empty means the contact. It,
-	// RemindersPaused, about late invoices, and CombineInvoices, for one
-	// invoice for everything, are only for those who see money.
+	// InvoiceEmail is where invoices go. Empty means the contact.
+	// RemindersPaused is about late invoices, and CombineInvoices is for one
+	// invoice for everything.
 	InvoiceEmail    string `json:"invoiceEmail,omitempty"`
 	RemindersPaused bool   `json:"remindersPaused,omitempty"`
 	CombineInvoices bool   `json:"combineInvoices,omitempty"`
@@ -37,6 +37,11 @@ func toClient(c store.Client) Client {
 		AlertsPaused:    c.AlertsPaused,
 		CombineInvoices: c.CombineInvoices,
 	}
+}
+
+// withoutBilling leaves out how they pay, for those who do not see money.
+func (c *Client) withoutBilling() {
+	c.Reference, c.PaymentDays, c.InvoiceEmail, c.RemindersPaused, c.CombineInvoices = "", nil, "", false, false
 }
 
 func (c *Client) check() error {

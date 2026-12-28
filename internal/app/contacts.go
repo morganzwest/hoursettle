@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexedwards/argon2id"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/morganzwest/hoursettle/internal/store"
@@ -164,7 +163,7 @@ func (a *App) PortalLogin(ctx context.Context, email, password string) (Contact,
 	if row.PasswordHash != nil {
 		hash = *row.PasswordHash
 	}
-	match, err := argon2id.ComparePasswordAndHash(password, hash)
+	match, err := matches(password, hash)
 	if err != nil {
 		return Contact{}, err
 	}

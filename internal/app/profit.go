@@ -191,6 +191,8 @@ type ProfitRow struct {
 	// after these months, or here for hours from before them as well.
 	Unsettled int `json:"unsettled"`
 	Earlier   int `json:"earlier"`
+	// Moved is the months that were invoiced before Hoursettle was used.
+	Moved int `json:"movedMonths"`
 }
 
 // MissingCost is time by a person with no cost.
@@ -321,6 +323,7 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 		out.Total.PrepaidOverlap += r.PrepaidOverlap
 		out.Total.Unsettled += r.Unsettled
 		out.Total.Earlier += r.Earlier
+		out.Total.Moved += r.Moved
 		out.Clients = append(out.Clients, *r)
 	}
 	slices.SortFunc(out.Clients, func(a, b ProfitRow) int {
@@ -420,7 +423,11 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 			continue
 		}
 		for m := p.From; !m.After(p.To) && !m.After(p.Today); m = m.Add(1) {
-			if l.agreement().Covers(m) && !l.closed(m) || loose[key{l.row.ID, m}] {
+			if l.agreement().Covers(m) && l.agreement().Elsewhere(m) {
+				if l.used[m] > 0 {
+					row(l.row.ClientID).Moved++
+				}
+			} else if l.agreement().Covers(m) && !l.closed(m) || loose[key{l.row.ID, m}] {
 				row(l.row.ClientID).Months++
 			}
 		}

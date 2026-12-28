@@ -82,6 +82,18 @@ DELETE FROM links WHERE id = $1 AND user_id IS NULL RETURNING email;
 -- name: DeleteLinksFor :exec
 DELETE FROM links WHERE lower(email) = lower($1) OR user_id = sqlc.narg(user_id);
 
+-- name: DeleteSessions :exec
+DELETE FROM sessions;
+
+-- name: DeleteLinks :exec
+DELETE FROM links;
+
+-- name: DeleteEveryContactReset :exec
+DELETE FROM contact_resets;
+
+-- name: ForgetContactLinks :exec
+UPDATE contacts SET link_hash = NULL, link_expires_at = NULL WHERE link_hash IS NOT NULL;
+
 -- name: LinkWorks :one
 SELECT (EXISTS (SELECT 1 FROM links WHERE token_hash = $1 AND links.expires_at > $2)
     OR EXISTS (SELECT 1 FROM contacts WHERE link_hash = $1 AND link_expires_at > $2)
@@ -137,8 +149,11 @@ ORDER BY id FOR UPDATE;
 
 -- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id;
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end, invoiced_from)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id;
+
+-- name: SetInvoicedFrom :exec
+UPDATE agreements SET invoiced_from = $2 WHERE id = $1;
 
 -- name: SetAgreementEnd :exec
 UPDATE agreements SET end_date = $2 WHERE id = $1;
@@ -260,6 +275,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7);
 
 -- name: DeletePeriod :exec
 DELETE FROM periods WHERE agreement_id = $1 AND month = $2;
+
+-- name: KeepWaiver :exec
+INSERT INTO past_waivers (agreement_id, month, minutes, reason)
+SELECT s.agreement_id, s.month, s.waived_minutes, s.waived_reason FROM settlements s WHERE s.agreement_id = $1 AND s.month = $2 AND s.waived_minutes > 0
+ON CONFLICT (agreement_id, month) DO UPDATE SET minutes = excluded.minutes, reason = excluded.reason;
+
+-- name: GetPastWaiver :one
+SELECT * FROM past_waivers WHERE agreement_id = $1 AND month = $2;
+
+-- name: ForgetWaiver :exec
+DELETE FROM past_waivers WHERE agreement_id = $1 AND month = $2;
 
 -- name: CreateSettlement :exec
 INSERT INTO settlements (agreement_id, month, first_month, balance_minutes, billed_minutes, waived_minutes,

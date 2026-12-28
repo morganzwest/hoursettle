@@ -302,6 +302,8 @@ type AgreementReport struct {
 	Extra   billing.Pence   `json:"extraPence"`
 	Used    billing.Minutes `json:"usedMinutes"`
 	Waived  billing.Minutes `json:"waivedMinutes"`
+	// Elsewhere means that months invoiced somewhere else are left out.
+	Elsewhere bool `json:"elsewhere"`
 }
 
 // AgreementResult is one agreement that runs by the month.
@@ -438,6 +440,10 @@ func (a *App) ReportAgreements(ctx context.Context, f TimeFilter) (AgreementRepo
 		for _, w := range windows {
 			for _, m := range w.Months {
 				if m.Month.Before(out.From) {
+					continue
+				}
+				if l.agreement().Elsewhere(m.Month) {
+					out.Elsewhere = true // there is nothing to compare its hours with
 					continue
 				}
 				line := AgreementMonth{

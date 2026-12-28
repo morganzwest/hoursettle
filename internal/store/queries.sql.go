@@ -1188,8 +1188,8 @@ func (q *Queries) CountWeekEmails(ctx context.Context, arg CountWeekEmailsParams
 
 const createAgreement = `-- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end, invoiced_from)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id
 `
 
 type CreateAgreementParams struct {
@@ -1206,6 +1206,7 @@ type CreateAgreementParams struct {
 	EstimateMinutes *int64
 	ReplacesID      *int64
 	ReplacedEnd     *time.Time
+	InvoicedFrom    *time.Time
 }
 
 func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams) (int64, error) {
@@ -1223,6 +1224,7 @@ func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams
 		arg.EstimateMinutes,
 		arg.ReplacesID,
 		arg.ReplacedEnd,
+		arg.InvoicedFrom,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1880,6 +1882,15 @@ func (q *Queries) DeleteEmail(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteEveryContactReset = `-- name: DeleteEveryContactReset :exec
+DELETE FROM contact_resets
+`
+
+func (q *Queries) DeleteEveryContactReset(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteEveryContactReset)
+	return err
+}
+
 const deleteExpectedHours = `-- name: DeleteExpectedHours :exec
 DELETE FROM expected_hours WHERE user_id = $1
 `
@@ -1930,6 +1941,15 @@ func (q *Queries) DeleteKey(ctx context.Context, id int64) (string, error) {
 	var name string
 	err := row.Scan(&name)
 	return name, err
+}
+
+const deleteLinks = `-- name: DeleteLinks :exec
+DELETE FROM links
+`
+
+func (q *Queries) DeleteLinks(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteLinks)
+	return err
 }
 
 const deleteLinksFor = `-- name: DeleteLinksFor :exec
@@ -2113,6 +2133,15 @@ func (q *Queries) DeleteSavedReport(ctx context.Context, arg DeleteSavedReportPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteSessions = `-- name: DeleteSessions :exec
+DELETE FROM sessions
+`
+
+func (q *Queries) DeleteSessions(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteSessions)
+	return err
 }
 
 const deleteTeam = `-- name: DeleteTeam :execrows
@@ -2474,6 +2503,15 @@ func (q *Queries) ForgetAlert(ctx context.Context, id int64) error {
 	return err
 }
 
+const forgetContactLinks = `-- name: ForgetContactLinks :exec
+UPDATE contacts SET link_hash = NULL, link_expires_at = NULL WHERE link_hash IS NOT NULL
+`
+
+func (q *Queries) ForgetContactLinks(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, forgetContactLinks)
+	return err
+}
+
 const forgetIgnored = `-- name: ForgetIgnored :exec
 DELETE FROM meetings WHERE entry_id IS NULL AND ($1::bigint IS NULL OR user_id = $1)
 `
@@ -2500,6 +2538,20 @@ UPDATE payments SET problem = '', dealt_with_at = NULL, dealt_with_by = '' WHERE
 // These were about how the invoice was marked, which has changed now.
 func (q *Queries) ForgetPaymentsLeft(ctx context.Context, invoiceID *int64) error {
 	_, err := q.db.Exec(ctx, forgetPaymentsLeft, invoiceID)
+	return err
+}
+
+const forgetWaiver = `-- name: ForgetWaiver :exec
+DELETE FROM past_waivers WHERE agreement_id = $1 AND month = $2
+`
+
+type ForgetWaiverParams struct {
+	AgreementID int64
+	Month       time.Time
+}
+
+func (q *Queries) ForgetWaiver(ctx context.Context, arg ForgetWaiverParams) error {
+	_, err := q.db.Exec(ctx, forgetWaiver, arg.AgreementID, arg.Month)
 	return err
 }
 
@@ -2534,7 +2586,7 @@ func (q *Queries) GetAccounting(ctx context.Context) (Accounting, error) {
 }
 
 const getAgreement = `-- name: GetAgreement :one
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, a.invoiced_from, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE a.id = $1
 `
@@ -2563,6 +2615,7 @@ func (q *Queries) GetAgreement(ctx context.Context, id int64) (GetAgreementRow, 
 		&i.Agreement.AlertsReady,
 		&i.Agreement.ReplacesID,
 		&i.Agreement.ReplacedEnd,
+		&i.Agreement.InvoicedFrom,
 		&i.ClientName,
 	)
 	return i, err
@@ -3046,6 +3099,27 @@ func (q *Queries) GetLogo(ctx context.Context) (GetLogoRow, error) {
 	row := q.db.QueryRow(ctx, getLogo)
 	var i GetLogoRow
 	err := row.Scan(&i.Type, &i.Image, &i.Version)
+	return i, err
+}
+
+const getPastWaiver = `-- name: GetPastWaiver :one
+SELECT agreement_id, month, minutes, reason FROM past_waivers WHERE agreement_id = $1 AND month = $2
+`
+
+type GetPastWaiverParams struct {
+	AgreementID int64
+	Month       time.Time
+}
+
+func (q *Queries) GetPastWaiver(ctx context.Context, arg GetPastWaiverParams) (PastWaiver, error) {
+	row := q.db.QueryRow(ctx, getPastWaiver, arg.AgreementID, arg.Month)
+	var i PastWaiver
+	err := row.Scan(
+		&i.AgreementID,
+		&i.Month,
+		&i.Minutes,
+		&i.Reason,
+	)
 	return i, err
 }
 
@@ -3640,6 +3714,22 @@ func (q *Queries) IssueInvoice(ctx context.Context, arg IssueInvoiceParams) erro
 	return err
 }
 
+const keepWaiver = `-- name: KeepWaiver :exec
+INSERT INTO past_waivers (agreement_id, month, minutes, reason)
+SELECT s.agreement_id, s.month, s.waived_minutes, s.waived_reason FROM settlements s WHERE s.agreement_id = $1 AND s.month = $2 AND s.waived_minutes > 0
+ON CONFLICT (agreement_id, month) DO UPDATE SET minutes = excluded.minutes, reason = excluded.reason
+`
+
+type KeepWaiverParams struct {
+	AgreementID int64
+	Month       time.Time
+}
+
+func (q *Queries) KeepWaiver(ctx context.Context, arg KeepWaiverParams) error {
+	_, err := q.db.Exec(ctx, keepWaiver, arg.AgreementID, arg.Month)
+	return err
+}
+
 const lastClosedMonths = `-- name: LastClosedMonths :many
 
 SELECT agreement_id, max(month)::date AS month FROM periods
@@ -3883,7 +3973,7 @@ func (q *Queries) LinksAskedFor(ctx context.Context, arg LinksAskedForParams) (L
 
 const listAgreements = `-- name: ListAgreements :many
 
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, a.invoiced_from, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE ($1::bigint[] IS NULL OR a.client_id = ANY($1::bigint[]))
   AND ($2::bigint[] IS NULL OR a.id = ANY($2::bigint[]))
@@ -3926,6 +4016,7 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 			&i.Agreement.AlertsReady,
 			&i.Agreement.ReplacesID,
 			&i.Agreement.ReplacedEnd,
+			&i.Agreement.InvoicedFrom,
 			&i.ClientName,
 		); err != nil {
 			return nil, err
@@ -8839,7 +8930,7 @@ func (q *Queries) RenameTopUp(ctx context.Context, arg RenameTopUpParams) error 
 }
 
 const replacementOf = `-- name: ReplacementOf :one
-SELECT id, client_id, name, kind, start_date, end_date, window_months, bill_overage, carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, alerts_ready, replaces_id, replaced_end FROM agreements WHERE replaces_id = $1
+SELECT id, client_id, name, kind, start_date, end_date, window_months, bill_overage, carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, alerts_ready, replaces_id, replaced_end, invoiced_from FROM agreements WHERE replaces_id = $1
 `
 
 // The agreement that took over from another.
@@ -8862,6 +8953,7 @@ func (q *Queries) ReplacementOf(ctx context.Context, replacesID *int64) (Agreeme
 		&i.AlertsReady,
 		&i.ReplacesID,
 		&i.ReplacedEnd,
+		&i.InvoicedFrom,
 	)
 	return i, err
 }
@@ -9228,6 +9320,20 @@ func (q *Queries) SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusPara
 		arg.PaidOn,
 		arg.VoidedOn,
 	)
+	return err
+}
+
+const setInvoicedFrom = `-- name: SetInvoicedFrom :exec
+UPDATE agreements SET invoiced_from = $2 WHERE id = $1
+`
+
+type SetInvoicedFromParams struct {
+	ID           int64
+	InvoicedFrom *time.Time
+}
+
+func (q *Queries) SetInvoicedFrom(ctx context.Context, arg SetInvoicedFromParams) error {
+	_, err := q.db.Exec(ctx, setInvoicedFrom, arg.ID, arg.InvoicedFrom)
 	return err
 }
 

@@ -108,13 +108,14 @@ This **replaces everything** in Hoursettle with the backup.
 
 **Payments made online since the backup are not in it either**, so clients could pay twice. Before removing the line, look in Stripe for them and mark those invoices as paid by hand. A copy that is not `off` could close payment pages that clients have open.
 
-A restored backup also brings back API keys that were deleted since. Delete them again under **Connections**, **API keys**.
+**A backup also brings back access that has been taken away since:** people and portal contacts who were removed, old roles and passwords, API keys, webhooks and the SCIM token. The `signout` line below ends every session and cancels every link. Then check **People**, each client's portal contacts, **Connections** and **Authentication** before you tell anyone that it is back.
 
 ```sh
 docker compose stop app
 docker compose exec -T db dropdb -U hoursettle --maintenance-db=postgres hoursettle
 docker compose exec -T db createdb -U hoursettle --maintenance-db=postgres hoursettle
 docker compose exec -T db pg_restore -U hoursettle -d hoursettle < hoursettle.dump
+docker compose run --rm app signout
 docker compose up -d --wait
 ```
 

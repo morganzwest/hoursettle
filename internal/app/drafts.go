@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -594,12 +595,9 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 
 		into := sheets[id]
 		notes, what := []string{into.row.Note}, []string{into.names()}
-		// Where the next part and the next added line go, and how many of
-		// those there are.
-		place, after, added := int32(0), int32(0), 0
-		for _, p := range into.parts {
-			place = max(place, p.Position+1)
-		}
+		parts := slices.Clone(into.parts)
+		// Where the next added line goes, and how many of those there are.
+		after, added := int32(0), 0
 		count := func(s sheet) {
 			last := after
 			for _, l := range s.lines {
@@ -611,11 +609,9 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 		count(into)
 		for _, o := range others {
 			s := sheets[o.ID]
-			for _, p := range s.parts {
-				if err := q.MovePart(ctx, store.MovePartParams{ID: p.ID, InvoiceID: id, Position: place}); err != nil {
-					return err
-				}
-				place++
+			parts = append(parts, s.parts...)
+			if err := placeParts(ctx, q, id, parts); err != nil { // before its old invoice goes
+				return err
 			}
 			// Each keeps its order, after those of the one before.
 			if err := q.MoveAddedLines(ctx, store.MoveAddedLinesParams{IntoInvoice: id, After: after, FromInvoice: o.ID}); err != nil {
@@ -647,6 +643,30 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 		}
 		return a.record(ctx, q, AreaBilling, "Combined %d draft invoices for %s: %s", len(all), client.Name, joinWords(what))
 	})
+}
+
+// placeParts puts parts on an invoice, with the months of an agreement
+// together and in order, whichever draft each of them was on.
+func placeParts(ctx context.Context, q *store.Queries, invoice int64, parts []store.InvoicePart) error {
+	first := map[int64]int{}
+	for i, p := range parts {
+		if _, ok := first[p.AgreementID]; !ok {
+			first[p.AgreementID] = i
+		}
+	}
+	sorted := slices.Clone(parts)
+	slices.SortStableFunc(sorted, func(a, b store.InvoicePart) int {
+		if n := cmp.Compare(first[a.AgreementID], first[b.AgreementID]); n != 0 || a.Month == nil || b.Month == nil {
+			return n
+		}
+		return a.Month.Compare(*b.Month)
+	})
+	for i, p := range sorted {
+		if err := q.MovePart(ctx, store.MovePartParams{ID: p.ID, InvoiceID: invoice, Position: int32(i)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MoveOut moves one part of a draft to a draft of its own. If its month is

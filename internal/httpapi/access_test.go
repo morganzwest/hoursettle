@@ -50,7 +50,7 @@ var scopes = map[string][]string{
 		"POST /api/clients/{id}/contacts", "POST /api/contacts/{id}/link", "DELETE /api/contacts/{id}",
 		"POST /api/projects", "PUT /api/projects/{id}",
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
-		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "GET /api/agreements/{id}/ending", "POST /api/agreements/{id}/close",
+		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "PUT /api/agreements/{id}/invoiced-from", "GET /api/agreements/{id}/ending", "POST /api/agreements/{id}/close",
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
 		"POST /api/agreements/{id}/top-ups", "DELETE /api/agreements/{id}/top-ups/{block}",
 		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",
@@ -187,6 +187,7 @@ func TestTeamsSeeTheirOwnClients(t *testing.T) {
 
 	agreement, project := harbour(priya, nil, sam)
 	client := str(at(priya.get("/api/projects"), 0, "clientId"))
+	priya.change(client, obj{"reference": "PO 4471", "paymentDays": 14})
 	other := priya.add("/api/clients", obj{"name": "Northfold"})
 	sam.add("/api/time", entry(project, "2026-01-05", 540))
 	invoice := str(at(priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-01", 540, -60), 200), "invoice", "id"))
@@ -205,6 +206,8 @@ func TestTeamsSeeTheirOwnClients(t *testing.T) {
 		noMoney(t, path, maya.get(path))
 	}
 	page := maya.get("/api/clients/" + client)
+	w.expect("how they pay", []any{at(page, "reference"), at(page, "paymentDays"), at(maya.get("/api/clients"), 0, "reference")}, []any{"", nil, ""})
+	w.expect("which others see", at(nadia.get("/api/clients/"+client), "paymentDays"), 14)
 	w.expect("projects", at(page, "projectList", 0, "name"), "Website")
 	w.expect("agreement", at(page, "agreementList", 0, "allowanceMinutes"), 600)
 	w.expect("work", at(page, "work", 0, "minutes"), 540)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -334,6 +335,40 @@ func TestNoTimeGoesMissing(t *testing.T) {
 		if net != accounted {
 			t.Fatalf("used less allowed is %d minutes, but %d accounted for\n%+v", net, accounted, a)
 		}
+	}
+}
+
+// An agreement that was running before anybody used this is charged from one
+// month on, with the hours from before.
+func TestInvoicedFrom(t *testing.T) {
+	dec := Month{2026, 12}
+	a := harbour(func(a *Agreement) {
+		a.Start, a.InvoicedFrom = Date{2026, 7, 1}, &dec
+		a.Terms[0].From = a.Start
+	})
+	used := map[Month]Minutes{}
+	for i := range 6 {
+		used[Month{2026, 7}.Add(i)] = Hours(12)
+	}
+	windows := settle(t, a, used, dec)
+	if len(windows) != 2 {
+		t.Fatalf("%d windows", len(windows))
+	}
+	before, now := windows[0], windows[1]
+	if !before.Elsewhere || !before.Settled || before.Balance != Hours(6) || before.Billed != 0 || before.Amount != 0 || len(before.Split(0)) != 0 {
+		t.Errorf("the quarter that was invoiced elsewhere: %+v", before)
+	}
+	if now.Elsewhere || now.Balance != Hours(6) || now.Billed != Hours(6) || now.Amount != 600_00 {
+		t.Errorf("the quarter that ends here: %+v", now)
+	}
+	fees := []Pence{}
+	for _, w := range windows {
+		for _, m := range w.Months {
+			fees = append(fees, m.Fee)
+		}
+	}
+	if !slices.Equal(fees, []Pence{0, 0, 0, 0, 0, 1000_00}) {
+		t.Errorf("fees %v", fees)
 	}
 }
 

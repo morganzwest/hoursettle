@@ -58,6 +58,9 @@ type AgreementInput struct {
 	// Replaces is an agreement that ends the day before this one starts, and
 	// hands over its projects.
 	Replaces *int64 `json:"replaces"`
+	// InvoicedFrom is the first month to invoice, if the ones before it were
+	// invoiced somewhere else.
+	InvoicedFrom *billing.Month `json:"invoicedFrom"`
 }
 
 // Limits on what can be entered. They are far beyond any real agreement, and
@@ -110,6 +113,13 @@ func (in *AgreementInput) normalise() error {
 	}
 	in.Terms.From = in.Start
 	normaliseTerms(in.Kind, &in.Terms)
+	if !hasMonths(in.Kind) {
+		in.InvoicedFrom = nil
+	}
+	var err error
+	if in.InvoicedFrom, err = invoicedFrom(in.InvoicedFrom, in.Start, in.End); err != nil {
+		return err
+	}
 
 	switch in.Kind {
 	case PayAsYouGo:
@@ -133,6 +143,52 @@ func (in *AgreementInput) normalise() error {
 		}
 	}
 	return nil
+}
+
+// invoicedFrom checks the first month to invoice. It is nil if that is the
+// first month there is.
+func invoicedFrom(m *billing.Month, start billing.Date, end *billing.Date) (*billing.Month, error) {
+	switch {
+	case m == nil || !m.After(start.In()):
+		return nil, nil
+	case m.Year > latestYear:
+		return nil, invalid("Check the first month to invoice. It is after %d.", latestYear)
+	case end != nil && m.After(end.In()):
+		return nil, invalid("The first month to invoice here is after the agreement ends.")
+	}
+	return m, nil
+}
+
+func monthTime(m *billing.Month) *time.Time {
+	if m == nil {
+		return nil
+	}
+	return new(m.First().Time())
+}
+
+// SetInvoicedFrom says which month is the first to invoice here, for an
+// agreement that nothing has been closed for yet.
+func (a *App) SetInvoicedFrom(ctx context.Context, id int64, m *billing.Month) error {
+	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
+		if !hasMonths(l.row.Kind) {
+			return invalid("This type of agreement is not invoiced by the month.")
+		}
+		if l.lastClosed != nil {
+			return conflict("%s is closed. Reopen every closed month before you change this.", formatMonth(*l.lastClosed))
+		}
+		m, err := invoicedFrom(m, billing.DateOf(l.row.StartDate), datePtr(l.row.EndDate))
+		if err != nil {
+			return err
+		}
+		if err := q.SetInvoicedFrom(ctx, store.SetInvoicedFromParams{ID: id, InvoicedFrom: monthTime(m)}); err != nil {
+			return err
+		}
+		first := monthOf(l.row.StartDate)
+		if m != nil {
+			first = *m
+		}
+		return a.record(ctx, q, AreaBilling, "Set %s as the first month to invoice for %s", formatMonth(first), l)
+	})
 }
 
 func normaliseTerms(kind string, t *Terms) {
@@ -165,6 +221,7 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		ClientID: in.ClientID, Name: in.Name, Kind: in.Kind,
 		StartDate: in.Start.Time(), EndDate: timePtr(in.End), WindowMonths: in.WindowMonths,
 		BillOverage: in.BillOverage, CarryUnused: in.CarryUnused, CarryCapMinutes: (*int64)(in.CarryCap), ReplacesID: in.Replaces,
+		InvoicedFrom: monthTime(in.InvoicedFrom),
 	}
 	if in.Kind == Fixed {
 		p.FixedFeePence, p.EstimateMinutes = (*int64)(&in.FixedFee), (*int64)(in.Estimate)
@@ -448,7 +505,7 @@ func (l *ledger) agreement() billing.Agreement {
 		Unlimited:    l.row.Kind == Retainer || !hasMonths(l.row.Kind),
 		WindowMonths: int(l.row.WindowMonths), Overage: billing.AbsorbOverage,
 		CarryCap: (*billing.Minutes)(l.row.CarryCapMinutes), AllowanceOverrides: l.overrides,
-		Extras: l.extras(),
+		Extras: l.extras(), InvoicedFrom: monthPtr(l.row.InvoicedFrom),
 	}
 	if l.row.BillOverage {
 		b.Overage = billing.BillOverage
@@ -476,6 +533,16 @@ func (l *ledger) firstOpen() billing.Month {
 		return l.lastClosed.Add(1)
 	}
 	return monthOf(l.row.StartDate)
+}
+
+// nextToClose is the month to close next. Those that were invoiced elsewhere
+// are closed with the first one that was not.
+func (l *ledger) nextToClose() billing.Month {
+	next := l.firstOpen()
+	if from := monthPtr(l.row.InvoicedFrom); from != nil && from.After(next) {
+		return *from
+	}
+	return next
 }
 
 // changeAgreement locks an agreement so its time and months stay still, then
@@ -772,6 +839,8 @@ type MonthView struct {
 	Used     billing.Minutes `json:"usedMinutes"`
 	Variance billing.Minutes `json:"varianceMinutes"`
 	Balance  billing.Minutes `json:"balanceMinutes"`
+	// Elsewhere means it was not invoiced here, but before.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 }
 
 // WindowView is a run of months settled together.
@@ -827,7 +896,7 @@ func (l *ledger) view(w billing.Window) WindowView {
 		Parts: viewParts(w.Split(0)), Included: w.Included(), Extra: l.agreedExtra(w), CanAsk: l.canAsk(w),
 	}
 	for _, m := range w.Months {
-		v.Months = append(v.Months, MonthView{m.Month, l.closed(m.Month), m.Fee, m.Allowed, m.Used, m.Variance, m.Balance})
+		v.Months = append(v.Months, MonthView{m.Month, l.closed(m.Month), m.Fee, m.Allowed, m.Used, m.Variance, m.Balance, l.agreement().Elsewhere(m.Month)})
 	}
 	return v
 }
@@ -848,6 +917,8 @@ type AgreementSummary struct {
 	FixedFee     *billing.Pence   `json:"fixedFeePence"`
 	Estimate     *billing.Minutes `json:"estimateMinutes"`
 	Terms        []Terms          `json:"terms"`
+	// InvoicedFrom is the first month invoiced here, if not the first there is.
+	InvoicedFrom *billing.Month `json:"invoicedFrom,omitempty"`
 	// Succeeded is whether another has taken over from it. Only in the list.
 	Succeeded bool `json:"succeeded,omitempty"`
 }
@@ -859,6 +930,7 @@ func (l *ledger) summary() AgreementSummary {
 		Start: billing.DateOf(r.StartDate), End: datePtr(r.EndDate), WindowMonths: r.WindowMonths,
 		BillOverage: r.BillOverage, CarryUnused: r.CarryUnused, CarryCap: (*billing.Minutes)(r.CarryCapMinutes),
 		FixedFee: (*billing.Pence)(r.FixedFeePence), Estimate: (*billing.Minutes)(r.EstimateMinutes), Terms: l.terms,
+		InvoicedFrom: monthPtr(l.row.InvoicedFrom),
 	}
 }
 
