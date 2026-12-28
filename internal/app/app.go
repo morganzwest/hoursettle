@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/outbound"
 	"github.com/morganzwest/hoursettle/internal/store"
 )
 
@@ -46,6 +47,15 @@ type App struct {
 
 	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo
+
+	connectionsOff bool
+	connecting     *connecting
+	webhooks       *http.Client
+	anyAddress     bool          // webhooks can go to this computer, for tests
+	booksAt        string        // a stand-in for Xero and QuickBooks, for tests
+	renewing       sync.Mutex    // guards renewal
+	renewal        *renewal      // the one going on, if any
+	importing      chan struct{} // holds one for each file being read
 }
 
 // Options are the settings that come from the server's environment.
@@ -59,6 +69,13 @@ type Options struct {
 	EmailOff bool
 	Now      func() time.Time // time.Now if nil
 	Log      *slog.Logger     // discarded if nil
+
+	// ConnectionsOff stops webhooks and accounting, whatever the settings say.
+	ConnectionsOff bool
+	// Webhooks sends webhooks in place of the usual client, and BooksAt is the
+	// address of a stand-in for Xero and QuickBooks. Both are for tests.
+	Webhooks *http.Client
+	BooksAt  string
 }
 
 // DefaultURL is used when no URL is given.
@@ -84,10 +101,15 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	webhooks := o.Webhooks
+	if webhooks == nil {
+		webhooks = outbound.New()
+	}
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
 		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1), asked: make(chan struct{}, 1),
-		drawing: make(chan struct{}, 2),
+		drawing: make(chan struct{}, 2), connectionsOff: o.ConnectionsOff, connecting: newConnecting(),
+		webhooks: webhooks, anyAddress: o.Webhooks != nil, booksAt: o.BooksAt, importing: make(chan struct{}, 2),
 	}, nil
 }
 
@@ -171,6 +193,9 @@ func text(value *string, what string, limit int) error {
 
 func optional(value *string, what string, limit int) error {
 	*value = strings.TrimSpace(*value)
+	if strings.ContainsRune(*value, 0) {
+		return invalid("There is a character in %s that cannot be saved.", what)
+	}
 	if utf8.RuneCountInString(*value) > limit {
 		return invalid("Shorten %s to %d characters or fewer.", what, limit)
 	}

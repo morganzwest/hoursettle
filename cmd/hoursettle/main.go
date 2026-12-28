@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -80,7 +81,22 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	options := app.Options{URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), EmailOff: !email, Log: log}
+	connections, err := onOff("HOURSETTLE_CONNECTIONS", "on")
+	if err != nil {
+		return err
+	}
+	standIn := os.Getenv("HOURSETTLE_ACCOUNTING_URL") // see internal/bookstest/standin
+	if standIn != "" {
+		// Secrets and invoices would go to it.
+		if u, err := neturl.Parse(standIn); err != nil || u.Hostname() != "localhost" {
+			return errors.New("HOURSETTLE_ACCOUNTING_URL is for trying a pretend Xero or QuickBooks on this computer, so it must start with http://localhost")
+		}
+		log.Warn("accounting goes to a pretend service, not to Xero or QuickBooks", "address", standIn)
+	}
+	options := app.Options{
+		URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), EmailOff: !email, ConnectionsOff: !connections, Log: log,
+		BooksAt: standIn,
+	}
 	hoursettle, err := app.New(pool, options)
 	if err != nil {
 		return fmt.Errorf("check HOURSETTLE_URL and HOURSETTLE_SECRET_KEY: %w", err)

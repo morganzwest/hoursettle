@@ -52,12 +52,19 @@ var scopes = map[string][]string{
 		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
 		"PUT /api/invoices/{id}/draft", "POST /api/invoices/{id}/combine", "POST /api/invoices/{id}/move-out", "POST /api/invoices/{id}/redraft", "PUT /api/invoices/{id}/options",
 		"GET /api/invoices/{id}/email", "POST /api/invoices/{id}/email", "PUT /api/invoices/{id}/reminders", "GET /api/email-status",
+		"GET /api/imports", "POST /api/imports/{kind}", "GET /api/imports/{kind}/example.csv", "POST /api/imports/{kind}/missing.csv", "DELETE /api/imports/{id}",
+		"GET /api/books", "POST /api/books/check", "GET /api/books/contacts", "GET /api/invoices/{id}/books", "POST /api/invoices/{id}/books", "PUT /api/invoices/{id}/books/contact",
 	},
 	"admin": {
 		"GET /api/settings", "PUT /api/settings", "PUT /api/logo", "DELETE /api/logo", "GET /api/portal-settings", "PUT /api/portal-settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
 		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "POST /api/email/alerts", "GET /api/email/sent",
+		"GET /api/keys", "POST /api/keys", "DELETE /api/keys/{id}",
+		"GET /api/webhooks", "POST /api/webhooks", "PUT /api/webhooks/{id}", "DELETE /api/webhooks/{id}", "POST /api/webhooks/{id}/secret",
+		"POST /api/webhooks/{id}/test", "GET /api/webhooks/{id}/messages", "POST /api/webhooks/{id}/messages/{message}",
+		"GET /api/accounting", "PUT /api/accounting/app", "POST /api/accounting/connect", "GET /api/accounting/callback",
+		"DELETE /api/accounting/connection", "GET /api/accounting/choices", "PUT /api/accounting/settings",
 	},
 }
 
@@ -95,7 +102,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 	stranger := w.visitor()
 	err := chi.Walk(w.routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		name := method + " " + route
-		if strings.HasPrefix(route, "/scim/") {
+		if strings.HasPrefix(route, "/scim/") || strings.HasPrefix(route, "/v1/") {
 			if got := status(stranger, method, strings.ReplaceAll(route, "{id}", "1")); got != 401 {
 				t.Errorf("%s without a token: got %d, want 401", name, got)
 			}
@@ -112,7 +119,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 		if scope == "" {
 			return nil
 		}
-		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{block}", "999", "{invoice}", "999").Replace(route)
+		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{block}", "999", "{invoice}", "999", "{message}", "999").Replace(route)
 		if got := status(stranger, method, path); got != 401 {
 			t.Errorf("%s signed out: got %d, want 401", name, got)
 		}

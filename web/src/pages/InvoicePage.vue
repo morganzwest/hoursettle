@@ -10,29 +10,42 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DraftBox from '../components/DraftBox.vue'
 import DraftDialog from '../components/DraftDialog.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import InvoiceBookNote from '../components/InvoiceBookNote.vue'
 import InvoiceMailDialog from '../components/InvoiceMailDialog.vue'
 import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoicePortalSwitch from '../components/InvoicePortalSwitch.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { invoiceNumber, words } from '../format'
+import { invoiceNumber, listed, words } from '../format'
 import { can, session } from '../session'
-import type { Invoice, InvoiceEmails, InvoiceRef, InvoiceStatus as Status } from '../types'
+import type { Invoice, InvoiceBook, InvoiceEmails, InvoiceRef, InvoiceStatus as Status } from '../types'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
 const path = '/invoices/' + props.id
 const loading = useLoad(async () => {
-  const [inv, emails] = await Promise.all([api.get<Invoice>(path), can('billing') ? api.get<InvoiceEmails>(path + '/email') : null])
-  return { inv, emails }
+  const [inv, emails, book] = await Promise.all([
+    api.get<Invoice>(path), can('billing') ? api.get<InvoiceEmails>(path + '/email') : null, can('billing') ? api.get<InvoiceBook>(path + '/books') : null,
+  ])
+  return { inv, emails, book }
 })
 const { data, error: loadError, reload } = loading
-const watchAgain = useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
+const watchAgain = useWatching(loading, (d) =>
+  !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem) || (!!d.book && ['waiting', 'sending'].includes(d.book.state) && !d.book.problem))
 const inv = computed(() => data.value?.inv)
 const emails = computed(() => data.value?.emails)
+/** Payments come from the accounts, if it is in them. */
+const booked = computed(() => data.value?.book?.state === 'sent' && data.value.book.seen !== 'void')
 const title = computed(() => (inv.value?.number ? `Invoice ${invoiceNumber(inv.value.number)}` : inv.value ? 'Draft invoice' : 'Invoice'))
 /** Not everyone who can open an invoice can see the list of them. */
 const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] : [['/clients', 'Clients']]
+
+/** What else voiding it does. */
+const voidThere = computed(() => {
+  const b = data.value?.book
+  const there = !booked.value ? '' : b!.off ? `It stays in ${b!.service}, as connections are turned off on the server. Void it there yourself. ` : `It is voided in ${b!.service} too. `
+  return there + (b?.old.length ? `It stays in ${listed(b.old.map((o) => `${o.service} for ${o.name}`))}, which is no longer connected. Void it there yourself. ` : '')
+})
 
 const { busy, error, run } = useAction()
 const voiding = ref(false)
@@ -45,6 +58,7 @@ const voided = computed(() => {
 })
 const editing = ref(false)
 const issue = async () => {
+  watchAgain()
   await run(async () => {
     try {
       await api.post(path + '/issue', { revision: inv.value!.revision })
@@ -97,7 +111,10 @@ const actions = computed<[string, () => unknown][]>(() => {
   // Send it first, then wait to be paid.
   if (emails.value?.history.length) all.unshift(all.pop()!)
   const list = can('billing') ? all.filter(([, , fits]) => fits).map(([label, act]): [string, () => unknown] => [label, act]) : []
-  return [['Download PDF', download], ...list]
+  const actions: [string, () => unknown][] = [['Download PDF', download], ...list]
+  // Nobody has to mark it as paid if the accounts will.
+  const last = actions.findIndex(([label]) => label === (email ? 'Email' : 'Download PDF'))
+  return booked.value && status === 'issued' ? [...actions.toSpliced(last, 1), actions[last]!] : actions
 })
 </script>
 
@@ -119,9 +136,10 @@ const actions = computed<[string, () => unknown][]>(() => {
       <InvoicePortalSwitch :invoice="inv" :emails="emails" @changed="reload" />
     </InvoiceMailNote>
     <p v-else-if="inv.inPortal === false && inv.status !== 'void'" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">Not shown in the client portal.</p>
+    <InvoiceBookNote v-if="data?.book && can('billing')" :invoice="inv" :book="data.book" @changed="watchAgain(); reload()" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
     <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" @stale="reload" />
     <DraftDialog v-if="inv.status === 'draft'" v-model:open="editing" :invoice="inv" @saved="reload" @stale="reload" />
-    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="voided" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
+    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="voidThere + voided" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
   </template>
 </template>
