@@ -34,7 +34,7 @@ watch(needsSignIn, (on) => on || keepFocus())
   </SidebarProvider>
   <TooltipProvider v-else><RouterView /></TooltipProvider>
 
-  <AppDialog v-model:open="needsSignIn" title="Sign in again" description="This is a sensitive setting, so it needs a sign-in from the last 15 minutes. Anything you have not saved on this page will be lost.">
+  <AppDialog v-model:open="needsSignIn" title="Sign in again" description="This needs a sign-in from the last 15 minutes, to be sure it is you. Anything you have not saved on this page will be lost.">
     <Button @click="signOut(route.fullPath)">Sign in again</Button>
   </AppDialog>
   <Toaster :theme="theme" />

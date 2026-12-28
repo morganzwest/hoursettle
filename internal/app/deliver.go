@@ -31,6 +31,7 @@ func (a *App) Run(ctx context.Context) {
 	// requests are kept.
 	work.Go(func() { a.repeat(ctx, a.asked, a.answerAll) })
 	work.Go(func() { a.repeat(ctx, a.paying, a.checkPayments) })
+	work.Go(func() { a.connect(ctx) })
 	work.Wait()
 }
 
@@ -72,7 +73,7 @@ func wake(woken chan<- struct{}) {
 
 // Work does whatever is waiting to be done, once.
 func (a *App) Work(ctx context.Context) error {
-	return errors.Join(a.checkPayments(ctx), a.answerAll(ctx), a.sendMail(ctx))
+	return errors.Join(a.checkPayments(ctx), a.answerAll(ctx), a.sendMail(ctx), a.connectOnce(ctx))
 }
 
 func (a *App) sendMail(ctx context.Context) error {
@@ -201,6 +202,16 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 		return err
 	} else if !fit {
 		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "cancelled"})
+	}
+	if e.Kind == mailReminder {
+		// It may have been paid in the accounts.
+		if wait, err := a.reminderWaits(ctx, a.q, *e.InvoiceID); err != nil {
+			return err
+		} else if wait {
+			return a.q.PostponeEmail(ctx, store.PostponeEmailParams{
+				ID: e.ID, Attempts: e.Attempts, NextAt: a.now().Add(15 * time.Minute), Problem: "It waits until the accounts have been checked for payments.",
+			})
+		}
 	}
 	if e.Kind == mailReminder && !a.reminderHours() {
 		open := a.nextReminderDay().Time()

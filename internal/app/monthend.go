@@ -251,6 +251,9 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 		if err := a.record(ctx, q, AreaBilling, "%s", summary); err != nil {
 			return err
 		}
+		if err := a.announce(ctx, q, MonthClosed, about{Agreement: &agreementID, Month: &in.Month}); err != nil {
+			return err
+		}
 		if ref, err = a.draftCharges(ctx, q, l, &in.Month, lines, l.statement(w, in.Waive)); err != nil {
 			return err
 		}
@@ -304,6 +307,9 @@ func (a *App) ReopenMonth(ctx context.Context, agreementID int64) error {
 			return err
 		}
 		if err := q.DeletePeriod(ctx, store.DeletePeriodParams{AgreementID: agreementID, Month: month}); err != nil {
+			return err
+		}
+		if err := a.announce(ctx, q, MonthReopened, about{Agreement: &agreementID, Month: l.lastClosed}); err != nil {
 			return err
 		}
 		return a.record(ctx, q, AreaBilling, "Reopened %s for %s", formatMonth(*l.lastClosed), l)

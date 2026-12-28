@@ -49,13 +49,6 @@ func (w *world) event(session, kind string) {
 	w.expect(kind, w.hook(w.stripe.Event(session, kind)), 204)
 }
 
-func (w *world) work() {
-	w.t.Helper()
-	if err := w.app.Work(w.t.Context()); err != nil {
-		w.t.Fatal(err)
-	}
-}
-
 // owing is a client with an unpaid invoice for £1,000, somebody who can pay
 // it, and online payment.
 func owing(t *testing.T) (w *world, priya, rhea *person, client, invoice string) {
@@ -200,7 +193,7 @@ func TestPayingAnInvoice(t *testing.T) {
 	w.expect("opened by", at(paid, "openedBy"), "Ana Voss")
 	w.expect("payer", at(paid, "payerEmail"), "accounts@harbour.example")
 	w.expect("reference", at(paid, "reference"), "pi_"+session)
-	if n := strings.Count(str(priya.get("/api/activity?area=billing")), "marked it as paid"); n != 1 {
+	if n := strings.Count(str(priya.get("/api/activity?area=billing")), "Took £1,000.00 for invoice 0001"); n != 1 {
 		t.Errorf("recorded %d times, want once", n)
 	}
 	rhea.call("POST", "/api/portal/invoices/"+invoice+"/pay", nil, 409)
@@ -700,7 +693,7 @@ func TestWhatCannotBePaidOnline(t *testing.T) {
 	w.expect("Stripe was not asked", w.stripe.Calls(), nil)
 
 	// A copy of the data that somebody is trying things on.
-	copied, err := app.New(w.pool, app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), StripeOff: true, Stripe: w.stripe, Now: func() time.Time { return w.now }})
+	copied, err := app.New(w.pool, app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), ConnectionsOff: true, Stripe: w.stripe, Now: func() time.Time { return w.now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,12 +769,12 @@ func TestManagersHearThatPaymentIsStopped(t *testing.T) {
 	set(key)
 	w.expect("mended", problem(), str(nil))
 
-	off, err := app.New(w.pool, app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), StripeOff: true, Stripe: w.stripe, Now: func() time.Time { return w.now }})
+	off, err := app.New(w.pool, app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), ConnectionsOff: true, Stripe: w.stripe, Now: func() time.Time { return w.now }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	status, err := off.PaymentStatus(t.Context())
-	if err != nil || !strings.Contains(status.Problem, "HOURSETTLE_STRIPE is off") {
+	if err != nil || !strings.Contains(status.Problem, "HOURSETTLE_CONNECTIONS is off") {
 		t.Errorf("got %+v, %v", status, err)
 	}
 }

@@ -35,8 +35,8 @@ const (
 )
 
 // Why a manager should look at a payment. The first four are money to send
-// back, or at least to look at. The next three have not arrived, and the last
-// two will not.
+// back, or at least to look at. The next three have not arrived, and two will
+// not.
 const (
 	payVoid     = "void"     // the invoice was voided first
 	payTwice    = "twice"    // it had been paid already
@@ -47,6 +47,7 @@ const (
 	payUnsure   = "unsure"   // its page closed long ago, and Stripe cannot be asked
 	payNever    = "failed"   // it took days, and then failed
 	payMarked   = "marked"   // so did this, after the invoice was marked as paid
+	payPart     = "part"     // money too, for one that is partly paid or void in the accounts
 )
 
 const (
@@ -130,8 +131,8 @@ func (a *App) StripePanel(ctx context.Context) (StripePanel, error) {
 // canPay says why online payment cannot be used at all, if it cannot.
 func (a *App) canPay() error {
 	switch {
-	case a.stripeOff:
-		return conflict("HOURSETTLE_STRIPE is off on the server, so nothing is sent to Stripe.")
+	case a.connectionsOff:
+		return conflict("HOURSETTLE_CONNECTIONS is off on the server, so nothing is sent to Stripe.")
 	case a.vault == nil:
 		return errNoKey
 	}
@@ -350,8 +351,23 @@ func (a *App) takesPayments(s store.StripeSetting) bool {
 
 // payable reports whether an invoice can be paid online, by a client who can
 // see it.
-func (a *App) payable(s store.StripeSetting, status string, total billing.Pence) bool {
-	return a.takesPayments(s) && status == Issued && total >= payLeast && total <= payMost
+func (a *App) payable(ctx context.Context, s store.StripeSetting, inv Invoice) (bool, error) {
+	if !a.takesPayments(s) || inv.Status != Issued || inv.Total < payLeast || inv.Total > payMost {
+		return false, nil
+	}
+	part, err := a.q.PartPaidInBooks(ctx, inv.ID)
+	return !part, err
+}
+
+// mayBePaid reports whether an invoice may have a payment page. One that is
+// partly paid in the accounts, or void there, may not: the page would ask for
+// all of it.
+func (a *App) mayBePaid(ctx context.Context, q *store.Queries, s store.StripeSetting, inv store.Invoice) (bool, error) {
+	if !a.takesPayments(s) || inv.Status != Issued || !shownInPortal(inv) {
+		return false, nil
+	}
+	part, err := q.PartPaidInBooks(ctx, inv.ID)
+	return !part, err
 }
 
 // PortalInvoiceView is an invoice as its client sees it.
@@ -383,7 +399,11 @@ func (a *App) PortalInvoicePage(ctx context.Context, clientID, id int64) (Portal
 	if err != nil || inv.Status != Issued {
 		return out, err
 	}
-	p := PortalPayment{CanPay: a.payable(s, inv.Status, inv.Total) && attempts[id] != payProcessing, Failed: attempts[id] == payFailed}
+	can, err := a.payable(ctx, s, inv)
+	if err != nil {
+		return out, err
+	}
+	p := PortalPayment{CanPay: can && attempts[id] != payProcessing, Failed: attempts[id] == payFailed}
 	if p != (PortalPayment{}) {
 		out.Payment = &p
 	}
@@ -424,7 +444,10 @@ func (a *App) payPage(ctx context.Context, c Contact, id int64) (string, error) 
 	}
 	if inv.Status == Paid {
 		return "", conflict("This invoice has been paid.")
-	} else if !a.payable(s, inv.Status, inv.Total) {
+	}
+	if can, err := a.payable(ctx, s, inv); err != nil {
+		return "", err
+	} else if !can {
 		return "", errNoPay
 	}
 	client, err := a.storedStripe(s)
@@ -441,7 +464,9 @@ func (a *App) payPage(ctx context.Context, c Contact, id int64) (string, error) 
 		row, err := q.LockInvoice(ctx, id)
 		if err != nil {
 			return missing(err, "invoice")
-		} else if row.Status != Issued || !shownInPortal(row) {
+		} else if can, err := a.mayBePaid(ctx, q, s, row); err != nil {
+			return err
+		} else if !can {
 			return errNoPay
 		}
 		active, err := q.LockActivePayment(ctx, &id)
@@ -509,10 +534,10 @@ func (a *App) payPage(ctx context.Context, c Contact, id int64) (string, error) 
 			return err
 		}
 		p.SessionID, p.Status, p.NextCheckAt = &page.ID, payOpen, a.now().Add(payOpenCheck)
-		if wanted = row.Status == Issued && shownInPortal(*row) && a.takesPayments(now); !wanted {
+		if wanted, err = a.mayBePaid(ctx, q, now, *row); err == nil && !wanted {
 			p.NextCheckAt = a.now() // to close it
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return "", err
@@ -628,8 +653,8 @@ func (a *App) StripeEvent(ctx context.Context, body []byte, signature string) er
 	if s.WebhookSecret == nil {
 		return ErrStripeSignature
 	}
-	if a.stripeOff {
-		return fmt.Errorf("%w: HOURSETTLE_STRIPE is off", ErrStripeUnready)
+	if a.connectionsOff {
+		return fmt.Errorf("%w: HOURSETTLE_CONNECTIONS is off", ErrStripeUnready)
 	}
 	secret, err := a.vault.open(s.WebhookSecret, stripeSignUse)
 	if err != nil {
@@ -735,15 +760,16 @@ func (a *App) paymentArrived(ctx context.Context, q *store.Queries, inv *store.I
 		}
 		return a.record(ctx, q, AreaBilling, "Took a payment for invoice %s that needs looking at", number)
 	}
-	today := a.today().Time()
-	if err := q.SetInvoiceStatus(ctx, store.SetInvoiceStatusParams{ID: inv.ID, Status: Paid, PaidOn: &today}); err != nil {
+	if part, err := q.PartPaidInBooks(ctx, inv.ID); err != nil {
+		return err
+	} else if part {
+		p.Problem = payPart
+	}
+	if err := a.record(ctx, q, AreaBilling, "Took %s for invoice %04d to %s. %s opened the payment page",
+		formatPence(billing.Pence(p.AmountPence)), *inv.Number, inv.BuyerName, p.OpenedByName); err != nil {
 		return err
 	}
-	if err := q.CancelEmails(ctx, store.CancelEmailsParams{Invoice: &inv.ID, Kind: new(mailReminder)}); err != nil {
-		return err
-	}
-	return a.record(ctx, q, AreaBilling, "Took %s for invoice %04d to %s, and marked it as paid. %s opened the payment page",
-		formatPence(billing.Pence(p.AmountPence)), *inv.Number, inv.BuyerName, p.OpenedByName)
+	return a.markInvoice(ctx, q, *inv, Paid, new(a.today()))
 }
 
 func (a *App) paymentFailed(ctx context.Context, q *store.Queries, inv *store.Invoice, p *store.Payment) error {
@@ -897,7 +923,9 @@ func (a *App) askStripe(ctx context.Context, client stripe.Client, s store.Strip
 		if err != nil {
 			return stripe.Session{}, err
 		}
-		if inv.Status != Issued || !shownInPortal(inv) || !a.takesPayments(s) {
+		if can, err := a.mayBePaid(ctx, a.q, s, inv); err != nil {
+			return stripe.Session{}, err
+		} else if !can {
 			page, err := client.Expire(ctx, *p.SessionID)
 			if !isStripe(err, stripe.Refused) {
 				return page, err
@@ -951,11 +979,14 @@ type Payment struct {
 // canStillPay reports whether a client sees a way to pay an invoice online, or
 // would if no payment for it were on its way.
 func (a *App) canStillPay(ctx context.Context, s store.StripeSetting, id *int64) (bool, error) {
-	if id == nil || !a.takesPayments(s) {
+	if id == nil {
 		return false, nil
 	}
 	inv, err := a.q.GetInvoice(ctx, *id)
-	if err != nil || inv.Status != Issued || !shownInPortal(inv) {
+	if err != nil {
+		return false, err
+	}
+	if can, err := a.mayBePaid(ctx, a.q, s, inv); err != nil || !can {
 		return false, err
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)

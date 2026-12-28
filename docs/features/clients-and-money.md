@@ -55,16 +55,17 @@ It works if:
 31. An invoice shows managers how it was paid online: who opened the payment page, the email address given to Stripe, when, how much, and the reference in Stripe.
 32. Refunds are made in Stripe. A manager then marks the invoice as unpaid, and voids it if it is no longer owed. A late message from Stripe does not mark it as paid again.
 33. An invoice under 30p or from £1,000,000 cannot be paid online, because Stripe does not take it.
-34. `HOURSETTLE_STRIPE=off` on the server stops everything to do with Stripe, for a copy of the data that somebody is trying things on.
+34. If the company also uses Xero or QuickBooks, an invoice is not paid twice. One that is paid there is paid here, and its payment page closes. One that is partly paid there, or void there, cannot be paid online, because the page would ask for all of it. If the money was already on its way, managers are told that there may be some to send back. An invoice that was paid online stays paid if a payment is removed in the accounts, and the activity log says so. Hoursettle never records a payment there. If a client pays while the invoice is being voided there, it is void in both, and managers are told to send the money back.
+35. `HOURSETTLE_CONNECTIONS=off` on the server stops everything to do with Stripe, along with webhooks and accounting. It is for test copies and restored backups: a copy could close payment pages that clients have open, and a restored backup does not know what was paid since.
 
 ### Profit
 
-35. Only admins can see any of it, or know that costs exist. What a person costs is pay information. It is in no report, export, saved report or search that others can open, and the activity log says that a cost changed but never the figure.
-36. An admin sets what an hour of each person's time costs the company. A new figure starts on a date, so a pay rise does not rewrite last year. The first one covers all their time. Nothing is a different answer from £0.
-37. For each client, over whole months: hours, invoiced, cost, profit and margin. The total includes internal work, which costs money and earns none.
-38. Invoiced is what was issued for those months, before tax. A fixed price counts in the month its invoice was issued, and the work on it in the months it was done. Drafts and void invoices do not count. On an invoice for several months, added lines and discounts are shared among them in proportion to what each was charged.
-39. Cost is all the time that counts in those months, whether or not it was billable, at what each person cost on the day they worked. Time added late counts in the same month as it does on the invoice.
-40. It says when a figure is not the full story: months not invoiced yet, a fixed price not invoiced yet, a fixed price whose work and invoice are in different months, hours over that are charged when a longer period ends or that come from before these months, and time by people with no cost set. The total says so too. A client with time that has no cost has no margin, and comes below those that are complete.
+36. Only admins can see any of it, or know that costs exist. What a person costs is pay information. It is in no report, export, saved report or search that others can open, and the activity log says that a cost changed but never the figure.
+37. An admin sets what an hour of each person's time costs the company. A new figure starts on a date, so a pay rise does not rewrite last year. The first one covers all their time. Nothing is a different answer from £0.
+38. For each client, over whole months: hours, invoiced, cost, profit and margin. The total includes internal work, which costs money and earns none.
+39. Invoiced is what was issued for those months, before tax. A fixed price counts in the month its invoice was issued, and the work on it in the months it was done. Drafts and void invoices do not count. On an invoice for several months, added lines and discounts are shared among them in proportion to what each was charged.
+40. Cost is all the time that counts in those months, whether or not it was billable, at what each person cost on the day they worked. Time added late counts in the same month as it does on the invoice.
+41. It says when a figure is not the full story: months not invoiced yet, a fixed price not invoiced yet, a fixed price whose work and invoice are in different months, hours over that are charged when a longer period ends or that come from before these months, and time by people with no cost set. The total says so too. A client with time that has no cost has no margin, and comes below those that are complete.
 
 ## Left out
 

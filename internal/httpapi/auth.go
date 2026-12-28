@@ -111,7 +111,7 @@ func (s *server) requireRecent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.app.Now().Sub(time.Unix(s.sessions.GetInt64(r.Context(), sinceKey), 0)) > recentLasts {
 			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error": "Sign in again to change this. It has been a while, and this is a sensitive setting.", "code": "recent",
+				"error": "Sign in again to change this. It has been a while since you did.", "code": "recent",
 			})
 			return
 		}
@@ -182,7 +182,7 @@ func (s *server) begin(ctx context.Context, user app.User, method string) error 
 	if err := s.sessions.RenewToken(ctx); err != nil {
 		return err
 	}
-	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey, contactKey, contactVersionKey} {
+	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey, contactKey, contactVersionKey, accountingKey, accountingNoticeKey} {
 		s.sessions.Remove(ctx, key)
 	}
 	s.sessions.Put(ctx, userKey, user.ID)

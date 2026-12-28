@@ -28,7 +28,7 @@ const Password = "hoursettle-demo"
 // The story ends in the present: Harbour's quarter finished last month and is
 // waiting to be closed.
 func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time, options app.Options, mail string) error {
-	l := &loader{ctx: ctx, now: now, present: now, today: billing.DateOf(now), mail: mail, pretend: options.Stripe != nil && !options.StripeOff && options.SecretKey != ""}
+	l := &loader{ctx: ctx, now: now, present: now, today: billing.DateOf(now), mail: mail, pretend: options.Stripe != nil && !options.ConnectionsOff && options.SecretKey != ""}
 	options.Now = func() time.Time { return l.now }
 	var err error
 	if l.app, err = app.New(pool, options); err != nil {

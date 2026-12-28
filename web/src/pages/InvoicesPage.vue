@@ -7,6 +7,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
+import BookNotices from '../components/BookNotices.vue'
 import DatePicker from '../components/DatePicker.vue'
 import EmailNotices from '../components/EmailNotices.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -50,6 +51,7 @@ const to = ref(today())
   <ErrorNote :message="error" />
   <PaymentNotices @changed="reload" />
   <EmailNotices @changed="reload" @failed="failed = $event" />
+  <BookNotices @changed="reload" />
   <EmptyState v-if="invoices && !invoices.length" title="No invoices yet" description="Closing a month drafts its invoice here.">
     <Button as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
   </EmptyState>

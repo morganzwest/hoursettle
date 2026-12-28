@@ -32,10 +32,10 @@ Then run `docker compose up -d --wait` again.
 | In `.env` | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. It is fixed the first time the database starts. |
-| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email and online payment. If it is lost or changed, all of them have to be set up again. |
+| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email, online payment, Xero, QuickBooks and webhooks. If it is lost or changed, they all have to be set up again. |
 | `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. Links in email lead there. |
 | `HOURSETTLE_EMAIL` | `off` stops all email, whatever is set inside Hoursettle. |
-| `HOURSETTLE_STRIPE` | `off` stops everything to do with Stripe, whatever is set inside Hoursettle. |
+| `HOURSETTLE_CONNECTIONS` | `off` stops webhooks, Xero, QuickBooks and Stripe, whatever is set inside Hoursettle. |
 | `HOURSETTLE_PROXY` | `true` if every request comes through a proxy. |
 | `COMPOSE_PROFILES` | `https` starts the HTTPS server included. |
 | `TZ` | Decides when a day, and so a month, ends. |
@@ -67,6 +67,23 @@ To try it first, do the same in Stripe's test mode. A test key only tries the co
 
 You choose the ways to pay in Stripe's own settings, and make refunds there. After refunding an invoice, mark it as unpaid in Hoursettle, and void it if it is no longer owed.
 
+## Connect Xero or QuickBooks
+
+Optional. Hoursettle sends each invoice when you issue it, and marks it as paid when it is paid there. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` starting with `https://`.
+
+You make an app of your own, so that nobody else stands between Hoursettle and your accounts.
+
+1. In Hoursettle, open **Connections**, choose Xero or QuickBooks, and copy the redirect address.
+2. For Xero, sign in at [developer.xero.com](https://developer.xero.com/app/manage) and add a **web app**. For QuickBooks, sign in at [developer.intuit.com](https://developer.intuit.com) and add an app for **accounting**. Paste in the redirect address, for QuickBooks among the **production** settings of the app. Intuit asks some questions about the app before it gives you production keys. The development keys only work with a sandbox.
+3. Copy the app's client ID and secret into Hoursettle, and choose **Sign in**. Pick the company whose accounts to use.
+4. Choose where sales go and which tax rate to use. Nothing is sent before that.
+
+The accounts have to be in pounds. QuickBooks has to be for a company outside the United States, with **custom transaction numbers** turned on under Sales in its settings.
+
+Invoices keep their Hoursettle numbers. If the accounts already have some of the next ones, the page says so. Set a higher next number under **Company** first.
+
+Other programs can use the [API and webhooks](API.md).
+
 ## Back it up
 
 Everything is in the database, including the logo. This writes it to one file, and people can carry on working meanwhile:
@@ -83,7 +100,11 @@ This **replaces everything** in Hoursettle with the backup.
 
 **If Hoursettle sends email, put `HOURSETTLE_EMAIL=off` in `.env` first.** The backup does not know about payments marked or email sent since, so clients who have paid could be chased, and email that was waiting could go twice. After restoring, bring payments up to date, then remove the line and run `docker compose up -d` again. What was waiting is dropped, reminders due while it was off are left out, and none goes until the day after. For a copy that you only want to try something on, keep `HOURSETTLE_EMAIL=off`.
 
-**If you take payments online, put `HOURSETTLE_STRIPE=off` in `.env` first too.** Hoursettle does not remember payments made since the backup, so clients could pay twice. After restoring, look in Stripe for them and mark those invoices as paid by hand. Then remove the line and run `docker compose up -d` again. For a copy that you only want to try something on, keep it off, or the copy could close payment pages that clients have open.
+**If it uses Xero, QuickBooks, webhooks or online payment, add `HOURSETTLE_CONNECTIONS=off` too.** The backup does not know which invoices were sent since. After restoring, look for invoices in the accounts with numbers from after the backup, and set a higher next number under **Company**. Then remove the line and run `docker compose up -d` again. An invoice that is in the accounts already is found by its number, not sent twice. If Xero or QuickBooks says it is signed out, connect it again. For a copy, always keep it `off`: a copy that connects signs out the original.
+
+**Payments made online since the backup are not in it either**, so clients could pay twice. Before removing the line, look in Stripe for them and mark those invoices as paid by hand. A copy that is not `off` could close payment pages that clients have open.
+
+A restored backup also brings back API keys that were deleted since. Delete them again under **Connections**, **API keys**.
 
 ```sh
 docker compose stop app

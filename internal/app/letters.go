@@ -199,7 +199,9 @@ func (a *App) composeInvoice(ctx context.Context, e store.Email, s EmailSettings
 		l.Button, l.Link = "View invoice", a.url+"/portal/invoices/"+formatID(inv.ID)
 		if s, err := a.q.GetStripeSettings(ctx); err != nil {
 			return l, err
-		} else if a.payable(s, inv.Status, inv.Total) && !inv.Arriving {
+		} else if can, err := a.payable(ctx, s, inv); err != nil {
+			return l, err
+		} else if can && !inv.Arriving {
 			l.Button = "View and pay"
 		}
 	}

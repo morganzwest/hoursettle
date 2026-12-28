@@ -123,3 +123,33 @@ func begin(t *testing.T) (ctx context.Context, db *sql.DB, p *goose.Provider, ru
 	}
 	return ctx, db, p, run, is
 }
+
+// Connections come to a database that is in use, and go again.
+func TestConnectionsArrive(t *testing.T) {
+	ctx, db, p, run, is := begin(t)
+	if _, err := p.DownTo(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	run(`INSERT INTO clients (name) VALUES ('Harbour');
+		INSERT INTO users (email, name, password_hash, role) VALUES ('a@example.com', 'A', '', 'manager');
+		INSERT INTO projects (name, client_id) VALUES ('Site', 1);
+		INSERT INTO time_entries (user_id, project_id, worked_on, counts_in, minutes, description) VALUES (1, 1, '2026-01-05', '2026-01-01', 60, 'Work');
+		INSERT INTO invoices (client_id, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp)
+		VALUES (1, 'issued', 1, '2026-02-01', '2026-03-01', '', '', '', 'Harbour', '', '', 'VAT', 2000)`)
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	is(`SELECT count(*) FROM time_entries WHERE import_id IS NULL AND import_key IS NULL`, "1")
+	is(`SELECT concat_ws(' ', count(*), max(provider), count(book_id)) FROM accounting`, "1  0")
+	is(`SELECT count(*) FROM book_invoices`, "0") // nothing is sent because it was there before
+
+	run(`INSERT INTO imports (kind, file, added, by_name, created_at) VALUES ('time', 'time.csv', 1, 'A', now());
+		INSERT INTO time_entries (user_id, project_id, worked_on, counts_in, minutes, description, import_id, import_key) VALUES (1, 1, '2026-01-06', '2026-01-01', 60, 'More', 1, 'x')`)
+	if _, err := p.DownTo(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	is(`SELECT count(*) FROM time_entries`, "2")
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+}

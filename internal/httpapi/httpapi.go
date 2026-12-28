@@ -58,6 +58,7 @@ func New(c Config) http.Handler {
 
 	r.Get("/healthz", s.health)
 	r.Route("/scim/v2", s.scimRoutes)
+	r.Route("/v1", s.v1Routes)
 	r.Route("/api", func(r chi.Router) {
 		sameSite := http.NewCrossOriginProtection()
 		// A SAML provider answers by having the browser post a form here from
@@ -215,6 +216,7 @@ func New(c Config) http.Handler {
 				r.Get("/invoices/{id}/payments", s.invoicePayments)
 				r.Get("/payment-status", s.paymentStatus)
 				r.Post("/payments/{payment}/dealt-with", s.dealWithPayment)
+				s.billingConnections(r)
 			})
 
 			// Admin: people, sign-in and the company's details.
@@ -236,6 +238,7 @@ func New(c Config) http.Handler {
 				r.Get("/costs", s.costs)
 				r.Put("/costs/{id}", s.setCost)
 				r.Delete("/costs/{id}", s.deleteCost)
+				s.adminConnections(r)
 				r.Group(func(r chi.Router) {
 					r.Use(s.requireRecent)
 					r.Put("/email", s.updateEmail)
