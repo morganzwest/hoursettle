@@ -3,7 +3,8 @@ import { computed } from 'vue'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { invoiceNumber, longDate, longMonth, money, monthName, short, signed, words } from '../format'
-import type { Invoice } from '../types'
+import { invoiceRows, partLabel } from '../invoices'
+import type { Invoice, Statement } from '../types'
 import CompanyLogo from './CompanyLogo.vue'
 import InvoiceStatus from './InvoiceStatus.vue'
 
@@ -17,8 +18,14 @@ const facts = computed(() => {
     ['Your reference', i.reference],
   ].filter((f): f is [string, string] => !!f[1])
 })
+const rows = computed(() => invoiceRows(props.inv))
+const hours = computed(() => props.inv.parts.flatMap((p) => {
+  if (!p.statement) return []
+  const heading = p.statement.settled ? 'How the hours were worked out' : 'Hours so far'
+  return { part: p, s: p.statement, heading: props.inv.parts.length > 1 ? `${partLabel(p)}: ${heading[0]!.toLowerCase()}${heading.slice(1)}` : heading }
+}))
+const sum = (s: Statement, key: 'allowedMinutes' | 'usedMinutes') => s.months.reduce((n, m) => n + m[key], 0)
 const owed = computed(() => props.inv.status === 'draft' || props.inv.status === 'issued')
-const sum = (key: 'allowedMinutes' | 'usedMinutes') => props.inv.statement!.months.reduce((n, m) => n + m[key], 0)
 </script>
 
 <template>
@@ -49,22 +56,23 @@ const sum = (key: 'allowedMinutes' | 'usedMinutes') => props.inv.statement!.mont
   </div>
   <Table>
     <TableBody>
-      <TableRow v-for="(l, i) in inv.lines" :key="i" class="hover:bg-transparent"><TableCell class="pl-0 whitespace-normal">{{ l.description }}</TableCell><TableCell class="pr-0 text-right">{{ money(l.amountPence) }}</TableCell></TableRow>
+      <TableRow v-for="(l, i) in rows" :key="i" class="hover:bg-transparent" :class="{ 'font-medium': l.bold, 'text-muted-foreground': l.muted }"><TableCell class="whitespace-normal wrap-anywhere" :class="l.indent ? 'pl-4' : 'pl-0'">{{ l.label }}</TableCell><TableCell class="pr-0 text-right align-top">{{ l.pence === undefined ? '' : money(l.pence) }}</TableCell></TableRow>
       <TableRow v-if="inv.taxRateBasisPoints" class="border-t-foreground/40 hover:bg-transparent"><TableCell class="pl-0">Total before {{ inv.taxLabel }}</TableCell><TableCell class="pr-0 text-right">{{ money(inv.subtotalPence) }}</TableCell></TableRow>
       <TableRow v-if="inv.taxRateBasisPoints" class="hover:bg-transparent"><TableCell class="pl-0">{{ inv.taxLabel }} at {{ inv.taxRateBasisPoints / 100 }}%</TableCell><TableCell class="pr-0 text-right">{{ money(inv.taxPence) }}</TableCell></TableRow>
       <TableRow class="border-t-foreground text-base font-semibold hover:bg-transparent"><TableCell class="pl-0">{{ owed ? 'Total due' : 'Total' }}</TableCell><TableCell class="pr-0 text-right">{{ money(inv.totalPence) }}</TableCell></TableRow>
     </TableBody>
   </Table>
 
-  <section v-if="inv.statement" class="mt-7 break-inside-avoid">
-    <h2 class="mb-1 font-medium">{{ inv.statement.settled ? 'How the hours were worked out' : 'Hours so far' }}</h2>
+  <p v-if="inv.note" class="mt-4 break-inside-avoid whitespace-pre-line wrap-anywhere">{{ inv.note }}</p>
+  <section v-for="{ part, s, heading } in hours" :key="inv.parts.indexOf(part)" class="mt-7 break-inside-avoid">
+    <h2 class="mb-1 font-medium">{{ heading }}</h2>
     <Table>
       <TableHeader>
         <TableRow class="hover:bg-transparent"><TableHead class="pl-0">Month</TableHead><TableHead class="text-right">Allowed</TableHead><TableHead class="text-right">Used</TableHead><TableHead class="pr-0 text-right">Difference</TableHead></TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-if="inv.statement.carriedInMinutes" class="hover:bg-transparent"><TableCell colspan="3" class="pl-0">Unused hours carried in</TableCell><TableCell class="pr-0 text-right">{{ signed(-inv.statement.carriedInMinutes) }}</TableCell></TableRow>
-        <TableRow v-for="m in inv.statement.months" :key="m.month" class="hover:bg-transparent">
+        <TableRow v-if="s.carriedInMinutes" class="hover:bg-transparent"><TableCell colspan="3" class="pl-0">Unused hours carried in</TableCell><TableCell class="pr-0 text-right">{{ signed(-s.carriedInMinutes) }}</TableCell></TableRow>
+        <TableRow v-for="m in s.months" :key="m.month" class="hover:bg-transparent">
           <TableCell class="pl-0">{{ longMonth(m.month) }}</TableCell>
           <TableCell class="text-right">{{ short(m.allowedMinutes) }}</TableCell>
           <TableCell class="text-right">{{ short(m.usedMinutes) }}</TableCell>
@@ -72,16 +80,16 @@ const sum = (key: 'allowedMinutes' | 'usedMinutes') => props.inv.statement!.mont
         </TableRow>
         <TableRow class="border-t-foreground font-semibold hover:bg-transparent">
           <TableCell class="pl-0">Balance</TableCell>
-          <TableCell class="text-right">{{ short(sum('allowedMinutes')) }}</TableCell>
-          <TableCell class="text-right">{{ short(sum('usedMinutes')) }}</TableCell>
-          <TableCell class="pr-0 text-right">{{ signed(inv.statement.balanceMinutes) }}</TableCell>
+          <TableCell class="text-right">{{ short(sum(s, 'allowedMinutes')) }}</TableCell>
+          <TableCell class="text-right">{{ short(sum(s, 'usedMinutes')) }}</TableCell>
+          <TableCell class="pr-0 text-right">{{ signed(s.balanceMinutes) }}</TableCell>
         </TableRow>
       </TableBody>
     </Table>
     <p class="mt-2 text-muted-foreground">
-      <template v-if="!inv.statement.settled">Hours are averaged until the end of {{ monthName(inv.statement.last) }}. Any difference is settled then.</template>
-      <template v-else-if="inv.statement.waivedMinutes">{{ words(inv.statement.waivedMinutes) }} waived, so {{ words(inv.statement.billedMinutes) }} charged.</template>
-      <template v-else-if="inv.statement.carriedOutMinutes">{{ words(inv.statement.carriedOutMinutes) }} carried forward.</template>
+      <template v-if="!s.settled">Hours are averaged until the end of {{ monthName(s.last) }}. Any difference is settled then.</template>
+      <template v-else-if="s.waivedMinutes">{{ words(s.waivedMinutes) }} waived, so {{ words(s.billedMinutes) }} charged.</template>
+      <template v-else-if="s.carriedOutMinutes">{{ words(s.carriedOutMinutes) }} carried forward.</template>
     </p>
   </section>
   <p v-if="inv.paymentDetails && owed" class="mt-6 break-inside-avoid whitespace-pre-line">{{ inv.paymentDetails }}</p>

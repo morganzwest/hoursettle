@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +17,17 @@ import (
 type MonthEnd struct {
 	Month billing.Month  `json:"month"` // the latest month to have finished
 	Items []MonthEndItem `json:"items"`
+	// Uninvoiced is whatever else was on an invoice that was voided in the
+	// last year or so, and is on no other.
+	Uninvoiced []Uninvoiced `json:"uninvoiced"`
+}
+
+// Uninvoiced is a closed month or a fixed price whose invoice was voided.
+type Uninvoiced struct {
+	AgreementID int64      `json:"agreementId"`
+	ClientName  string     `json:"clientName"`
+	Name        string     `json:"name"`
+	Invoice     InvoiceRef `json:"invoice"`
 }
 
 // MonthEndItem is one agreement's month: ready to close, or already closed.
@@ -26,7 +38,9 @@ type MonthEndItem struct {
 	Line      MonthView        `json:"line"`
 	Window    WindowView       `json:"window"`
 	Invoice   *InvoiceRef      `json:"invoice"`
-	Time      []MonthTime      `json:"time"`
+	// Voided is the invoice it was on, if that is void and it is on no other.
+	Voided *InvoiceRef `json:"voided,omitempty"`
+	Time   []MonthTime `json:"time"`
 
 	// Unapproved is the weeks with time in this month that nobody has approved,
 	// and Unsubmitted the people whose time may be missing from it.
@@ -70,7 +84,7 @@ func (l *ledger) month(m billing.Month) (billing.Window, billing.MonthLine, erro
 // MonthEnd lists every agreement with a finished month to close, then those
 // whose latest month is closed.
 func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
-	out := MonthEnd{Month: a.today().In().Add(-1), Items: []MonthEndItem{}}
+	out := MonthEnd{Month: a.today().In().Add(-1), Items: []MonthEndItem{}, Uninvoiced: []Uninvoiced{}}
 	ledgers, err := a.ledgers(ctx, nil)
 	if err != nil {
 		return out, err
@@ -95,7 +109,17 @@ func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 		}
 	}
 	out.Items = append(out.Items, closed...)
-	return out, nil
+	rows, err := a.q.ListUninvoiced(ctx, a.today().AddDays(-400).Time())
+	for _, r := range rows {
+		month := monthPtr(r.Month)
+		shown := slices.ContainsFunc(out.Items, func(i MonthEndItem) bool {
+			return i.Agreement.ID == r.AgreementID && month != nil && i.Month == *month
+		})
+		if !shown {
+			out.Uninvoiced = append(out.Uninvoiced, Uninvoiced{r.AgreementID, r.ClientName, partLabel(r.Name, month), InvoiceRef{r.ID, r.Status, r.Number}})
+		}
+	}
+	return out, err
 }
 
 func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (MonthEndItem, error) {
@@ -120,6 +144,14 @@ func (a *App) monthEndItem(ctx context.Context, l *ledger, m billing.Month) (Mon
 	}
 	if item.Invoice, err = a.liveInvoice(ctx, a.q, l.row.ID, &m); err != nil {
 		return item, err
+	}
+	if item.Closed && item.Invoice == nil {
+		void, err := a.q.GetVoidInvoice(ctx, store.GetVoidInvoiceParams{AgreementID: l.row.ID, Month: m.First().Time()})
+		if err == nil {
+			item.Voided = &InvoiceRef{void.ID, void.Status, void.Number}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return item, err
+		}
 	}
 	rows, err := a.q.ListTimeForMonth(ctx, store.ListTimeForMonthParams{AgreementID: &l.row.ID, CountsIn: m.First().Time()})
 	for _, r := range rows {
@@ -149,11 +181,11 @@ type CloseInput struct {
 
 // CloseMonth locks a finished month's time, settles the window if it ends
 // there, and drafts an invoice. It returns nil if there was nothing to charge.
-func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in CloseInput) (*InvoiceRef, error) {
+func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in CloseInput) (*Drafted, error) {
 	if err := optional(&in.Reason, "the reason", 500); err != nil {
 		return nil, err
 	}
-	var ref *InvoiceRef
+	var ref *Drafted
 	err := a.changeAgreement(ctx, agreementID, func(q *store.Queries, l *ledger) error {
 		if l.closed(in.Month) {
 			return conflict("%s is already closed.", formatMonth(in.Month))
@@ -213,14 +245,14 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 
 		var lines []InvoiceLine
 		if line.Fee > 0 {
-			lines = append(lines, InvoiceLine{"Monthly fee, " + formatMonth(in.Month), line.Fee})
+			lines = append(lines, InvoiceLine{Description: "Monthly fee, " + formatMonth(in.Month), Amount: line.Fee})
 		}
 		if amount := billing.Charge(charged, w.Rate); amount > 0 {
 			what := formatMinutes(charged) + " over the agreed hours"
 			if l.row.Kind == PayAsYouGo {
 				what = formatMinutes(charged) + " in " + formatMonth(in.Month)
 			}
-			lines = append(lines, InvoiceLine{what + ", at " + formatPence(w.Rate) + " an hour", amount})
+			lines = append(lines, InvoiceLine{Description: what + ", at " + formatPence(w.Rate) + " an hour", Amount: amount})
 		}
 		summary := fmt.Sprintf("Closed %s for %s", formatMonth(in.Month), l)
 		if in.Waive > 0 {
@@ -232,10 +264,7 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 		if err := a.record(ctx, q, AreaBilling, "%s", summary); err != nil {
 			return err
 		}
-		if len(lines) == 0 {
-			return nil
-		}
-		ref, err = a.draftInvoice(ctx, q, l, &in.Month, lines, l.statement(w, in.Waive))
+		ref, err = a.draftCharges(ctx, q, l, &in.Month, lines, l.statement(w, in.Waive))
 		return err
 	})
 	return ref, err
@@ -274,28 +303,16 @@ func (l *ledger) statement(w billing.Window, waived billing.Minutes) *Statement 
 	return s
 }
 
-// ReopenMonth undoes the latest close, deleting its draft invoice.
+// ReopenMonth undoes the latest close. Its draft invoice is deleted, or if
+// there is more to it than that month, keeps a place for it.
 func (a *App) ReopenMonth(ctx context.Context, agreementID int64) error {
 	return a.changeAgreement(ctx, agreementID, func(q *store.Queries, l *ledger) error {
 		if l.lastClosed == nil {
 			return conflict("No months are closed.")
 		}
 		month := l.lastClosed.First().Time()
-		inv, err := q.GetLiveInvoice(ctx, store.GetLiveInvoiceParams{AgreementID: agreementID, Month: &month})
-		if err == nil {
-			// Look again under a lock, in case it is being issued right now.
-			inv, err = q.LockInvoice(ctx, inv.ID)
-		}
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
+		if err := a.takeCharges(ctx, q, l, *l.lastClosed); err != nil {
 			return err
-		case inv.Status == Issued || inv.Status == Paid:
-			return conflict("Invoice %04d has been issued for %s. Void it before reopening the month.", *inv.Number, formatMonth(*l.lastClosed))
-		case inv.Status == Draft:
-			if err := q.DeleteInvoice(ctx, inv.ID); err != nil {
-				return err
-			}
 		}
 		if err := q.DeletePeriod(ctx, store.DeletePeriodParams{AgreementID: agreementID, Month: month}); err != nil {
 			return err

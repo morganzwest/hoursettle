@@ -386,15 +386,11 @@ func (a *App) InvoiceEmails(ctx context.Context, id int64) (InvoiceEmails, error
 	if err != nil {
 		return out, err
 	}
-	what, err := a.invoiceSubject(ctx, row)
-	if err != nil {
-		return out, err
-	}
 	hello := "Hello,"
 	if len(out.To) == 1 {
 		hello = greeting(client, out.To[0])
 	}
-	out.Message = hello + "\n\nOur invoice for " + what + " is attached.\n\nThank you,\n" + inv.SellerName
+	out.Message = hello + "\n\nOur invoice for " + inv.subject() + " is attached.\n\nThank you,\n" + inv.SellerName
 	return out, nil
 }
 
@@ -422,13 +418,20 @@ func lastFailed(emails []store.Email) []string {
 	return out
 }
 
-// invoiceSubject says what an invoice is for, in a few words.
-func (a *App) invoiceSubject(ctx context.Context, row store.Invoice) (string, error) {
-	if row.Month != nil {
-		return formatMonth(monthOf(*row.Month)), nil
+// subject says what an invoice is for, in a few words: its months, and any
+// fixed prices.
+func (inv Invoice) subject() string {
+	months, names := []string{}, []string{}
+	for _, p := range inv.Parts {
+		list, what := &names, p.Name
+		if p.Month != nil {
+			list, what = &months, formatMonth(*p.Month)
+		}
+		if !slices.Contains(*list, what) {
+			*list = append(*list, what)
+		}
 	}
-	agreement, err := a.q.GetAgreement(ctx, row.AgreementID)
-	return agreement.Agreement.Name, err
+	return joinWords(append(months, names...))
 }
 
 // SetInvoiceReminders stops reminders for one invoice, or starts them again.

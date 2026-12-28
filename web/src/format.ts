@@ -4,7 +4,7 @@ const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GB
 
 const wholePounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', maximumFractionDigits: 0 })
 
-export const money = (pence: number) => pounds.format(pence / 100)
+export const money = (pence: number) => pounds.format(pence / 100).replace('-', '−')
 
 /** Without pennies, for totals at a glance. */
 export const roughMoney = (pence: number) => wholePounds.format(pence / 100)
@@ -117,9 +117,21 @@ export function weekRange(from: string): string {
 }
 
 /** The same, where there is little room. */
-export const shortWeekRange = (from: string) => `${shortDate(from)} to ${shortDate(addDays(from, 6))}`
+export function shortWeekRange(from: string): string {
+  const to = addDays(from, 6)
+  return `${from.slice(0, 7) === to.slice(0, 7) ? dayNumber(from) : shortDate(from)} to ${shortDate(to)}`
+}
 
 export const invoiceNumber = (n: number) => String(n).padStart(4, '0')
+
+/** Basis points as 20% or 12.5%. */
+export const percent = (basisPoints: number) => `${basisPoints / 100}%`
+
+/** Reads a percentage as typed. Returns basis points or null. */
+export function parsePercent(text: string): number | null {
+  const t = text.trim().replace(/\s*%$/, '')
+  return /^\d+(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : null
+}
 
 /** Everything sent about an invoice in one go, newest first. Copies for the company are left out. */
 export function sendings(emails: SentEmail[]) {
