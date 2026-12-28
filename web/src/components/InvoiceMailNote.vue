@@ -18,9 +18,10 @@ const lines = computed(() => {
   const group = (status: SentEmail['status']) => latest.filter((e) => e.status === status)
   return { sent: group('sent'), waiting: group('waiting'), failed: group('failed') }
 })
+const held = computed(() => lines.value.waiting.find((e) => e.problem && e.nextAt))
 const reminded = computed(() => real.value.filter((e) => e.kind === 'reminder' && e.status === 'sent').map((e) => e.sentAt!))
 const failedReminder = computed(() => (real.value[0]?.kind === 'reminder' && real.value[0].status === 'failed' ? real.value[0] : undefined))
-const to = (list: SentEmail[]) => listed(list.map((e) => e.to))
+const to = (list: SentEmail[]) => listed(list.map((e) => e.to).toReversed())
 
 const { busy, error, run } = useAction()
 const remind = (on: boolean) => run(async () => { await api.put(`/invoices/${props.invoice.id}/reminders`, { on }); emit('changed') })
@@ -31,7 +32,7 @@ const shown = computed(() => real.value.length > 0 || (reminder.value && reminde
 <template>
   <div v-if="shown" class="mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg bg-muted px-3 py-2 text-sm print:hidden">
     <p v-if="lines.sent.length">Emailed to <span class="font-medium break-words">{{ to(lines.sent) }}</span>, {{ moment(lines.sent[0]!.sentAt!) }}.</p>
-    <p v-if="lines.waiting.length" class="text-muted-foreground">On its way to {{ to(lines.waiting) }}.<template v-if="lines.waiting[0]!.problem"> {{ lines.waiting[0]!.problem }} It is tried again {{ moment(lines.waiting[0]!.nextAt!) }}.</template></p>
+    <p v-if="lines.waiting.length" class="text-muted-foreground">On its way to {{ to(lines.waiting) }}.<template v-if="held"> {{ held.problem }} The next try is {{ moment(held.nextAt!) }}.</template></p>
     <div v-if="lines.failed.length || failedReminder" class="flex flex-wrap items-center justify-between gap-2">
       <p class="text-destructive">
         <template v-if="lines.failed.length">Not emailed to {{ to(lines.failed) }}. {{ lines.failed[0]!.problem }}</template>

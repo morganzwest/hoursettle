@@ -67,6 +67,11 @@ const sendTest = async () => {
   if (await test.run(() => api.post('/email/test', body()))) tested.value = `Sent to ${user.value!.email}. Check that it arrived.`
 }
 
+// An answer is only about the settings that were tried.
+watch(() => JSON.stringify(body()), () => {
+  tested.value = test.error.value = ''
+})
+
 const previewing = ref(false)
 const previews = ref<{ day: number; subject: string; text: string }[]>([])
 const preview = () =>
@@ -184,7 +189,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
               <TableCell class="align-top text-muted-foreground max-md:hidden">{{ capital(moment(e.sentAt ?? e.at)) }}</TableCell>
               <TableCell class="align-top whitespace-normal">
                 <Badge :variant="e.status === 'failed' ? 'destructive' : e.status === 'sent' ? 'secondary' : 'outline'">{{ states[e.status] }}</Badge>
-                <p v-if="e.problem && e.status !== 'sent'" class="mt-0.5 text-xs text-muted-foreground">{{ e.problem }}<template v-if="e.nextAt"> Tried again {{ moment(e.nextAt) }}.</template></p>
+                <p v-if="e.problem && e.status !== 'sent'" class="mt-0.5 text-xs text-muted-foreground">{{ e.problem }}<template v-if="e.nextAt"> The next try is {{ moment(e.nextAt) }}.</template></p>
               </TableCell>
             </TableRow>
           </TableBody>
