@@ -433,7 +433,8 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 			today := a.today().Time()
 			p.PaidOn, summary = &today, "Marked invoice %04d to %s as paid"
 		case Void:
-			summary = "Voided invoice %04d to %s"
+			today := a.today().Time()
+			p.VoidedOn, summary = &today, "Voided invoice %04d to %s"
 		}
 		if err := q.SetInvoiceStatus(ctx, p); err != nil {
 			return err

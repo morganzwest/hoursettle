@@ -24,7 +24,7 @@ const what = computed(() => {
   const reminders = props.emails?.reminder?.state === 'next'
   return `${buyerName} cannot see it.${reminders ? ' Reminders still go.' : ''}${emailed ? ' Any link to it in an email no longer works.' : ''}`
 })
-const set = (inPortal: boolean) => run(async () => { await api.put(`/invoices/${props.invoice.id}/options`, { inPortal }); emit('changed') })
+const set = (inPortal: boolean) => run(async () => { await api.put(`/invoices/${props.invoice.id}/options`, { inPortal }) }).then(() => emit('changed'))
 </script>
 
 <template>

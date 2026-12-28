@@ -68,7 +68,7 @@ function outcome(i: MonthEndItem): string {
 }
 
 const { busy, error, run } = useAction()
-type Drafted = InvoiceRef & { joined?: boolean; fixed?: boolean }
+type Drafted = InvoiceRef & { joined?: boolean; fixed?: boolean; hidden?: boolean }
 const done = ref<{ text: string; invoice: Drafted | null } | null>(null)
 
 const close = (i: MonthEndItem) =>
@@ -85,7 +85,7 @@ const close = (i: MonthEndItem) =>
         await reload()
         throw e
       })
-    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.${invoice?.fixed ? ' The percentage discount there does not cover it.' : ''}`, invoice }
+    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.${invoice?.fixed ? ' The percentage discount there does not cover it.' : ''}${invoice?.hidden ? ' It is hidden from the portal, as the one before it was.' : ''}`, invoice }
     open.value = null
     reset()
     await reload()
@@ -110,7 +110,7 @@ const close = (i: MonthEndItem) =>
     <section v-for="i in data.items" :key="i.agreement.id">
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2 text-sm md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem_5.5rem] md:py-1.5" :class="{ 'text-muted-foreground': i.closed }">
         <div class="2xl:flex 2xl:items-baseline 2xl:gap-2">
-          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium whitespace-nowrap hover:underline">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
+          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline md:whitespace-nowrap">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
           <p class="truncate text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
         <div class="max-md:hidden 2xl:flex 2xl:items-baseline 2xl:gap-2">
