@@ -916,12 +916,15 @@ WITH worked AS (
             OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = sqlc.arg(viewer))
             OR EXISTS (SELECT 1 FROM client_teams c JOIN team_members m ON m.team_id = c.team_id
                 WHERE c.client_id = p.client_id AND m.user_id = sqlc.arg(viewer))) AS covered,
-        md5(string_agg(concat_ws(':', t.id, t.project_id, t.worked_on, t.minutes, t.agreement_id IS NULL, t.description), ',' ORDER BY t.id)) AS version
+        md5(jsonb_agg(jsonb_build_array(t.id, t.project_id, t.worked_on, t.minutes, t.agreement_id IS NULL, t.description) ORDER BY t.id)::text) AS version
     FROM time_entries t
     JOIN projects p ON p.id = t.project_id
     LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
     WHERE (sqlc.narg(user_id)::bigint IS NULL OR t.user_id = sqlc.narg(user_id))
       AND t.worked_on BETWEEN sqlc.arg(from_day)::date AND sqlc.arg(to_day)::date
+      -- Years of approved weeks, before they are added up.
+      AND (NOT sqlc.arg(waiting)::boolean OR NOT EXISTS (SELECT 1 FROM timesheets a WHERE a.user_id = t.user_id AND a.status = 'approved'
+          AND a.first_day = greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date))
     GROUP BY 1, 2
 ), weeks AS (
     SELECT coalesce(w.user_id, s.user_id) AS user_id, coalesce(w.first_day, s.first_day) AS first_day,
@@ -986,7 +989,8 @@ WHERE t.agreement_id = sqlc.arg(agreement_id) AND t.counts_in = sqlc.arg(month)
   AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= sqlc.arg(starts)::date)
 ORDER BY 3, 2, 1;
 
--- People on an agreement's projects with a week in the month they have not submitted.
+-- People on an agreement's projects with a week in the month they have not
+-- submitted. A week whose billable time is all in closed months is finished.
 -- name: ListUnsubmitted :many
 SELECT DISTINCT u.id, u.name
 FROM projects p
@@ -998,6 +1002,11 @@ WHERE p.agreement_id = sqlc.arg(agreement_id) AND p.active AND u.active AND extr
   AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
   AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
       AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
+  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+      WHERE t.user_id = u.id AND t.agreement_id IS NOT NULL
+        AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
+            AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
+      HAVING bool_and(x.month IS NOT NULL))
 ORDER BY 2, 1;
 
 -- name: MinutesByDay :many
@@ -1012,6 +1021,9 @@ SELECT user_id FROM nudges WHERE week = $1;
 
 -- name: DeleteOldNudges :exec
 DELETE FROM nudges WHERE week < $1;
+
+-- name: CancelWeekEmails :exec
+UPDATE emails SET status = 'cancelled' WHERE status = 'waiting' AND kind = $1 AND user_id = $2 AND week = $3;
 
 -- name: AddWeekEmail :exec
 INSERT INTO emails (kind, recipient, user_id, week, next_at, created_at, first_at) VALUES ($1, $2, $3, $4, $5, $5, $5);
@@ -1037,6 +1049,9 @@ INSERT INTO calendars (user_id, address, site, read_at) VALUES ($1, $2, $3, $4);
 
 -- name: DeleteCalendar :execrows
 DELETE FROM calendars WHERE user_id = $1;
+
+-- name: DeleteCalendars :exec
+DELETE FROM calendars;
 
 -- name: CalendarRead :exec
 UPDATE calendars SET read_at = $2 WHERE id = $1;

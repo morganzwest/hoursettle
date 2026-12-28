@@ -1,8 +1,8 @@
 import { computed, ref } from 'vue'
 import { api } from './api'
 import { addDays, dayMonth, monday, today, weekRange } from './format'
-import { loadSession, session } from './session'
-import type { TimeFeatures, WeekPart, WeekRef, WeekView } from './types'
+import { session } from './session'
+import type { Session, TimeFeatures, WeekPart, WeekRef, WeekView } from './types'
 
 const none: TimeFeatures = { approval: false, expected: false, timer: false, calendar: false, approver: false }
 
@@ -10,13 +10,14 @@ const none: TimeFeatures = { approval: false, expected: false, timer: false, cal
 export const features = computed(() => session.value?.time ?? none)
 
 export async function reloadFeatures() {
-  session.value = null
-  await loadSession()
+  session.value = await api.get<Session>('/session')
 }
 
 /** Weeks waiting for this person, for the menu. */
 export const todo = ref({ mine: 0, approvals: 0 })
+let counted = 0
 export async function loadTodo() {
+  counted = Date.now()
   if (!features.value.approval) {
     todo.value = { mine: 0, approvals: 0 }
     return
@@ -24,6 +25,9 @@ export async function loadTodo() {
   // The menu is no place for an error. Whatever is wrong shows on the page.
   await api.get<typeof todo.value>('/week/todo').then((t) => (todo.value = t), () => {})
 }
+
+/** Counts again after a while, for moving from page to page. */
+export const refreshTodo = () => void (Date.now() - counted > 30_000 && loadTodo())
 
 /** Goes up when time is logged from outside the page, by the timer. */
 export const timeLogged = ref(0)

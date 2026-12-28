@@ -116,6 +116,9 @@ export function weekRange(from: string): string {
   return `${dayMonth(from)} to ${dayMonth(to)}`
 }
 
+/** The same, where there is little room. */
+export const shortWeekRange = (from: string) => `${shortDate(from)} to ${shortDate(addDays(from, 6))}`
+
 export const invoiceNumber = (n: number) => String(n).padStart(4, '0')
 
 /** Everything sent about an invoice in one go, newest first. Copies for the company are left out. */

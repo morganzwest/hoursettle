@@ -122,14 +122,14 @@ func (a *App) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) 
 }
 
 func (a *App) saveSCIMUser(ctx context.Context, q *store.Queries, u SCIMUser, deleted bool) error {
-	if !u.Active {
-		if err := a.dropCalendar(ctx, q, u.ID); err != nil {
-			return err
-		}
-	}
-	return taken(q.UpdateSCIMUser(ctx, store.UpdateSCIMUserParams{
+	// The person first, so that a calendar being saved right now is gone too.
+	err := taken(q.UpdateSCIMUser(ctx, store.UpdateSCIMUserParams{
 		ID: u.ID, Email: u.Email, Name: u.Name, ScimID: u.ExternalID, Active: u.Active, ScimDeleted: deleted,
 	}), emailTaken)
+	if err != nil || u.Active {
+		return err
+	}
+	return a.dropCalendar(ctx, q, u.ID)
 }
 
 // ChangeSCIMUser applies a change to a person. Turning them off signs them

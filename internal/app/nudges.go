@@ -63,11 +63,20 @@ func nudgesOn(s store.TimeSetting, friday billing.Date) bool {
 	return s.Nudges && !friday.Time().Before(s.NudgesFrom) && (s.NudgesSkip == nil || billing.DateOf(*s.NudgesSkip) != friday)
 }
 
+// nudges reports whether somebody could get an email on a Friday.
+func (a *App) nudges(s store.TimeSetting, w store.ListWorkersRow, friday billing.Date) bool {
+	return nudgesOn(s, friday) && !friday.Time().Before(w.OwnFrom) && a.dateHere(w.CreatedAt).Before(billing.Monday(friday))
+}
+
 // queueWeekEmail adds an email about somebody's week, if email is on.
 func (a *App) queueWeekEmail(ctx context.Context, q *store.Queries, kind string, to store.User, first billing.Date) error {
 	if _, err := a.mustSend(ctx, q); err == errEmailOff {
 		return nil
 	} else if err != nil {
+		return err
+	}
+	// One that is still waiting would say the same thing.
+	if err := q.CancelWeekEmails(ctx, store.CancelWeekEmailsParams{Kind: kind, UserID: &to.ID, Week: new(first.Time())}); err != nil {
 		return err
 	}
 	return q.AddWeekEmail(ctx, store.AddWeekEmailParams{Kind: kind, Recipient: to.Email, UserID: &to.ID, Week: new(first.Time()), NextAt: a.now()})
@@ -84,11 +93,11 @@ type shortWeek struct {
 func (a *App) shortWeek(ctx context.Context, q *store.Queries, person int64, monday billing.Date) (*shortWeek, error) {
 	friday := monday.AddDays(4)
 	s, err := q.GetTimeSettings(ctx)
-	if err != nil || !nudgesOn(s, friday) {
+	if err != nil {
 		return nil, err
 	}
 	w, err := a.worker(ctx, q, person)
-	if err != nil || w == nil || friday.Time().Before(w.OwnFrom) || !a.dateHere(w.CreatedAt).Before(monday) {
+	if err != nil || w == nil || !a.nudges(s, *w, friday) {
 		return nil, err
 	}
 	out := &shortWeek{expected: expects(s, *w)}

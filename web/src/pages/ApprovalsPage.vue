@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { api, keepFocus, useLoad } from '../api'
+import { api, message, useLoad } from '../api'
 import ApprovalRow from '../components/ApprovalRow.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -14,20 +14,38 @@ const key = (w: { userId: number; first: string }) => `${w.userId} ${w.first}`
 const route = useRoute()
 /** The week that a link from month end is for. */
 const wanted = Number(route.query.person) ? { userId: Number(route.query.person), first: String(route.query.week) } : null
+const otherError = ref('')
 const open = ref(new Set(wanted ? [key(wanted)] : []))
 const toggle = (w: ApprovalWeek, on: boolean) => (on ? open.value.add(key(w)) : open.value.delete(key(w)))
 
 const { data, error, reload } = useLoad(async () => {
   const list = await api.get<Approvals>('/approvals')
   const listed = [...list.submitted, ...list.missing].some((w) => wanted && key(w) === key(wanted))
-  // It may be approved by now, or not be over.
-  const other = wanted && !listed ? await api.get<ApprovalDetail>(`/approvals/week?user=${wanted.userId}&first=${encodeURIComponent(wanted.first)}`) : null
-  return { ...list, other }
+  // It may be approved by now, or not be over. If it cannot be shown, the rest still can.
+  let other: ApprovalDetail | null = null
+  otherError.value = ''
+  if (wanted && !listed) {
+    await api.get<ApprovalDetail>(`/approvals/week?user=${wanted.userId}&first=${encodeURIComponent(wanted.first)}`).then(
+      (w) => (other = w),
+      (e) => (otherError.value = message(e)),
+    )
+  }
+  return { ...list, other: other as ApprovalDetail | null }
 })
 const empty = computed(() => data.value && !data.value.submitted.length && !data.value.missing.length && !data.value.other)
-async function decided() {
+const page = useTemplateRef<HTMLElement>('page')
+const rows = () => [...(page.value?.querySelectorAll<HTMLElement>('[data-week]') ?? [])]
+/** Goes on to the next one, so that a list can be worked through from the keyboard. */
+async function decided(w: ApprovalWeek) {
+  const at = rows().findIndex((r) => r.dataset.week === key(w))
   await Promise.all([reload(), loadTodo()])
-  keepFocus()
+  await nextTick()
+  setTimeout(() => {
+    if (document.activeElement && document.activeElement !== document.body) return
+    const left = rows()
+    const next = left[Math.min(at, left.length - 1)]?.querySelector('button') ?? document.querySelector<HTMLElement>('h1')
+    next?.focus()
+  }, 300) // once a dialog has closed
 }
 </script>
 
@@ -35,18 +53,18 @@ async function decided() {
   <PageHeader title="Approvals">
     <template #badges><span v-if="data?.submitted.length" class="ml-1.5 whitespace-nowrap text-muted-foreground">{{ data.submitted.length }} waiting</span></template>
   </PageHeader>
-  <ErrorNote class="mb-3" :message="error" />
+  <ErrorNote class="mb-3" :message="error || otherError" />
   <EmptyState v-if="!features.approver" title="Nothing to approve" description="Weekly approval is off, or you do not lead a team." />
-  <div v-else-if="data" class="space-y-3">
+  <div v-else-if="data" ref="page" class="space-y-3">
     <EmptyState v-if="empty" title="Nothing is waiting" description="Weeks show here when people submit them." />
     <Card v-if="data.other" class="gap-1">
       <CardHeader><CardTitle>The week you opened</CardTitle></CardHeader>
-      <CardContent><ul><ApprovalRow :week="data.other" :open="open.has(key(data.other))" @update:open="toggle(data.other, $event)" @decided="decided" /></ul></CardContent>
+      <CardContent><ul><ApprovalRow :data-week="key(data.other)" :week="data.other" :open="open.has(key(data.other))" @update:open="toggle(data.other, $event)" @decided="decided(data.other)" /></ul></CardContent>
     </Card>
     <Card v-if="data.submitted.length" class="gap-1">
       <CardHeader><CardTitle>Submitted</CardTitle></CardHeader>
       <CardContent>
-        <ul><ApprovalRow v-for="w in data.submitted" :key="key(w)" :week="w" :open="open.has(key(w))" @update:open="toggle(w, $event)" @decided="decided" /></ul>
+        <ul><ApprovalRow v-for="w in data.submitted" :key="key(w)" :data-week="key(w)" :week="w" :open="open.has(key(w))" @update:open="toggle(w, $event)" @decided="decided(w)" /></ul>
       </CardContent>
     </Card>
     <Card v-if="data.missing.length" class="gap-1">
@@ -55,7 +73,7 @@ async function decided() {
         <CardDescription>Weeks that are over, or were sent back. If somebody cannot submit theirs, you can approve it as it is.</CardDescription>
       </CardHeader>
       <CardContent>
-        <ul><ApprovalRow v-for="w in data.missing" :key="key(w)" :week="w" :open="open.has(key(w))" @update:open="toggle(w, $event)" @decided="decided" /></ul>
+        <ul><ApprovalRow v-for="w in data.missing" :key="key(w)" :data-week="key(w)" :week="w" :open="open.has(key(w))" @update:open="toggle(w, $event)" @decided="decided(w)" /></ul>
       </CardContent>
     </Card>
     <p v-if="data.beyond" class="text-sm text-muted-foreground">{{ data.beyond === 1 ? '1 more week from your team has' : `${data.beyond} more weeks from your team have` }} time for clients you do not look after, so a manager approves {{ data.beyond === 1 ? 'it' : 'them' }}.</p>

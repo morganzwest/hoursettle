@@ -6,7 +6,7 @@ CREATE TABLE time_settings (
     approval      text NOT NULL DEFAULT 'off' CHECK (approval IN ('off', 'warn', 'block')),
     approval_from date NOT NULL DEFAULT '0001-01-01', -- the Monday of the first week that needs it
     week_minutes  integer CHECK (week_minutes BETWEEN 1 AND 10080), -- expected of each person on a project
-    nudges        boolean NOT NULL DEFAULT true, -- on Fridays, to those with fewer. Needs email too
+    nudges        boolean NOT NULL DEFAULT false, -- on Fridays, to those with fewer. Needs email too
     nudges_from   date NOT NULL DEFAULT '0001-01-01',
     nudges_skip   date, -- a Friday without one
     timers        boolean NOT NULL DEFAULT false,

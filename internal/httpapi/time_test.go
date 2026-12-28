@@ -66,8 +66,8 @@ func (p *person) statuses(day string) string {
 func (p *person) approve(whose *person, first string, want int) {
 	p.w.t.Helper()
 	path, status := "/api/approvals/week?user="+str(whose.id)+"&first="+first, 200
-	if want == 403 {
-		status = 403 // they cannot look at it either
+	if want == 404 {
+		status = 404 // they cannot look at it either
 	}
 	week := p.call("GET", path, nil, status)
 	p.call("POST", "/api/approvals/approve", obj{"userId": whose.id, "first": first, "version": at(week, "version")}, want)
@@ -102,7 +102,14 @@ func TestSubmittingAndApproving(t *testing.T) {
 	grace.call("POST", "/api/approvals/approve", obj{"userId": sam.id, "first": "2026-03-09", "version": ""}, 409)
 	w.expect("nobody approves", at(grace.get("/api/session"), "time", "approver"), false)
 
+	detail := "/api/approvals/week?user=" + str(sam.id) + "&first="
+	grace.call("GET", detail+"2026-03-09", nil, 404)
+
 	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-09"})
+	grace.call("GET", detail+"2026-03-09", nil, 200)
+	grace.call("GET", detail+"2026-03-02", nil, 404) // before it began
+	grace.call("GET", "/api/approvals/week?user=999&first=2026-03-09", nil, 404)
+	grace.call("POST", "/api/approvals/approve", obj{"userId": 999, "first": "2026-03-09", "version": ""}, 404)
 	w.expect("on", at(grace.get("/api/session"), "time", "approver"), true)
 	w.expect("asked", sam.statuses("2026-03-11"), "open asked")
 	w.expect("before it began", sam.statuses("2026-03-04"), "open")
@@ -191,7 +198,7 @@ func TestTheOnlyApprover(t *testing.T) {
 	grace := w.join(priya, "grace@example.com", "manager")
 	priya.call("PUT", "/api/time/"+id, entry(project, "2026-03-16", 95), 204)
 	w.expect("needs Grace", priya.statuses("2026-03-16"), "submitted changed")
-	priya.approve(priya, "2026-03-16", 403)
+	priya.approve(priya, "2026-03-16", 404)
 	w.expect("not in her list", listed(at(priya.get("/api/approvals"), "submitted")), []string{})
 	w.expect("in Grace's", listed(at(grace.get("/api/approvals"), "submitted")), []string{priya.is("2026-03-16")})
 
@@ -220,8 +227,8 @@ func TestLeadsApproveTheirTeam(t *testing.T) {
 	tom.submit(204, "2026-03-09")
 	w.expect("internal work on her team", listed(at(maya.get("/api/approvals"), "submitted")), []string{sam.is("2026-03-09")})
 	w.expect("not another team's", listed(at(maya.get("/api/approvals"), "missing")), []string{})
-	maya.call("GET", "/api/approvals/week?user="+str(tom.id)+"&first=2026-03-09", nil, 403)
-	maya.sendBack(tom, "2026-03-09", "No", 403)
+	maya.call("GET", "/api/approvals/week?user="+str(tom.id)+"&first=2026-03-09", nil, 404)
+	maya.sendBack(tom, "2026-03-09", "No", 404)
 	w.expect("a team that is not a lead's", listed(at(sam.get("/api/approvals"), "submitted")), []string{})
 	noMoney(t, "/api/approvals", maya.get("/api/approvals"))
 	noMoney(t, "/api/approvals/week", maya.get("/api/approvals/week?user="+str(sam.id)+"&first=2026-03-09"))
@@ -231,7 +238,7 @@ func TestLeadsApproveTheirTeam(t *testing.T) {
 	list := maya.get("/api/approvals")
 	w.expect("beyond her", at(list, "beyond"), 1)
 	w.expect("beyond her", listed(at(list, "submitted")), []string{})
-	maya.call("GET", "/api/approvals/week?user="+str(sam.id)+"&first=2026-03-09", nil, 403)
+	maya.call("GET", "/api/approvals/week?user="+str(sam.id)+"&first=2026-03-09", nil, 404)
 	w.expect("who can", at(sam.get("/api/week?day=2026-03-09"), "approvers"), []string{"Priya"})
 
 	priya.call("PUT", "/api/clients/"+client+"/teams/"+success, obj{"ownerId": nil}, 204)
@@ -240,7 +247,7 @@ func TestLeadsApproveTheirTeam(t *testing.T) {
 
 	// Her own goes to a manager.
 	maya.submit(204, "2026-03-09")
-	maya.approve(maya, "2026-03-09", 403)
+	maya.approve(maya, "2026-03-09", 404)
 	w.expect("a manager's list", listed(at(priya.get("/api/approvals"), "submitted")), []string{maya.is("2026-03-09"), tom.is("2026-03-09")})
 }
 
@@ -330,6 +337,32 @@ func TestAWeekInTwoMonths(t *testing.T) {
 	w.expect("weekend", sam.statuses("2026-08-01"), "open asked, open asked")
 }
 
+// Only people who should have time in a week are asked for an empty one.
+func TestWhoIsAskedForAWeek(t *testing.T) {
+	w := newWorld(t, "2026-03-04")
+	priya := w.admin()
+	sam, tom := w.join(priya, "sam@example.com", "member"), w.join(priya, "tom@example.com", "member")
+	project := priya.add("/api/projects", obj{"name": "Research", "memberIds": []int64{sam.id}})
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-02-23", "timers": true})
+	w.travel("2026-03-18")
+	w.expect("on a project", sam.statuses("2026-03-09"), "open asked")
+	w.expect("the week they joined", sam.statuses("2026-03-02"), "open asked")
+	w.expect("before that", sam.statuses("2026-02-23"), "open, open")
+	w.expect("on none", tom.statuses("2026-03-09"), "open")
+	w.expect("needed all the same", at(tom.get("/api/week?day=2026-03-09"), "parts", 0, "needed"), true)
+	w.expect("a timer", at(sam.get("/api/session"), "time", "timer"), true)
+	w.expect("nothing to time", at(tom.get("/api/session"), "time", "timer"), false)
+
+	// Time added long after the week has to be submitted, however old it is.
+	old := entry(project, "2025-02-03", 60)
+	old["billable"] = false
+	sam.submit(422, "2025-02-03")
+	sam.add("/api/time", old)
+	w.expect("an old week", sam.statuses("2025-02-03"), "open asked")
+	sam.submit(204, "2025-02-03")
+	priya.approve(sam, "2025-02-03", 204)
+}
+
 func TestTimeSettings(t *testing.T) {
 	w := newWorld(t, "2026-03-18")
 	priya := w.admin()
@@ -338,6 +371,7 @@ func TestTimeSettings(t *testing.T) {
 	w.expect("off at first", at(panel, "approval"), "off")
 	w.expect("this week", at(panel, "approvalFrom"), "2026-03-16")
 	w.expect("next email", at(panel, "nextNudge"), "2026-03-20")
+	w.expect("which is off", at(panel, "nudges"), false)
 	w.expect("nothing shown", at(sam.get("/api/session"), "time"), obj{"approval": false, "expected": false, "timer": false, "calendar": false, "approver": false})
 	for name, changes := range map[string]obj{
 		"some other approval": {"approval": "maybe"},
@@ -381,7 +415,12 @@ func TestMissingTimeEmails(t *testing.T) {
 		w.now = w.now.Add(time.Duration(hour-9) * time.Hour)
 	}
 
+	nudged := func(p *person, day string) any { return at(p.get("/api/week?day="+day), "nudged") }
+	w.expect("told on the week they joined", nudged(sam, "2026-03-04"), false)
 	friday("2026-03-20", 15)
+	w.expect("told", nudged(sam, "2026-03-20"), true)
+	w.expect("not of another week", nudged(sam, "2026-03-13"), false)
+	w.expect("nor without hours", nudged(owen, "2026-03-20"), false)
 	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
 	joined := w.join(priya, "rhea@example.com", "member") // this week, so not them
 	priya.add("/api/projects", obj{"name": "Research", "memberIds": []int64{joined.id}})
@@ -391,6 +430,7 @@ func TestMissingTimeEmails(t *testing.T) {
 	maya.submit(204, "2026-03-16")
 	w.expect("not before four", recipients(w.deliver(smtp)), []string{})
 	friday("2026-03-20", 16)
+	w.expect("too late to say so", nudged(sam, "2026-03-20"), false)
 	got := w.deliver(smtp)
 	w.expect("who", recipients(got), []string{"sam@example.com", "leo@example.com"})
 	if len(got) == 2 {
@@ -438,6 +478,16 @@ func TestMissingTimeEmails(t *testing.T) {
 	if len(got) == 1 {
 		w.expect("as it is now", got[0].Subject, "Your week is 15 hours short")
 	}
+
+	// Going back to everybody's hours on a Friday does not send one at once.
+	friday("2026-04-24", 17)
+	for _, p := range []*person{sam, tom, maya, leo, joined} {
+		p.submit(204, "2026-04-20")
+	}
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.setTime(obj{"weekMinutes": 1200, "people": []obj{{"userId": owen.id, "weekMinutes": 0}}})
+	priya.setTime(obj{"weekMinutes": 1200})
+	w.expect("not on the day it changes", recipients(w.deliver(smtp)), []string{})
 }
 
 func TestSentBackEmail(t *testing.T) {
@@ -456,6 +506,15 @@ func TestSentBackEmail(t *testing.T) {
 	got := w.deliver(smtp)
 	w.expect("who", recipients(got), []string{"sam@example.com"})
 	if len(got) == 1 && (!strings.Contains(got[0].Text, "Priya sent back your week of 9 March 2026") || !strings.Contains(got[0].Text, "Split Monday by project.")) {
+		t.Error(got[0].Text)
+	}
+	sam.submit(204, "2026-03-09")
+	priya.sendBack(sam, "2026-03-09", "Tuesday too", 204)
+	sam.submit(204, "2026-03-09")
+	priya.sendBack(sam, "2026-03-09", "And Friday", 204)
+	got = w.deliver(smtp)
+	w.expect("only the last", recipients(got), []string{"sam@example.com"})
+	if len(got) == 1 && !strings.Contains(got[0].Text, "And Friday") {
 		t.Error(got[0].Text)
 	}
 	sam.submit(204, "2026-03-09")
@@ -703,10 +762,22 @@ func TestCalendar(t *testing.T) {
 	sam.call("DELETE", "/api/time/"+id, nil, 204)
 	w.expect("offered again", titles()[0], "03-02 09:00 Stand-up")
 
+	// One that was added stays added when its series moves to another time.
+	log["meeting"] = key(0)
+	id = sam.add("/api/time", log)
+	w.expect("added", titles()[0], "03-09 09:00 Stand-up known")
+	serve(ical(
+		"UID:standup\nDTSTART:20260302T103000Z\nDURATION:PT15M\nRRULE:FREQ=WEEKLY\nSUMMARY:Stand-up",
+		"UID:call\nDTSTART:20260318T100000Z\nDURATION:PT1H\nSUMMARY:Harbour call",
+	))
+	w.now = w.now.Add(11 * time.Minute)
+	w.expect("moved", titles(), []string{"03-09 10:30 Stand-up known", "03-16 10:30 Stand-up known", "03-18 10:00 Harbour call known"})
+	sam.call("DELETE", "/api/time/"+id, nil, 204)
+
 	// None in a week that is approved.
 	priya.setTime(obj{"calendars": true, "approval": "warn", "approvalFrom": "2026-03-02"})
 	priya.approve(sam, "2026-03-02", 204)
-	w.expect("approved", titles()[0], "03-09 09:00 Stand-up")
+	w.expect("approved", titles()[0], "03-09 10:30 Stand-up")
 
 	// A site with a problem says so, and is not asked again at once.
 	serve(func(out http.ResponseWriter, _ *http.Request) { out.WriteHeader(404) })
@@ -725,9 +796,19 @@ func TestCalendar(t *testing.T) {
 	tom.call("DELETE", "/api/calendar", nil, 204)
 	w.expect("removed", at(tom.get(list), "meetings"), []obj{})
 	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
-	priya.call("PUT", "/api/people/"+str(sam.id), obj{"role": "member", "active": false}, 204)
-	var n int
-	if err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM calendars").Scan(&n); err != nil || n != 0 {
-		t.Errorf("%d calendars left, %v", n, err)
+	left := func(name string) {
+		t.Helper()
+		var n int
+		if err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM calendars").Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: %d calendars left, %v", name, n, err)
+		}
 	}
+	priya.call("PUT", "/api/people/"+str(sam.id), obj{"role": "member", "active": false}, 204)
+	left("the account")
+
+	// And when nobody can use them any more.
+	w.now = w.now.Add(time.Hour)
+	tom.call("PUT", "/api/calendar", save, 204)
+	priya.setTime(nil)
+	left("turned off")
 }

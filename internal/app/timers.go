@@ -133,7 +133,10 @@ func (a *App) StopTimer(ctx context.Context, u User, id int64, in TimerInput, mi
 		if entry, err = a.logTime(ctx, q, u, e); err != nil {
 			return err
 		}
-		_, err = q.DeleteTimer(ctx, store.DeleteTimerParams{UserID: u.ID, ID: id})
+		n, err := q.DeleteTimer(ctx, store.DeleteTimerParams{UserID: u.ID, ID: id})
+		if err == nil && n == 0 {
+			err = errTimerGone // it was discarded meanwhile
+		}
 		return err
 	})
 	return entry, err

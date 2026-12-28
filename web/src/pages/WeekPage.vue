@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ChevronLeftIcon, ChevronRightIcon, LockIcon, PlusIcon } from '@lucide/vue'
+import { useMediaQuery } from '@vueuse/core'
 import { computed, nextTick, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -18,7 +19,7 @@ import OverdueWeeks from '../components/OverdueWeeks.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TextField from '../components/TextField.vue'
 import WeekLine from '../components/WeekLine.vue'
-import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortMonth, shortWeekday, today, weekRange } from '../format'
+import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortMonth, shortWeekday, shortWeekRange, today, weekRange } from '../format'
 import { can, user } from '../session'
 import { features, loadTodo, timeLogged, timeZone } from '../time'
 import type { Balance, Meeting, Meetings, People, Project, TimeEntry, WeekView } from '../types'
@@ -51,10 +52,11 @@ const { data: weekInfo, reload: reloadWeek } = useLoad(async () =>
 /** Not the last one that was in view, while the next one loads. */
 const week = computed(() => (own.value && weekInfo.value && monday(weekInfo.value.parts[0]!.first) === from.value ? weekInfo.value : null))
 // Meetings come after the board, which never waits for a calendar.
-const { data: calendar, reload: reloadMeetings } = useLoad(async () =>
+const { data: calendar, error: calendarError, reload: reloadMeetings } = useLoad(async () =>
   own.value && features.value.calendar ? await api.get<Meetings>(`/calendar/meetings?zone=${encodeURIComponent(timeZone())}`) : null,
 )
 const showIgnored = ref(false)
+const phone = useMediaQuery('(max-width: 767px)')
 const inView = computed(() => (calendar.value?.meetings ?? []).filter((m) => m.day >= from.value && m.day <= addDays(from.value, 6)))
 const ignored = computed(() => inView.value.filter((m) => m.ignored).length)
 
@@ -74,7 +76,8 @@ const total = computed(() => days.value.reduce((sum, d) => sum + d.total, 0))
 const columns = computed(() => days.value.map((d) => (d.slim ? '3rem' : 'minmax(0,1fr)')).join(' '))
 
 const startOn = () => (today() >= from.value && today() <= addDays(from.value, 6) ? today() : from.value)
-const form = reactive({ id: 0, date: startOn(), time: '', description: '', projectId: 0, billable: true, meeting: '' })
+/** `was` is the day that an entry being changed is on now. */
+const form = reactive({ id: 0, was: '', date: startOn(), time: '', description: '', projectId: 0, billable: true, meeting: '' })
 const options = computed(() => (projects.value ?? []).filter((p) => p.active || p.id === form.projectId))
 const project = computed(() => projects.value?.find((p) => p.id === form.projectId))
 const projectOptions = computed(() => options.value.map((p) => ({ value: p.id, label: p.name, hint: p.clientName || 'Internal' })))
@@ -123,22 +126,22 @@ async function focusTime() {
 }
 
 function clear(date = form.date) {
-  Object.assign(form, { id: 0, date, time: '', description: '', meeting: '' })
+  Object.assign(form, { id: 0, was: '', date, time: '', description: '', meeting: '' })
   suggestBillable()
   error.value = ''
 }
 function addTo(date: string) {
-  if (form.id) clear(date)
+  if (form.id || form.meeting) clear(date)
   form.date = date
   void focusTime()
 }
 function edit(e: TimeEntry) {
-  Object.assign(form, { id: e.id, date: e.workedOn, time: clock(e.minutes), description: e.description, projectId: e.projectId, billable: e.billable, meeting: '' })
+  Object.assign(form, { id: e.id, was: e.workedOn, date: e.workedOn, time: clock(e.minutes), description: e.description, projectId: e.projectId, billable: e.billable, meeting: '' })
   error.value = ''
   void focusTime()
 }
 function repeat(e: TimeEntry) {
-  Object.assign(form, { id: 0, description: e.description, projectId: e.projectId, billable: e.billable })
+  Object.assign(form, { id: 0, was: '', meeting: '', description: e.description, projectId: e.projectId, billable: e.billable })
   void focusTime()
 }
 
@@ -151,6 +154,7 @@ const shownBalances = computed(() => {
 
 const { busy, error, run } = useAction()
 const refresh = () => {
+  elsewhere.value = {}
   void loadTodo()
   // A calendar can be slow, and the time is saved already.
   void reloadMeetings()
@@ -168,9 +172,18 @@ watch([entries, () => route.query.entry], () => {
 })
 
 /** Changing time in an approved week sends it back, if somebody else approves it. */
-const reopens = computed(
-  () => own.value && !!week.value?.approvers.length && week.value.parts.some((p) => p.status === 'approved' && p.first <= form.date && form.date <= p.last),
-)
+const reopens = computed(() => own.value && [form.was, form.date].some((day) => day && approvedOn(day)))
+function approvedOn(day: string) {
+  const w = monday(day) === from.value ? week.value : elsewhere.value[monday(day)]
+  return !!w?.approvers.length && w.parts.some((p) => p.status === 'approved' && p.first <= day && day <= p.last)
+}
+/** Weeks other than the one in view, that the form has a day in. */
+const elsewhere = ref<Record<string, WeekView | null>>({})
+watch([() => monday(form.date), elsewhere], async ([first]) => {
+  if (!own.value || !features.value.approval || first === from.value || first in elsewhere.value) return
+  const found = await api.get<WeekView>(`/week?day=${first}`).catch(() => null)
+  elsewhere.value = { ...elsewhere.value, [first]: found }
+})
 
 const meetingProject = (m: Meeting) => projects.value?.find((p) => p.id === m.projectId)
 const projectName = (m: Meeting) => {
@@ -196,6 +209,7 @@ const restoreMeeting = (m: Meeting, series = m.ignored === 'series') =>
   run(async () => {
     await api.post('/calendar/restore', { key: m.key, series })
     await reloadMeetings()
+    keepFocus()
   })
 const ignoreMeeting = (m: Meeting, series: boolean) =>
   run(async () => {
@@ -236,7 +250,7 @@ const remove = () =>
 </script>
 
 <template>
-  <PageHeader :title="weekRange(from)" :tab="`Time, ${weekRange(from)}`">
+  <PageHeader :title="phone ? shortWeekRange(from) : weekRange(from)" :tab="`Time, ${weekRange(from)}`">
     <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span><span class="max-md:hidden">{{ week?.expectedMinutes ? ` of ${clock(week.expectedMinutes)}` : '' }} logged</span></span></template>
     <AppCombobox v-if="users" :model-value="personId" :options="asOptions(users)" search="Search people" aria-label="Whose time" class="w-40" @update:model-value="go(from, $event ?? undefined)" />
     <div class="flex">
@@ -301,12 +315,14 @@ const remove = () =>
         </div>
       </section>
     </Card>
-    <p v-if="calendar && (calendar.problem || ignored || !calendar.connected)" class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground max-md:order-last">
+    <p v-if="calendarError" class="text-xs text-muted-foreground max-md:order-last">Your meetings could not be loaded. {{ calendarError }}</p>
+    <p v-else-if="calendar && (calendar.problem || ignored || !calendar.connected)" class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground max-md:order-last">
       <span v-if="calendar.problem">Your calendar could not be read. <RouterLink to="/account#calendar" class="underline underline-offset-4">See why</RouterLink></span>
       <RouterLink v-if="!calendar.connected" to="/account#calendar" class="underline underline-offset-4">Connect your calendar to add meetings</RouterLink>
       <button v-if="ignored" type="button" class="underline underline-offset-4" @click="showIgnored = !showIgnored">{{ showIgnored ? 'Hide' : 'Show' }} {{ ignored }} ignored {{ ignored === 1 ? 'meeting' : 'meetings' }}</button>
     </p>
-    <WeekLine v-if="week" class="max-md:order-last" :week="week" @changed="refresh" />
+    <!-- What somebody asked them to change comes before the form. -->
+    <WeekLine v-if="week" :class="{ 'max-md:order-last': !week.parts.some((p) => p.status === 'returned') }" :week="week" @changed="refresh" />
 
     <form v-if="own || form.id" ref="composer" @submit.prevent="save">
       <Card>

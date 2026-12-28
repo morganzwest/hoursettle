@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { XIcon } from '@lucide/vue'
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import AppCombobox from '../components/AppCombobox.vue'
 import AppSelect from '../components/AppSelect.vue'
 import DatePicker from '../components/DatePicker.vue'
@@ -39,7 +39,20 @@ const changed = computed(() => JSON.stringify(form) !== saved.value)
 const { data: users } = useLoad(async () => (await api.get<People>('/people')).users)
 const nameOf = (id: number) => users.value?.find((u) => u.id === id)?.name ?? ''
 const others = computed(() => (users.value ?? []).filter((u) => u.active && !form.people.some((p) => p.userId === u.id)).map((u) => ({ value: u.id, label: u.name })))
-const add = (id?: number) => id && form.people.push({ userId: id, hours: form.hours || '0:00' })
+const hoursOf = (id: number) => document.getElementById(`hours-${id}`)
+async function add(id?: number) {
+  if (!id) return
+  form.people.push({ userId: id, hours: form.hours || '0:00' })
+  await nextTick()
+  setTimeout(() => hoursOf(id)?.focus()) // once the list has closed
+}
+async function drop(i: number) {
+  form.people.splice(i, 1)
+  await nextTick()
+  const next = form.people[Math.min(i, form.people.length - 1)]
+  if (next) hoursOf(next.userId)?.focus()
+  else keepFocus()
+}
 
 const approvals = [
   { value: 'off' as const, label: 'Nobody approves time' },
@@ -49,13 +62,18 @@ const approvals = [
 const expects = computed(() => !!parseTime(form.hours) || form.people.some((p) => !!parseTime(p.hours)))
 
 const { busy, error, run } = useAction()
+const wrong = (hours: string) => !!hours.trim() && parseTime(hours) === null
+const hoursError = ref('')
+watch(form, () => wrong(form.hours) || form.people.some((p) => wrong(p.hours)) || (hoursError.value = ''))
 const save = () => {
   const weekMinutes = form.hours.trim() ? parseTime(form.hours) : null
   const people = form.people.map((p) => ({ userId: p.userId, weekMinutes: p.hours.trim() ? parseTime(p.hours) : 0 }))
   if ((form.hours.trim() && weekMinutes === null) || people.some((p) => p.weekMinutes === null)) {
-    error.value = 'Enter hours like 37:30, 37.5 or 40.'
+    hoursError.value = 'Enter hours like 37:30, 37.5 or 40.'
+    void nextTick(() => document.querySelector<HTMLElement>('#time-settings [aria-invalid=true]')?.focus())
     return
   }
+  hoursError.value = ''
   return run(async () => {
     const { approval, approvalFrom, nudges, skipNext, timers, calendars } = form
     await api.put('/time-settings', { approval, approvalFrom, nudges, skipNext, timers, calendars, weekMinutes: weekMinutes || null, people })
@@ -87,6 +105,7 @@ const save = () => {
         <CardContent class="space-y-4">
           <SwitchField v-model="form.timers" label="Live timer" hint="A button at the top of every page. Stopping it makes a normal time entry." />
           <SwitchField v-model="form.calendars" label="Calendar suggestions" hint="People can connect their own Google or Outlook calendar, and add meetings to their time in one click. Only they see them." :disabled="!!panel.calendarsBlocked && !form.calendars" />
+          <p v-if="panel.calendars && !form.calendars" class="text-xs text-muted-foreground">Saving this deletes the calendar addresses that people have connected.</p>
           <p v-if="panel.calendarsBlocked" class="text-xs text-muted-foreground">{{ panel.calendarsBlocked }}</p>
         </CardContent>
       </Card>
@@ -95,17 +114,18 @@ const save = () => {
     <Card>
       <CardHeader><CardTitle>Expected hours</CardTitle><CardDescription>For everybody who is on an active project.</CardDescription></CardHeader>
       <CardContent class="space-y-4">
-        <TextField v-model="form.hours" label="Hours a week" placeholder="37:30" hint="Leave this empty to expect none." class="max-w-32" autocomplete="off" />
+        <TextField v-model="form.hours" label="Hours a week" placeholder="37:30" hint="Leave this empty to expect none." class="max-w-32" autocomplete="off" :aria-invalid="!!hoursError && wrong(form.hours)" />
         <fieldset class="space-y-2">
           <legend class="mb-1.5 text-sm font-medium">People with different hours</legend>
           <div v-for="(p, i) in form.people" :key="p.userId" class="flex items-center gap-2 text-sm">
             <span class="min-w-0 flex-1 truncate">{{ nameOf(p.userId) }}</span>
-            <Input v-model="p.hours" class="w-24" :aria-label="`Hours a week for ${nameOf(p.userId)}`" autocomplete="off" />
-            <Button type="button" variant="ghost" size="icon" :aria-label="`Remove ${nameOf(p.userId)}`" @click="form.people.splice(i, 1)"><XIcon /></Button>
+            <Input :id="`hours-${p.userId}`" v-model="p.hours" class="w-24" :aria-invalid="!!hoursError && wrong(p.hours)" :aria-label="`Hours a week for ${nameOf(p.userId)}`" autocomplete="off" />
+            <Button type="button" variant="ghost" size="icon" :aria-label="`Remove ${nameOf(p.userId)}`" @click="drop(i)"><XIcon /></Button>
           </div>
           <AppCombobox v-if="others.length" :key="form.people.length" :options="others" placeholder="Add a person" search="Search people" aria-label="Add a person" @update:model-value="add" />
           <p v-if="form.people.length" class="text-xs text-muted-foreground">0 expects nothing from them.</p>
         </fieldset>
+        <ErrorNote :message="hoursError" />
         <SwitchField v-model="form.nudges" label="Email about missing time" hint="One email on Friday at 4 pm, to anybody below their hours who has not submitted the week." />
         <template v-if="form.nudges">
           <p v-if="!panel.emailOn" class="text-xs text-muted-foreground">It needs email, which is not on. <RouterLink to="/email" class="underline underline-offset-4">Set up email</RouterLink></p>

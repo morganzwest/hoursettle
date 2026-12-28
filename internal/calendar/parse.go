@@ -24,6 +24,9 @@ import (
 const (
 	longest      = 12 * time.Hour // more is a trip or a holiday, not a meeting
 	mostTitle    = 200
+	mostUID      = 200
+	mostHead     = 1 << 10  // of a line, before its value
+	mostExcept   = 50_000   // dates left out, in all of a calendar
 	mostEvent    = 64 << 10 // of what is read of an event
 	mostEvents   = 20_000   // that could matter
 	mostMeetings = 1_000
@@ -36,9 +39,10 @@ const (
 type Meeting struct {
 	UID     string
 	Repeats bool
-	// Original is when this time was first due, for one that repeats. It stays
-	// the same if the meeting is moved.
-	Original   time.Time
+	// Occurrence is the day this was first due, for one that repeats. It stays
+	// the same if the meeting is moved, or if the whole series is, to another
+	// time of day. A second one on the same day has its time too.
+	Occurrence string
 	Start, End time.Time
 	Title      string
 	Private    bool
@@ -102,7 +106,7 @@ func parse(ctx context.Context, r io.Reader, w Window) ([]Meeting, error) {
 				inside = ""
 			}
 		case name == "BEGIN":
-			inside = line[len("BEGIN:"):]
+			_, inside, _ = strings.Cut(line, ":")
 		case strings.EqualFold(line, "END:VEVENT"):
 			inEvent = false
 			if size <= mostEvent {
@@ -151,7 +155,7 @@ type parser struct {
 	w       Window
 	zones   map[string]*time.Location
 	events  []event
-	changes map[string][]event // to one time of a repeating event, by its UID
+	excepts int
 }
 
 var startsOn = regexp.MustCompile(`^DTSTART[^:]*:(\d{8})`)
@@ -188,10 +192,17 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 	e.except, e.exceptDays = map[int64]bool{}, map[string]bool{}
 	var end time.Time
 	for _, line := range lines {
-		prop, err := ics.ParseProperty(ics.ContentLine(line))
+		head := valueAt(line)
+		if head < 0 || head > mostHead {
+			continue
+		}
+		// Only what comes before the value, as the library takes very long over
+		// a line with thousands of parameters.
+		prop, err := ics.ParseProperty(ics.ContentLine(line[:head] + "-"))
 		if err != nil || prop == nil {
 			continue
 		}
+		prop.Value = line[head:]
 		value := strings.TrimSpace(prop.Value)
 		upper := strings.ToUpper(value)
 		switch strings.ToUpper(prop.IANAToken) {
@@ -219,6 +230,9 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 			}
 		case "RDATE":
 			for v := range strings.SplitSeq(value, ",") {
+				if p.excepts++; p.excepts > mostExcept {
+					break
+				}
 				v, _, _ = strings.Cut(v, "/") // a period, by its start
 				if t, day, ok := p.time(v, prop); ok && !day {
 					e.also = append(e.also, t)
@@ -226,6 +240,9 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 			}
 		case "EXDATE":
 			for v := range strings.SplitSeq(value, ",") {
+				if p.excepts++; p.excepts > mostExcept {
+					break
+				}
 				if t, day, ok := p.time(v, prop); ok && day {
 					e.exceptDays[t.Format(time.DateOnly)] = true
 				} else if ok {
@@ -243,7 +260,7 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 		case "X-MICROSOFT-CDO-BUSYSTATUS":
 			e.ignored = e.ignored || upper == "FREE" || upper == "OOF"
 		case "CLASS":
-			e.private = upper == "PRIVATE" || upper == "CONFIDENTIAL"
+			e.private = upper != "" && upper != "PUBLIC" // one that is not known counts as private
 		case "ATTENDEE":
 			e.ignored = e.ignored || p.declined(prop)
 		}
@@ -254,11 +271,35 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 	if !end.IsZero() {
 		e.length = end.Sub(e.start)
 	}
-	if e.uid == "" {
-		sum := sha256.Sum256([]byte(e.start.UTC().String() + e.title))
-		e.uid = hex.EncodeToString(sum[:])
+	switch {
+	case e.uid == "":
+		e.uid = hash(e.start.UTC().String() + e.title)
+	case len(e.uid) > mostUID:
+		e.uid = hash(e.uid)
 	}
 	return e, true
+}
+
+func hash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// valueAt finds where the value of a line starts, after the first colon that
+// is not in quotes, or returns -1.
+func valueAt(line string) int {
+	quoted := false
+	for i := range len(line) {
+		switch line[i] {
+		case '"':
+			quoted = !quoted
+		case ':':
+			if !quoted {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 func (p *parser) declined(prop *ics.BaseProperty) bool {
@@ -299,10 +340,14 @@ func (p *parser) zone(id string) *time.Location {
 	}
 	z := p.w.Zone
 	name := strings.Trim(id, `"/ `)
+	if len(name) > 100 {
+		return z
+	}
 	if found := ics.WindowsTimezoneToIANA(name); found != nil {
 		z = found
 	} else {
-		for parts := strings.Split(name, "/"); len(parts) > 0; parts = parts[1:] {
+		parts := strings.Split(name, "/")
+		for parts = parts[max(0, len(parts)-3):]; len(parts) > 0; parts = parts[1:] { // America/Argentina/Salta has three
 			if tail := strings.Join(parts, "/"); tail != "" && tail != "Local" {
 				if found, err := time.LoadLocation(tail); err == nil {
 					z = found
@@ -343,13 +388,25 @@ func title(s string) string {
 
 // meetings works out every time that something happens in the window.
 func (p *parser) meetings(ctx context.Context) ([]Meeting, error) {
+	if p.excepts > mostExcept {
+		return nil, tooBig
+	}
 	started := time.Now()
 	var whole []event
 	latest := map[string]int{} // where each UID is in whole
-	p.changes = map[string][]event{}
+	// Changes to one time of a repeating event, by its UID and that time. If
+	// there are several, the newest counts.
+	changes := map[string]map[int64]event{}
 	for _, e := range p.events {
 		if !e.replaces.IsZero() {
-			p.changes[e.uid] = append(p.changes[e.uid], e)
+			of := changes[e.uid]
+			if of == nil {
+				of = map[int64]event{}
+				changes[e.uid] = of
+			}
+			if old, ok := of[e.replaces.Unix()]; !ok || e.sequence >= old.sequence {
+				of[e.replaces.Unix()] = e
+			}
 			continue
 		}
 		if i, ok := latest[e.uid]; !ok {
@@ -360,30 +417,13 @@ func (p *parser) meetings(ctx context.Context) ([]Meeting, error) {
 		}
 	}
 	out := []Meeting{}
-	add := func(e event, start time.Time, repeats bool, original time.Time) {
+	add := func(e event, start time.Time, occurrence string) {
 		if e.ignored || e.allDay || e.length < time.Minute || e.length >= longest || start.Before(p.w.From) || !start.Before(p.w.To) {
 			return
 		}
-		m := Meeting{UID: e.uid, Repeats: repeats, Start: start, End: start.Add(e.length), Title: e.title, Private: e.private}
-		if repeats {
-			m.Original = original.UTC()
-		}
-		out = append(out, m)
-	}
-	for _, list := range p.changes {
-		seen := map[int64]int{}
-		for _, e := range list {
-			if n, ok := seen[e.replaces.Unix()]; ok && e.sequence < n {
-				continue
-			}
-			seen[e.replaces.Unix()] = e.sequence
-		}
-		for i, e := range list {
-			// The last of the newest, if the same time was changed twice.
-			if e.sequence == seen[e.replaces.Unix()] && !slices.ContainsFunc(list[i+1:], func(o event) bool { return o.replaces.Equal(e.replaces) && o.sequence == e.sequence }) {
-				add(e, e.start, true, e.replaces)
-			}
-		}
+		out = append(out, Meeting{
+			UID: e.uid, Repeats: occurrence != "", Occurrence: occurrence, Start: start, End: start.Add(e.length), Title: e.title, Private: e.private,
+		})
 	}
 	for _, e := range whole {
 		if ctx.Err() != nil {
@@ -392,29 +432,50 @@ func (p *parser) meetings(ctx context.Context) ([]Meeting, error) {
 		if time.Since(started) > thinking {
 			return nil, tooBig
 		}
-		if e.ignored || e.allDay {
-			continue
+		repeats := e.rule != "" || len(e.also) > 0
+		if !repeats && !e.ignored && !e.allDay {
+			add(e, e.start, "")
 		}
-		if e.rule == "" && len(e.also) == 0 {
-			add(e, e.start, false, time.Time{})
-			continue
+		var times []time.Time
+		if repeats && !e.ignored && !e.allDay {
+			times = e.times(p.w.From, p.w.To, started.Add(thinking))
 		}
-		for _, c := range p.changes[e.uid] {
+		// A rule and a date can give the same time.
+		slices.SortFunc(times, time.Time.Compare)
+		times = slices.CompactFunc(times, time.Time.Equal)
+		names, days := map[int64]string{}, map[string]bool{}
+		for _, t := range times {
+			day := t.In(e.start.Location()).Format(time.DateOnly)
+			names[t.Unix()] = day
+			if days[day] {
+				names[t.Unix()] = t.In(e.start.Location()).Format("2006-01-02 15:04")
+			}
+			days[day] = true
+		}
+		for at, c := range changes[e.uid] {
 			if c.replacesDay {
 				e.exceptDays[c.replaces.Format(time.DateOnly)] = true
 			} else {
-				e.except[c.replaces.Unix()] = true
+				e.except[at] = true
+				c.replaces = c.replaces.In(e.start.Location())
 			}
+			c.private = c.private || e.private
+			add(c, c.start, cmp.Or(names[at], c.replaces.Format(time.DateOnly)))
 		}
-		for _, t := range e.times(p.w.From, p.w.To, started.Add(thinking)) {
+		delete(changes, e.uid)
+		for _, t := range times {
 			if !e.except[t.Unix()] && !e.exceptDays[t.Format(time.DateOnly)] {
-				e.except[t.Unix()] = true // a rule and a date can give the same time
-				add(e, t, true, t)
+				add(e, t, names[t.Unix()])
 			}
 		}
 	}
+	for _, of := range changes { // to something that the calendar leaves out
+		for _, c := range of {
+			add(c, c.start, c.replaces.Format(time.DateOnly))
+		}
+	}
 	slices.SortFunc(out, func(a, b Meeting) int {
-		return cmp.Or(a.Start.Compare(b.Start), a.End.Compare(b.End), cmp.Compare(a.UID, b.UID), a.Original.Compare(b.Original))
+		return cmp.Or(a.Start.Compare(b.Start), a.End.Compare(b.End), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Occurrence, b.Occurrence))
 	})
 	return out[max(0, len(out)-mostMeetings):], nil
 }

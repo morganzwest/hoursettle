@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
 	"github.com/morganzwest/hoursettle/internal/store"
@@ -158,6 +159,13 @@ func (a *App) UpdateTimeSettings(ctx context.Context, in TimeSettings) error {
 		if err := q.UpdateTimeSettings(ctx, p); err != nil {
 			return err
 		}
+		if old.Calendars && !in.Calendars {
+			// Nobody could remove their own any more.
+			if err := q.DeleteCalendars(ctx); err != nil {
+				return err
+			}
+			a.calendars.forgetAll()
+		}
 		people, err := a.updateExpectedHours(ctx, q, rows, in.People)
 		if err != nil {
 			return err
@@ -218,6 +226,12 @@ func (a *App) updateExpectedHours(ctx context.Context, q *store.Queries, old []s
 		if err := q.DeleteExpectedHours(ctx, id); err != nil {
 			return false, err
 		}
+		if today := a.today(); today.Time().Weekday() == time.Friday {
+			// As if this week's had gone, or it could go within the minute.
+			if _, err := q.AddNudge(ctx, store.AddNudgeParams{UserID: id, Week: billing.Monday(today).Time()}); err != nil {
+				return false, err
+			}
+		}
 	}
 	return changed, nil
 }
@@ -239,7 +253,7 @@ func (a *App) TimeFeatures(ctx context.Context, u User) (TimeFeatures, error) {
 		return TimeFeatures{}, err
 	}
 	out := TimeFeatures{
-		Approval: s.Approval != approvalOff, Timer: s.Timers, Calendar: s.Calendars && a.vault != nil,
+		Approval: s.Approval != approvalOff, Calendar: s.Calendars && a.vault != nil,
 		Approver: s.Approval != approvalOff && u.approves(),
 	}
 	w, err := a.worker(ctx, a.q, u.ID)
@@ -247,6 +261,7 @@ func (a *App) TimeFeatures(ctx context.Context, u User) (TimeFeatures, error) {
 		return out, err
 	}
 	out.Expected = w != nil && expects(s, *w) > 0
+	out.Timer = s.Timers && (u.Can(ScopeBilling) || w != nil && w.OnProject) // or they have nothing to use it for
 	if !out.Timer {
 		// One that was running when they were turned off can still be stopped.
 		t, err := a.Timer(ctx, u)

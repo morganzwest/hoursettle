@@ -643,8 +643,12 @@ export interface WeekPart extends WeekRef {
   note: string
   reason: string
   by: string
+  /** It needs approval, or has it. */
+  needed: boolean
   /** It needs to be submitted. */
   asked: boolean
+  /** Its month is, so nothing is left to approve. */
+  closed: boolean
 }
 
 export interface WeekView {

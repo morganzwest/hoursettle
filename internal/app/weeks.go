@@ -113,6 +113,14 @@ func expects(s store.TimeSetting, w store.ListWorkersRow) billing.Minutes {
 	return 0
 }
 
+// logsTime reports whether a person should have time in every week.
+func logsTime(w store.ListWorkersRow) bool {
+	if w.OwnMinutes != nil {
+		return *w.OwnMinutes > 0
+	}
+	return w.OnProject
+}
+
 // worker returns what is expected of one person, or nil if their account is off.
 func (a *App) worker(ctx context.Context, q *store.Queries, id int64) (*store.ListWorkersRow, error) {
 	rows, err := q.ListWorkers(ctx, store.ListWorkersParams{UserID: &id})
@@ -169,7 +177,7 @@ func (a *App) waitingWeeks(ctx context.Context, s store.TimeSetting, viewer int6
 		return nil, err
 	}
 	for _, w := range workers {
-		if w.OwnMinutes != nil && *w.OwnMinutes == 0 || w.OwnMinutes == nil && !w.OnProject {
+		if !logsTime(w) {
 			continue
 		}
 		for monday := since; !monday.After(today); monday = monday.AddDays(7) {
@@ -200,7 +208,7 @@ type WeekView struct {
 	Parts    []WeekPart       `json:"parts"`
 	Minutes  billing.Minutes  `json:"minutes"`
 	Expected *billing.Minutes `json:"expectedMinutes"`
-	// Nudged is whether an email goes on Friday if there is time missing.
+	// Nudged is whether an email will go this Friday if there is time missing.
 	Nudged bool `json:"nudged"`
 	// Approvers can approve it, those closest to the work first.
 	Approvers []string `json:"approvers"`
@@ -223,7 +231,9 @@ type WeekPart struct {
 	Note    string          `json:"note"`
 	Reason  string          `json:"reason"` // it was sent back
 	By      string          `json:"by"`     // who approved it, or sent it back
+	Needed  bool            `json:"needed"` // it needs approval, or has it
 	Asked   bool            `json:"asked"`  // needs to be submitted, sooner or later
+	Closed  bool            `json:"closed"` // its months are, so nothing is left to approve
 }
 
 // Week describes the user's own week.
@@ -234,23 +244,31 @@ func (a *App) Week(ctx context.Context, u User, day billing.Date) (WeekView, err
 		return out, err
 	}
 	out.Approval = s.Approval != approvalOff
+	worker, err := a.worker(ctx, a.q, u.ID)
+	if err != nil {
+		return out, err
+	}
 	for _, part := range billing.Stretches(day) {
 		w, err := a.week(ctx, a.q, u.ID, store.User{ID: u.ID, Name: u.Name, Active: true}, part)
 		if err != nil {
 			return out, err
 		}
 		out.Minutes += billing.Minutes(w.Minutes)
-		p := WeekPart{WeekRef{part.First, part.Last, w.Status}, billing.Minutes(w.Minutes), w.Changed, w.Note, w.Reason, w.DecidedBy, false}
-		p.Asked = needsApproval(s, w) && !finished(w) && (w.Status == weekOpen && (w.Minutes > 0 || part.HasWorkday()) || w.Status == weekReturned)
+		p := WeekPart{
+			WeekRef: WeekRef{part.First, part.Last, w.Status}, Minutes: billing.Minutes(w.Minutes), Changed: w.Changed,
+			Note: w.Note, Reason: w.Reason, By: w.DecidedBy, Needed: needsApproval(s, w), Closed: finished(w),
+		}
+		// An empty week is asked for only from those who should have time in it.
+		expected := worker != nil && logsTime(*worker) && part.HasWorkday() && !part.Last.Before(a.dateHere(worker.CreatedAt))
+		p.Asked = p.Needed && !p.Closed && (w.Status == weekOpen && (w.Minutes > 0 || expected) || w.Status == weekReturned)
 		out.Parts = append(out.Parts, p)
 	}
-	w, err := a.worker(ctx, a.q, u.ID)
-	if err != nil {
-		return out, err
-	}
-	if w != nil {
-		if n := expects(s, *w); n > 0 {
-			out.Expected, out.Nudged = &n, s.Nudges
+	if worker != nil {
+		if n := expects(s, *worker); n > 0 {
+			out.Expected = &n
+			// Only while the email is still to come.
+			friday := billing.Monday(day).AddDays(4)
+			out.Nudged = billing.Monday(day) == billing.Monday(a.today()) && a.nextFriday() == friday && a.nudges(s, *worker, friday)
 		}
 	}
 	if out.Nudged {
@@ -310,7 +328,7 @@ func (a *App) SubmitWeek(ctx context.Context, u User, in WeekInput) error {
 		return invalid("Choose a week.")
 	}
 	for _, d := range in.Weeks {
-		if billing.StretchOf(d).First != d || d.After(a.today().AddDays(weeksAhead)) || d.Before(a.today().AddDays(-weeksAhead)) {
+		if billing.StretchOf(d).First != d || d.After(a.today().AddDays(weeksAhead)) {
 			return invalid("Choose a week from this year.")
 		}
 	}
@@ -329,6 +347,9 @@ func (a *App) SubmitWeek(ctx context.Context, u User, in WeekInput) error {
 			w, err := a.week(ctx, q, u.ID, person, part)
 			if err != nil {
 				return err
+			}
+			if !needsApproval(s, w) && d.Before(a.today().AddDays(-weeksAhead)) {
+				return invalid("Choose a week from this year.")
 			}
 			if w.Status == weekApproved {
 				continue // the other half of the week is what they mean
@@ -482,7 +503,8 @@ type ApprovalDetail struct {
 }
 
 var (
-	errNotApprover = &Error{Forbidden, "Somebody else has to approve this week."}
+	// The same whether it is out of their reach or there is no such person.
+	errNotApprover = &Error{NotFound, "That is not a week you can approve."}
 	errNoWeek      = invalid("Choose a week.")
 )
 
@@ -513,6 +535,9 @@ func (a *App) ApprovalDetail(ctx context.Context, u User, person int64, first bi
 		if err != nil {
 			return err
 		}
+		if !needsApproval(s, w) {
+			return errNotApprover // or a lead could read any week there ever was
+		}
 		if worker, err := a.worker(ctx, q, person); err != nil {
 			return err
 		} else if worker != nil {
@@ -541,8 +566,10 @@ func (a *App) decide(ctx context.Context, u User, d Decision, fn func(*store.Que
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
 		person, err := q.LockPerson(ctx, d.UserID)
-		if err != nil {
-			return missing(err, "person")
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotApprover
+		} else if err != nil {
+			return err
 		}
 		if ok, err := a.canApprove(ctx, q, u.ID, person.ID, part); err != nil {
 			return err

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,6 +22,15 @@ void check().catch(() => {})
 
 const changing = ref(false)
 const address = ref('')
+const focusOn = async (what: 'input' | 'button') => {
+  await nextTick()
+  document.querySelector<HTMLElement>(`#calendar ${what}`)?.focus()
+}
+const change = (on: boolean) => {
+  changing.value = on
+  address.value = error.value = ''
+  void focusOn(on ? 'input' : 'button')
+}
 const { busy, error, run } = useAction()
 const save = () =>
   run(async () => {
@@ -30,6 +39,7 @@ const save = () =>
     problem.value = ''
     changing.value = false
     await reload()
+    void focusOn('button')
     toast.success('Calendar connected. Your meetings are on your week.')
   })
 
@@ -48,7 +58,7 @@ const remove = async () => {
       <CardTitle>Your calendar</CardTitle>
       <CardDescription>See your meetings on your week, and add them to your time in one click. Nobody else sees them, and Hoursettle does not keep them.</CardDescription>
       <CardAction v-if="info?.connected && !changing" class="flex gap-2">
-        <Button variant="outline" size="sm" @click="changing = true">Change</Button>
+        <Button variant="outline" size="sm" @click="change(true)">Change</Button>
         <Button variant="outline" size="sm" @click="removing = true">Remove</Button>
       </CardAction>
     </CardHeader>
@@ -82,7 +92,7 @@ const remove = async () => {
         <ErrorNote :message="error" />
         <div class="flex gap-2">
           <Button :aria-disabled="busy">{{ busy ? 'Reading it…' : 'Connect' }}</Button>
-          <Button v-if="changing" type="button" variant="outline" @click="changing = false">Cancel</Button>
+          <Button v-if="changing" type="button" variant="outline" @click="change(false)">Cancel</Button>
         </div>
       </form>
     </CardContent>

@@ -359,6 +359,21 @@ func (q *Queries) CancelEmails(ctx context.Context, arg CancelEmailsParams) erro
 	return err
 }
 
+const cancelWeekEmails = `-- name: CancelWeekEmails :exec
+UPDATE emails SET status = 'cancelled' WHERE status = 'waiting' AND kind = $1 AND user_id = $2 AND week = $3
+`
+
+type CancelWeekEmailsParams struct {
+	Kind   string
+	UserID *int64
+	Week   *time.Time
+}
+
+func (q *Queries) CancelWeekEmails(ctx context.Context, arg CancelWeekEmailsParams) error {
+	_, err := q.db.Exec(ctx, cancelWeekEmails, arg.Kind, arg.UserID, arg.Week)
+	return err
+}
+
 const claimAsking = `-- name: ClaimAsking :one
 UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
 WHERE id = (
@@ -1029,6 +1044,15 @@ func (q *Queries) DeleteCalendar(ctx context.Context, userID int64) (int64, erro
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteCalendars = `-- name: DeleteCalendars :exec
+DELETE FROM calendars
+`
+
+func (q *Queries) DeleteCalendars(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteCalendars)
+	return err
 }
 
 const deleteClientTeam = `-- name: DeleteClientTeam :execrows
@@ -4054,6 +4078,11 @@ WHERE p.agreement_id = $3 AND p.active AND u.active AND extract(isodow FROM d.da
   AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
   AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
       AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
+  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+      WHERE t.user_id = u.id AND t.agreement_id IS NOT NULL
+        AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
+            AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
+      HAVING bool_and(x.month IS NOT NULL))
 ORDER BY 2, 1
 `
 
@@ -4068,7 +4097,8 @@ type ListUnsubmittedRow struct {
 	Name string
 }
 
-// People on an agreement's projects with a week in the month they have not submitted.
+// People on an agreement's projects with a week in the month they have not
+// submitted. A week whose billable time is all in closed months is finished.
 func (q *Queries) ListUnsubmitted(ctx context.Context, arg ListUnsubmittedParams) ([]ListUnsubmittedRow, error) {
 	rows, err := q.db.Query(ctx, listUnsubmitted, arg.FirstDay, arg.LastDay, arg.AgreementID)
 	if err != nil {
@@ -4135,12 +4165,15 @@ WITH worked AS (
             OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1)
             OR EXISTS (SELECT 1 FROM client_teams c JOIN team_members m ON m.team_id = c.team_id
                 WHERE c.client_id = p.client_id AND m.user_id = $1)) AS covered,
-        md5(string_agg(concat_ws(':', t.id, t.project_id, t.worked_on, t.minutes, t.agreement_id IS NULL, t.description), ',' ORDER BY t.id)) AS version
+        md5(jsonb_agg(jsonb_build_array(t.id, t.project_id, t.worked_on, t.minutes, t.agreement_id IS NULL, t.description) ORDER BY t.id)::text) AS version
     FROM time_entries t
     JOIN projects p ON p.id = t.project_id
     LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
     WHERE ($2::bigint IS NULL OR t.user_id = $2)
       AND t.worked_on BETWEEN $3::date AND $4::date
+      -- Years of approved weeks, before they are added up.
+      AND (NOT $5::boolean OR NOT EXISTS (SELECT 1 FROM timesheets a WHERE a.user_id = t.user_id AND a.status = 'approved'
+          AND a.first_day = greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date))
     GROUP BY 1, 2
 ), weeks AS (
     SELECT coalesce(w.user_id, s.user_id) AS user_id, coalesce(w.first_day, s.first_day) AS first_day,

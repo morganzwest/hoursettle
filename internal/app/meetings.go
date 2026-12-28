@@ -22,6 +22,7 @@ const (
 	meetingsKept  = 10 * time.Minute // in memory
 	problemsKept  = time.Minute
 	readsAtOnce   = 4
+	waitsForTurn  = 5 * time.Second
 	learnFromLast = 180 // days of descriptions, to guess a project from
 )
 
@@ -56,6 +57,12 @@ func (r *calendarReader) forget(user int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.kept, user)
+}
+
+func (r *calendarReader) forgetAll() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.kept)
 }
 
 func (r *calendarReader) keep(user int64, k *keptCalendar) {
@@ -105,6 +112,8 @@ func (r *calendarReader) read(ctx context.Context, address string, w calendar.Wi
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
+	case <-time.After(waitsForTurn):
+		return nil, calendar.Problem("Hoursettle is busy with other calendars. Try again in a minute.")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -126,6 +135,8 @@ func (a *App) Calendar(ctx context.Context, u User) (CalendarInfo, error) {
 	}
 	return CalendarInfo{err == nil, c.Site, c.ReadAt}, err
 }
+
+var errCalendarsOff = &Error{Conflict, "Calendars are turned off."}
 
 func calendarPurpose(user int64) string { return "calendar address of user " + formatID(user) }
 
@@ -155,7 +166,7 @@ func (a *App) SaveCalendar(ctx context.Context, u User, address, zone string) er
 		return err
 	}
 	if !s.Calendars {
-		return conflict("Calendars are turned off.")
+		return errCalendarsOff
 	}
 	if a.vault == nil {
 		return errNoKey
@@ -166,6 +177,12 @@ func (a *App) SaveCalendar(ctx context.Context, u User, address, zone string) er
 	}
 	address, site, err := calendar.CheckAddress(address)
 	if err == nil {
+		// One at a time for each person, so that nobody can take every slot.
+		_, done, wait := a.calendars.recent(ctx, u.ID, func(*keptCalendar) bool { return false })
+		if wait != nil {
+			return wait
+		}
+		defer done()
 		_, err = a.calendars.read(ctx, address, a.window(u, where))
 	}
 	if p, ok := errors.AsType[calendar.Problem](err); ok {
@@ -180,6 +197,11 @@ func (a *App) SaveCalendar(ctx context.Context, u User, address, zone string) er
 		}
 		if !person.Active {
 			return errAccountOff // since they asked
+		}
+		if s, err := q.GetTimeSettings(ctx); err != nil {
+			return err
+		} else if !s.Calendars {
+			return errCalendarsOff
 		}
 		if err := a.dropCalendar(ctx, q, u.ID); err != nil {
 			return err
@@ -209,7 +231,7 @@ func meetingKey(user int64, m calendar.Meeting) MeetingKey {
 	owner := formatID(user) + "\x00" + m.UID
 	when := "once" // so that moving it does not make it a new one
 	if m.Repeats {
-		when = m.Original.UTC().Format(time.RFC3339)
+		when = m.Occurrence
 	}
 	return MeetingKey{sha256.Sum256([]byte("series\x00" + owner)), sha256.Sum256([]byte("one\x00" + when + "\x00" + owner))}
 }
@@ -371,17 +393,20 @@ func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, seri
 
 func (a *App) readCalendar(ctx context.Context, u User, row store.Calendar, w calendar.Window) ([]calendar.Meeting, error) {
 	day := billing.DateOf(w.To)
+	same := func(k *keptCalendar) bool { return k.zone == w.Zone.String() && k.day == day }
 	k, done, err := a.calendars.recent(ctx, u.ID, func(k *keptCalendar) bool {
 		age := meetingsKept
-		if k.err != nil {
+		if k.err != nil || !same(k) {
 			age = problemsKept
 		}
-		return k.id == row.ID && k.zone == w.Zone.String() && k.day == day && a.now().Sub(k.at) < age
+		return k.id == row.ID && a.now().Sub(k.at) < age
 	})
 	if err != nil {
 		return nil, err
 	}
-	if k != nil {
+	if k != nil && !same(k) {
+		return nil, calendar.Problem("Your calendar was read a moment ago, for another time zone or day. Try again in a minute.")
+	} else if k != nil {
 		return k.meetings, k.err
 	}
 	defer done()

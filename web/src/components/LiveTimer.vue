@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { PlayIcon, SquareIcon } from '@lucide/vue'
+import { PlayIcon, SquareIcon, TriangleAlertIcon } from '@lucide/vue'
 import { useEventListener, useIntervalFn } from '@vueuse/core'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { api, keepFocus, useAction, useLoad } from '../api'
+import { api, useAction, useLoad } from '../api'
 import { clock, monday, moment, parseTime, today, words } from '../format'
 import { features, loadTodo, timeLogged } from '../time'
 import type { Project, Timer, WeekView } from '../types'
@@ -57,6 +57,7 @@ const start = () =>
   run(async () => {
     open.value = true
     await api.post('/timer', { on: today(), projectId: null, description: '', billable: true }).finally(reload)
+    await focusNext()
   })
 
 // What it is for is kept as it is filled in, so closing this loses nothing.
@@ -94,12 +95,34 @@ watch(open, (now) => {
   void loadProjects()
 })
 
-const ready = computed(() => !!form.projectId && !!form.description.trim() && !long.value)
+const panel = useTemplateRef<HTMLFormElement>('panel')
+/** Goes to the first thing that is not filled in, or else to the button that stops it. */
+async function focusNext() {
+  await nextTick()
+  const next = !form.projectId ? '[role=combobox]' : !form.description.trim() ? '[data-field=description]' : long.value ? '[data-field=time]' : 'button[type=submit]'
+  panel.value?.querySelector<HTMLElement>(next)?.focus()
+}
+const bar = useTemplateRef<HTMLElement>('bar')
+/** Back to the timer's button, if what had the focus is gone. */
+const keepPlace = () =>
+  setTimeout(() => {
+    if (!document.activeElement || document.activeElement === document.body) bar.value?.querySelector('button')?.focus()
+  }, 300) // once a dialog has closed
+
+const missing = computed(() => {
+  if (!form.projectId) return form.description.trim() ? 'Choose a project, then add it.' : 'Choose a project and say what you were doing, then add it.'
+  return form.description.trim() ? '' : 'Say what you were doing, then add it.'
+})
 /** Stops at once if nothing is missing, and otherwise asks. */
 async function quickStop() {
   if (busy.value) return
   await checkWeek()
-  if (!ready.value || reopens.value || !(await stop())) open.value = true
+  if (!missing.value && !long.value && !reopens.value && (await stop())) return
+  const problem = error.value || missing.value
+  open.value = true
+  await nextTick()
+  error.value = problem
+  void focusNext()
 }
 async function stop() {
   const t = timer.value
@@ -130,7 +153,7 @@ async function stop() {
   open.value = false
   await reload()
   timeLogged.value++
-  keepFocus()
+  keepPlace()
   void loadTodo()
   return true
 }
@@ -138,24 +161,26 @@ async function stop() {
 const discarding = ref(false)
 const discard = async () => {
   await api.delete(`/timer?id=${timer.value!.id}`).finally(reload)
-  keepFocus()
   open.value = false
 }
 const askToDiscard = () => {
   open.value = false
   discarding.value = true
 }
+watch(discarding, (now) => now || keepPlace())
 </script>
 
 <template>
-  <div class="mt-0.5 flex shrink-0">
+  <div ref="bar" class="mt-0.5 flex shrink-0">
     <Popover v-model:open="open">
       <template v-if="timer">
         <PopoverTrigger as-child>
-          <Button variant="outline" size="sm" class="rounded-r-none" :aria-label="`Timer, ${words(minutes)}, ${label}`">
-            <span class="size-2 rounded-full bg-under motion-safe:animate-pulse" aria-hidden="true" />
+          <Button variant="outline" size="sm" class="rounded-r-none" :aria-label="`Timer, ${words(minutes)}, ${label}${long ? '. Still running?' : ''}`">
+            <TriangleAlertIcon v-if="long" class="text-destructive" />
+            <span v-else class="size-2 rounded-full bg-foreground motion-safe:animate-pulse" aria-hidden="true" />
             <span class="max-w-32 truncate font-normal max-md:hidden">{{ label }}</span>
-            <span class="tabular-nums">{{ long ? 'Still running?' : clock(minutes) }}</span>
+            <span class="tabular-nums">{{ clock(minutes) }}</span>
+            <span v-if="long" class="max-md:hidden">Still running?</span>
           </Button>
         </PopoverTrigger>
         <Button variant="outline" size="icon-sm" class="-ml-px rounded-l-none" aria-label="Stop the timer" title="Stop the timer" :aria-disabled="busy" @click="quickStop"><SquareIcon class="size-3 fill-current" /></Button>
@@ -163,8 +188,8 @@ const askToDiscard = () => {
       <PopoverTrigger v-else as-child>
         <Button variant="ghost" size="sm" aria-label="Start the timer" title="Start the timer" :aria-disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
       </PopoverTrigger>
-      <PopoverContent align="end" class="w-80 max-w-[calc(100vw-1.5rem)]" @open-auto-focus.prevent>
-        <form v-if="timer" class="space-y-3.5" @submit.prevent="stop">
+      <PopoverContent align="end" :collision-padding="12" class="w-88 max-w-[calc(100vw-1.5rem)]" @open-auto-focus="(e) => { if (timer) { e.preventDefault(); void focusNext() } }">
+        <form v-if="timer" ref="panel" class="space-y-3.5" @submit.prevent="stop">
           <div class="flex items-baseline justify-between gap-3">
             <p class="text-xl font-semibold tabular-nums">{{ clock(minutes) }}</p>
             <p class="text-xs text-muted-foreground">Started {{ moment(timer.startedAt) }}</p>
@@ -172,15 +197,15 @@ const askToDiscard = () => {
           <FormField v-slot="{ id }" label="Project">
             <AppCombobox :id="id" v-model="form.projectId" :options="options" placeholder="Choose a project" search="Search projects" @update:model-value="form.billable = !!project?.agreementId" />
           </FormField>
-          <TextField v-model="form.description" label="What you are doing" maxlength="500" autocomplete="off" />
+          <TextField v-model="form.description" label="What you are doing" data-field="description" maxlength="500" autocomplete="off" />
           <label class="flex items-center gap-2 text-sm" :class="{ 'text-muted-foreground': project && !project.agreementId }">
             <Checkbox v-model="form.billable" :disabled="!!project && !project.agreementId" />Billable
           </label>
-          <TextField v-if="long" v-model="form.time" label="How long you worked" hint="It has been running for a long time, so check before you add it." placeholder="0:00" autocomplete="off" />
+          <TextField v-if="long" v-model="form.time" label="How long you worked" hint="It has been running for a long time, so check before you add it." placeholder="0:00" data-field="time" autocomplete="off" />
           <p v-if="reopens" class="text-xs text-muted-foreground">That week is approved. Adding this sends it back for approval.</p>
           <ErrorNote :message="error" />
           <div class="flex flex-wrap gap-2">
-            <Button size="sm" :aria-disabled="busy">Stop and add</Button>
+            <Button type="submit" size="sm" :aria-disabled="busy">Stop and add</Button>
             <Button type="button" size="sm" variant="outline" @click="open = false">Keep running</Button>
             <Button type="button" size="sm" variant="ghost" class="ml-auto text-muted-foreground" @click="askToDiscard">Discard</Button>
           </div>

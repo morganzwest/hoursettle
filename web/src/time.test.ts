@@ -3,7 +3,7 @@ import { nearlyOver, range, submittable } from './time'
 import type { WeekPart, WeekView } from './types'
 
 const part = (first: string, last: string, asked = true): WeekPart => ({
-  first, last, asked, status: 'open', minutes: 0, changed: false, note: '', reason: '', by: '',
+  first, last, asked, needed: true, closed: false, status: 'open', minutes: 0, changed: false, note: '', reason: '', by: '',
 })
 const week = (...parts: WeekPart[]): WeekView => ({
   approval: true, parts, minutes: 0, expectedMinutes: null, nudged: false, approvers: [], overdue: [],

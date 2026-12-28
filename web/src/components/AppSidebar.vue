@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/sidebar'
 import { can, roleNames, signOut, user } from '../session'
 import { theme } from '../theme'
-import { features, loadTodo, todo } from '../time'
+import { features, refreshTodo, todo } from '../time'
 import type { Scope } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
 
@@ -40,7 +40,7 @@ const waiting = computed<Record<string, [number, string]>>(() => ({
   '/week': [todo.value.mine, 'to submit'],
   '/approvals': [todo.value.approvals, 'to approve'],
 }))
-watch(() => route.path, loadTodo, { immediate: true })
+watch(() => route.path, refreshTodo, { immediate: true })
 const themes = [
   ['light', 'Light', SunIcon],
   ['dark', 'Dark', MoonIcon],

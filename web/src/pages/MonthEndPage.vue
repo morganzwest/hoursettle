@@ -72,7 +72,7 @@ const { busy, error, run } = useAction()
 const done = ref<{ text: string; invoice: InvoiceRef | null } | null>(null)
 
 const close = (i: MonthEndItem) =>
-  run(async () => {
+  i.blocked || run(async () => {
     const { invoice } = await api
       .post<{ invoice: InvoiceRef | null }>(`/agreements/${i.agreement.id}/close`, {
         month: i.month,
@@ -165,10 +165,10 @@ const close = (i: MonthEndItem) =>
                 <TextField v-model="waive.time" label="Time to waive" required />
                 <TextField v-model="waive.reason" label="Reason, kept private" maxlength="500" required />
               </div>
-              <MonthWeeks :item="i" />
+              <MonthWeeks :id="`weeks-${i.agreement.id}`" :item="i" />
               <ErrorNote :message="error" />
               <div class="flex flex-wrap gap-2">
-                <Button :disabled="busy || i.blocked">Close {{ monthName(i.month) }}</Button>
+                <Button :disabled="busy" :aria-disabled="i.blocked" :aria-describedby="i.blocked ? `weeks-${i.agreement.id}` : undefined">Close {{ monthName(i.month) }}</Button>
                 <Button v-if="waive.on" type="button" variant="outline" @click="waive.on = false">Charge it after all</Button>
                 <Button v-else-if="i.window.billedMinutes && hasChart(i)" type="button" variant="outline" @click="startWaiving(i)">Waive overage</Button>
               </div>

@@ -36,12 +36,12 @@ It works if:
 15. A company can set the hours it expects in a week. There are none to start with. They apply to everybody who is on an active project. Any person can have their own figure, or none.
 16. The board shows the hours logged against the hours expected. It compares whole weeks only, and speaks of missing time from Friday, not before.
 17. On Fridays at 4 pm, anybody below their expected hours gets one email. It says how much is missing and which working days have nothing, and opens the board. It is written when it is sent.
-18. It is not sent to somebody who has submitted the week, whose account is off, or who joined that week. Without approval, the board offers "That is all this week", which does the same. If the email cannot go on the Friday, it does not go.
-19. It needs email to be set up, and expected hours. It can be turned off, or skipped for the next Friday, such as a bank holiday. Nobody gets one on the day that email, expected hours or the Friday email are turned on or changed.
+18. It is not sent to somebody who has submitted the week, whose account is off, or who joined that week. Where no approval is needed, the board offers "That is all this week", which does the same. If the email cannot go on the Friday, it does not go.
+19. It needs email to be set up, and expected hours. It is off until an admin turns it on, and can be skipped for the next Friday, such as a bank holiday. Nobody gets one on the day that email, expected hours or the Friday email are turned on or changed.
 
 ### Live timer
 
-20. Anybody who can log time can start and stop a timer from any page. Each person has one. It is kept on the server, so it survives a closed laptop and shows on every device.
+20. Anybody who can log time, because they are on a project or run billing, can start and stop a timer from any page. Each person has one. It is kept on the server, so it survives a closed laptop and shows on every device.
 21. Starting needs nothing. The project, description and whether it is billable can be filled in at any time, and are kept as they are typed. A project and description are needed to stop.
 22. Stopping makes an ordinary time entry, in whole minutes, under the same rules as any other. If it cannot be saved, for example because the project is archived or its agreement has ended, the timer keeps running and says why.
 23. The time goes on the day the timer was started, even if it runs past midnight.
@@ -58,7 +58,7 @@ It works if:
 31. A meeting marked private never puts its title in the time entry by itself, because clients may be able to read descriptions.
 32. Ignoring can be undone, and can cover every repeat of a meeting. Deleting an entry that came from a meeting offers the meeting again.
 33. Only that person ever sees their meetings. Hoursettle does not store them: they are read when the board is opened, and held in memory for ten minutes. What is kept is a fingerprint of each one that was added or ignored.
-34. The address is a secret. It is encrypted, never sent back, never passed on to another site, and never written to a log. The page shows only which site it is on. It needs `HOURSETTLE_SECRET_KEY`. Removing it deletes it, and so does turning off the person's account.
+34. The address is a secret. It is encrypted, never sent back, never passed on to another site, and never written to a log. The page shows only which site it is on. It needs `HOURSETTLE_SECRET_KEY`. Removing it deletes it, and so does turning off the person's account, or calendar suggestions for the company.
 35. The board never waits for a calendar. If one cannot be read, a line on the board says so, and the account page says when it last worked.
 
 ### Reading an address safely
@@ -84,7 +84,7 @@ It works if:
 
 **Submitting** is one click when the hours are all there. When some are missing, a small dialog says how many and offers a note.
 
-**The timer** is at the end of the bar at the top of every page. At rest it is one small button. Running, it shows the client and the time, or only the time on a phone. Stopping takes one click if the project and description are filled in, and otherwise asks for what is missing. A message then says what was added, with a link to change it. After 10 hours it says "Still running?".
+**The timer** is at the end of the bar at the top of every page. At rest it is one small button. Running, it shows the client and the time, or only the time on a phone. Stopping takes one click if the project and description are filled in, and otherwise asks for what is missing. A message then says what was added, with a link to change it. After 10 hours it shows a warning and says "Still running?". All of it works from the keyboard.
 
 **Approvals** is a page under Work for those who can approve, with the number waiting beside its name in the menu. Each row is a person and week, with their hours and any note. Opening one shows its time, by day. "Approve" and "Send back" are on the row. Below are weeks that nobody submitted.
 

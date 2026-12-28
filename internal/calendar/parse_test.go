@@ -46,6 +46,10 @@ func TestWhichMeetings(t *testing.T) {
 		"lower case":        {[]string{"dtstart:20260318T090000z\nduration:pt45m\nsummary:Call"}, "Mar 18 09:00-09:45 Call"},
 		"private":           {[]string{nine + "CLASS:PRIVATE\nSUMMARY:Doctor"}, "Mar 18 09:00-09:30 Doctor (private)"},
 		"confidential":      {[]string{nine + "CLASS:CONFIDENTIAL\nSUMMARY:Pay"}, "Mar 18 09:00-09:30 Pay (private)"},
+		"some other class":  {[]string{nine + "CLASS:X-PERSONAL\nSUMMARY:Gym"}, "Mar 18 09:00-09:30 Gym (private)"},
+		"public":            {[]string{nine + "CLASS:PUBLIC\nSUMMARY:Call"}, "Mar 18 09:00-09:30 Call"},
+		"a lone BEGIN":      {[]string{nine + "BEGIN\nSUMMARY:Call"}, "Mar 18 09:00-09:30 Call"},
+		"a quoted colon":    {[]string{nine + "SUMMARY;ALTREP=\"cid:1\":Call: Ana"}, "Mar 18 09:00-09:30 Call: Ana"},
 		"all day":           {[]string{"DTSTART;VALUE=DATE:20260318\nDTEND;VALUE=DATE:20260319\nSUMMARY:Holiday"}, ""},
 		"twelve hours":      {[]string{"DTSTART:20260318T080000Z\nDTEND:20260318T200000Z"}, ""},
 		"no length":         {[]string{"DTSTART:20260318T080000Z"}, ""},
@@ -99,7 +103,12 @@ func TestWhichMeetings(t *testing.T) {
 		"changed twice": {[]string{
 			"UID:x\nSEQUENCE:1\n" + nine + "SUMMARY:Old", "UID:x\nSEQUENCE:3\n" + nine + "SUMMARY:New", "UID:x\nSEQUENCE:2\n" + nine + "SUMMARY:Older",
 		}, "Mar 18 09:00-09:30 New"},
-		"a series that is cancelled": {[]string{nine + "RRULE:FREQ=DAILY\nSTATUS:CANCELLED"}, ""},
+		"one of a private series changed": {[]string{
+			"UID:x\nCLASS:PRIVATE\n" + nine + "RRULE:FREQ=WEEKLY;COUNT=1\nSUMMARY:Doctor",
+			"UID:x\nRECURRENCE-ID;TZID=Europe/London:20260318T090000\nDTSTART:20260318T110000Z\nDURATION:PT1H\nSUMMARY:Doctor",
+		}, "Mar 18 11:00-12:00 Doctor (private)"},
+		"a change without its series": {[]string{"UID:x\nRECURRENCE-ID:20260318T090000Z\nDTSTART:20260318T110000Z\nDURATION:PT1H"}, "Mar 18 11:00-12:00"},
+		"a series that is cancelled":  {[]string{nine + "RRULE:FREQ=DAILY\nSTATUS:CANCELLED"}, ""},
 
 		// Rules that are unreasonable.
 		"every second": {[]string{nine + "RRULE:FREQ=SECONDLY"}, ""},
@@ -124,8 +133,47 @@ func TestKnownBy(t *testing.T) {
 	}
 	weekly := "BEGIN:VEVENT\nUID:x\nDTSTART:20260304T100000Z\nDURATION:PT1H\nRRULE:FREQ=WEEKLY;COUNT=1\nEND:VEVENT\n"
 	moved := "BEGIN:VEVENT\nUID:x\nRECURRENCE-ID:20260304T100000Z\nDTSTART:20260305T120000Z\nDURATION:PT1H\nEND:VEVENT\n"
-	if a, b := first(weekly), first(weekly+moved); !a.Original.Equal(b.Original) || a.UID != b.UID || a.Start.Equal(b.Start) {
+	later := strings.ReplaceAll(weekly, "T100000Z", "T113000Z") // the whole series
+	for _, after := range []string{weekly + moved, later} {
+		if a, b := first(weekly), first(after); a.Occurrence != b.Occurrence || a.UID != b.UID || a.Start.Equal(b.Start) {
+			t.Errorf("%v became %v", a, b)
+		}
+	}
+	// It is one day in Auckland and another in UTC, whichever the change is given in.
+	auckland := "BEGIN:VEVENT\nUID:x\nDTSTART;TZID=Pacific/Auckland:20260304T090000\nDURATION:PT1H\nRRULE:FREQ=WEEKLY;COUNT=1\nEND:VEVENT\n"
+	moved = "BEGIN:VEVENT\nUID:x\nRECURRENCE-ID:20260303T200000Z\nDTSTART:20260305T200000Z\nDURATION:PT1H\nEND:VEVENT\n"
+	if a, b := first(auckland), first(auckland+moved); a.Occurrence != "2026-03-04" || b.Occurrence != a.Occurrence {
 		t.Errorf("%v became %v", a, b)
+	}
+	// Two on one day are two meetings.
+	got, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+strings.Replace(weekly, "RRULE", "RDATE:20260304T150000Z\nRRULE", 1)), march(t))
+	if err != nil || len(got) != 2 || got[0].Occurrence == got[1].Occurrence {
+		t.Errorf("%v, %v", got, err)
+	}
+}
+
+// Each of these is small, and once took many seconds.
+func TestSlowCalendars(t *testing.T) {
+	var changes strings.Builder
+	for i := range 20_000 {
+		fmt.Fprintf(&changes, "BEGIN:VEVENT\nUID:x\nRECURRENCE-ID:%s\nDTSTART:20260318T090000Z\nDURATION:PT1H\nEND:VEVENT\n", time.Unix(int64(i)*86400, 0).UTC().Format("20060102T150405Z"))
+	}
+	for name, body := range map[string]string{
+		"changes":    changes.String(),
+		"zone":       "BEGIN:VEVENT\nDTSTART;TZID=" + strings.Repeat("a/", 31_000) + ":20260318T090000\nEND:VEVENT\n",
+		"parameters": "BEGIN:VEVENT\nDTSTART;" + strings.Repeat("A=b;", 15_000) + "A=b:20260318T090000\nSUMMARY;A=\"x\"y\":\"" + strings.Repeat("A=b;", 200) + ":x\nEND:VEVENT\n",
+	} {
+		started := time.Now()
+		if _, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+body), march(t)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if took := time.Since(started); took > 3*time.Second {
+			t.Errorf("%s took %v", name, took)
+		}
+	}
+	dates := "BEGIN:VEVENT\n" + nine + strings.Repeat("EXDATE:20260318T090000Z\n", 2000) + "END:VEVENT\n"
+	if _, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+strings.Repeat(dates, 30)), march(t)); err != tooBig {
+		t.Errorf("too many dates: %v", err)
 	}
 }
 
@@ -162,6 +210,7 @@ func TestHostileCalendars(t *testing.T) {
 func FuzzParse(f *testing.F) {
 	f.Add(small)
 	f.Add("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;TZID=\"x\":20260318T090000\nRRULE:FREQ=WEEKLY;BYDAY=MO,1TU;BYSETPOS=-1\nEXDATE:20260318\nEND:VEVENT")
+	f.Add("BEGIN:VCALENDAR\nBEGIN:VEVENT\nBEGIN\nSUMMARY;A=\"b:c\";D:e\nCLASS:X\nRECURRENCE-ID:20260318T090000Z\nDTSTART:20260318T090000Z\nDURATION:PT1H\nEND:VEVENT")
 	f.Fuzz(func(t *testing.T, body string) {
 		got, _ := parse(t.Context(), strings.NewReader(body), march(t))
 		for _, m := range got {

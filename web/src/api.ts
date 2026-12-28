@@ -45,7 +45,7 @@ export const api = {
   delete: (path: string) => send<void>('DELETE', path),
 }
 
-const message = (e: unknown) => {
+export const message = (e: unknown) => {
   if (e instanceof ApiError) {
     if (e.code === 'recent') needsSignIn.value = true
     return e.message
