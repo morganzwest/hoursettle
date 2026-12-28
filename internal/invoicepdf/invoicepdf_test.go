@@ -60,7 +60,7 @@ func TestAwkwardText(t *testing.T) {
 	inv.Buyer = "日本 🎉 \u0000\u202e " + strings.Repeat("Long", 60)
 	inv.Lines = append(inv.Lines, Row{strings.Repeat("unbroken", 80), "£1.00"}, Row{"", ""})
 	inv.Payment = strings.Repeat("Line\r\n", 90)
-	inv.Logo = []byte("not a picture")
+	inv.Logo = ReadPicture([]byte("not a picture"))
 	write(t, inv)
 }
 
@@ -78,7 +78,7 @@ func TestManyLines(t *testing.T) {
 }
 
 func TestLogo(t *testing.T) {
-	picture := image.NewNRGBA64(image.Rect(0, 0, 300, 60))
+	picture := image.NewNRGBA64(image.Rect(0, 0, 1500, 300))
 	for i := range picture.Pix {
 		picture.Pix[i] = 0x80
 	}
@@ -87,14 +87,17 @@ func TestLogo(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := example()
-	inv.Logo = file.Bytes()
+	inv.Logo = ReadPicture(file.Bytes())
+	if small, err := png.DecodeConfig(bytes.NewReader(inv.Logo.png)); err != nil || small.Width != widest || small.Height != 144 {
+		t.Errorf("made %d by %d, %v", small.Width, small.Height, err)
+	}
 	if without := write(t, example()); len(write(t, inv)) <= len(without) {
 		t.Error("the logo is missing")
 	}
 	// A small file can still claim to be enormous.
 	huge := bytes.Clone(file.Bytes())
 	copy(huge[16:], []byte{0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff})
-	if logo, _ := readLogo(huge); logo != nil {
+	if ReadPicture(huge).png != nil {
 		t.Error("an enormous picture was accepted")
 	}
 }

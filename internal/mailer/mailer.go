@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wneessen/go-mail"
+	"github.com/wneessen/go-mail/smtp"
 )
 
 // How the connection is encrypted.
@@ -70,12 +71,28 @@ type Problem struct {
 func (p *Problem) Error() string { return p.Message }
 func (p *Problem) Unwrap() error { return p.Cause }
 
-const step = 15 * time.Second // how long the server may take to answer
+const (
+	step = 15 * time.Second // to connect and sign in
+	// Patience is how long the server may take over one message. Some check it
+	// for viruses before they answer, and giving up first would send it again.
+	Patience = 2 * time.Minute
+)
 
 // roots are the certificate authorities to trust. Nil means the system's.
 var roots *x509.CertPool
 
-func connect(ctx context.Context, s Server) (*mail.Client, error) {
+// session is a connection that is ready to send.
+type session struct {
+	client *mail.Client
+	smtp   *smtp.Client
+}
+
+func (s session) close() {
+	_ = s.smtp.UpdateDeadline(5 * time.Second)
+	_ = s.client.CloseWithSMTPClient(s.smtp) // however it says goodbye
+}
+
+func connect(ctx context.Context, s Server) (session, error) {
 	options := []mail.Option{
 		mail.WithPort(s.Port), mail.WithTimeout(step),
 		mail.WithTLSConfig(&tls.Config{ServerName: s.Host, RootCAs: roots, MinVersion: tls.VersionTLS12}),
@@ -87,10 +104,10 @@ func connect(ctx context.Context, s Server) (*mail.Client, error) {
 		options = append(options, mail.WithTLSPolicy(mail.TLSMandatory))
 	default:
 		if err := Nearby(ctx, s.Host); err != nil {
-			return nil, err
+			return session{}, err
 		}
 		if s.Username != "" {
-			return nil, &Problem{Message: "A password can only be sent over an encrypted connection."}
+			return session{}, &Problem{Message: "A password can only be sent over an encrypted connection."}
 		}
 		options = append(options, mail.WithTLSPolicy(mail.NoTLS))
 	}
@@ -99,12 +116,13 @@ func connect(ctx context.Context, s Server) (*mail.Client, error) {
 	}
 	client, err := mail.NewClient(s.Host, options...)
 	if err != nil {
-		return nil, &Problem{Message: "Check the server's name and port.", Cause: err}
+		return session{}, &Problem{Message: "Check the server's name and port.", Cause: err}
 	}
-	if err := client.DialWithContext(ctx); err != nil {
-		return nil, &Problem{Message: explain(s, err), Cause: err}
+	conn, err := client.DialToSMTPClientWithContext(ctx)
+	if err != nil {
+		return session{}, &Problem{Message: explain(s, err), Cause: err}
 	}
-	return client, nil
+	return session{client, conn}, nil
 }
 
 // explain says why the server could not be used.
@@ -152,15 +170,16 @@ func Nearby(ctx context.Context, host string) error {
 
 // Check connects and signs in, without sending anything.
 func Check(ctx context.Context, s Server) error {
-	client, err := connect(ctx, s)
+	conn, err := connect(ctx, s)
 	if err != nil {
 		return err
 	}
-	_ = client.Close() // it worked, however it says goodbye
+	conn.close()
 	return nil
 }
 
-// Send delivers one message to the server.
+// Send delivers one message to the server. It gives the server until ctx ends
+// to take it, up to Patience.
 func Send(ctx context.Context, s Server, m Message) error {
 	msg := mail.NewMsg()
 	for _, err := range []error{msg.FromFormat(m.FromName, m.From), msg.To(m.To), replyTo(msg, m.ReplyTo)} {
@@ -178,12 +197,19 @@ func Send(ctx context.Context, s Server, m Message) error {
 		msg.AttachReadSeeker(m.AttachmentName, bytes.NewReader(m.Attachment), mail.WithFileContentType("application/pdf"))
 	}
 
-	client, err := connect(ctx, s)
+	conn, err := connect(ctx, s)
 	if err != nil {
 		return err
 	}
-	err = client.Send(msg)
-	_ = client.Close()
+	defer conn.close()
+	patience := Patience
+	if end, ok := ctx.Deadline(); ok {
+		patience = max(min(patience, time.Until(end)), 100*time.Millisecond)
+	}
+	if err := mail.WithTimeout(patience)(conn.client); err != nil {
+		return err
+	}
+	err = conn.client.SendWithSMTPClient(conn.smtp, msg)
 	// The server can take a message and still fail afterwards. Sending it
 	// again would deliver it twice.
 	if err == nil || msg.IsDelivered() {
@@ -201,6 +227,10 @@ func Send(ctx context.Context, s Server, m Message) error {
 		return &Problem{Refused, fmt.Sprintf("The server refused the address (code %d).", code), err}
 	case code >= 500:
 		return &Problem{Refused, fmt.Sprintf("The server refused the message (code %d).", code), err}
+	case code == 0 && failure.Reason == mail.ErrSMTPDataClose:
+		// It has the whole message and never said what it did with it. Trying
+		// again could deliver it over and over.
+		return &Problem{Refused, "The server took the message but did not confirm it. Check whether it arrived before sending it again.", err}
 	case code >= 400:
 		return &Problem{Busy, fmt.Sprintf("The server asked to try later (code %d).", code), err}
 	default:

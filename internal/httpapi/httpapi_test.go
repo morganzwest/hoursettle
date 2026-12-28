@@ -19,6 +19,8 @@ import (
 	"github.com/alexedwards/scs/v2"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/testdb"
 )
@@ -33,6 +35,7 @@ type world struct {
 	t      *testing.T
 	now    time.Time
 	app    *app.App
+	pool   *pgxpool.Pool
 	config Config
 	server *httptest.Server
 	routes chi.Routes
@@ -44,7 +47,8 @@ func newWorld(t *testing.T, today string) *world {
 	w := &world{t: t}
 	w.travel(today)
 	log := slog.New(slog.NewTextHandler(t.Output(), nil)) // shown when a test fails
-	a, err := app.New(testdb.New(t), app.Options{
+	w.pool = testdb.New(t)
+	a, err := app.New(w.pool, app.Options{
 		URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log,
 	})
 	if err != nil {

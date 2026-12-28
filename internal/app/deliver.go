@@ -66,15 +66,21 @@ func (a *App) sendMail(ctx context.Context) error {
 	if err := a.q.DeleteOldEmails(ctx, now.Add(-mailKept)); err != nil {
 		return err
 	}
+	if err := a.q.DeleteOldContactResets(ctx, now); err != nil {
+		return err
+	}
+	if err := a.answerAll(ctx); err != nil {
+		return err
+	}
 	for ctx.Err() == nil {
 		// Read each time, in case it was changed or turned off meanwhile.
 		s, on, err := a.mailSettings(ctx, a.q)
 		if err != nil || !on || s.RetryAt != nil && a.now().Before(*s.RetryAt) {
 			return err
 		}
-		e, err := a.q.ClaimEmail(ctx, store.ClaimEmailParams{Now: a.now(), Until: a.now().Add(5 * sendingTakes)})
+		e, err := a.q.ClaimEmail(ctx, store.ClaimEmailParams{Now: a.now(), Until: a.now().Add(2 * sendingTakes)})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return a.checkAgain(ctx, s)
 		} else if err != nil {
 			return err
 		}
@@ -90,27 +96,48 @@ func (a *App) sendMail(ctx context.Context) error {
 	return nil
 }
 
+// checkAgain finds out whether a mail server that had a problem works now, when
+// there is nothing waiting that would show it.
+func (a *App) checkAgain(ctx context.Context, s store.EmailSetting) error {
+	if s.Problem == "" {
+		return nil
+	}
+	settings := toEmailSettings(s)
+	password, _, err := a.mailPassword(settings, s)
+	if err == nil {
+		err = mailFault(mailer.Check(ctx, a.mailServer(settings, password)))
+	}
+	if ctx.Err() != nil || err != nil && !isProblem(err) {
+		return err
+	}
+	if err == nil {
+		return a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{})
+	}
+	return a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{Problem: err.Error(), RetryAt: new(a.now().Add(15 * time.Minute))})
+}
+
 // deliver sends one message, or decides that it should not go. An error means
 // that it was not even tried, and that it will be again in a few minutes.
 func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) error {
-	if e.Kind == askedByStaff || e.Kind == askedByContact {
-		return a.answer(ctx, e) // then it is claimed again as an ordinary message
-	}
 	settings := toEmailSettings(s)
+	password, _, err := a.mailPassword(settings, s)
+	if isProblem(err) {
+		return a.holdEverything(ctx, s, e, err.Error())
+	} else if err != nil {
+		return err
+	}
 	l, err := a.compose(ctx, e, settings)
-	if err != nil {
+	if isProblem(err) {
+		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "failed", Problem: err.Error()})
+	} else if err != nil {
 		return err
 	}
 	message, err := l.message(settings, e.Recipient, fmt.Sprintf("%d.%d", e.ID, e.CreatedAt.UnixMicro()))
 	if err != nil {
 		return err
 	}
-	password, _, err := a.mailPassword(settings, s)
-	if err != nil {
-		return err
-	}
 	// Last, so that as little as possible can change before it goes.
-	if fit, err := a.stillFits(ctx, e); err != nil {
+	if fit, err := a.stillFits(ctx, s, e); err != nil {
 		return err
 	} else if !fit {
 		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "cancelled"})
@@ -135,37 +162,46 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 		return err
 	}
 	a.log.Warn("email not sent", "id", e.ID, "kind", e.Kind, "problem", p.Message, "error", p.Cause)
-	now := a.now()
-	switch p.Reason {
-	case mailer.Refused:
-		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "failed", Problem: p.Message})
-	case mailer.Busy:
-		wait := time.Minute << min(e.Attempts, 6)
-		return a.q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: now.Add(min(wait, time.Hour)), Problem: p.Message})
-	default:
-		// Nothing else would get through either, so everything waits.
-		wait := time.Minute
-		if s.Problem != "" {
-			wait = 5 * time.Minute
-		}
-		retry := now.Add(wait)
-		if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{Problem: p.Message, RetryAt: &retry}); err != nil {
+	if p.Reason == mailer.Unavailable {
+		return a.holdEverything(ctx, s, e, p.Message)
+	}
+	// The server works, whatever it thought of this message.
+	if s.Problem != "" {
+		if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
 			return err
 		}
-		return a.q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: now, Problem: p.Message})
 	}
+	if p.Reason == mailer.Refused {
+		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "failed", Problem: p.Message})
+	}
+	wait := time.Minute << min(e.Attempts, 6)
+	return a.q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: a.now().Add(min(wait, time.Hour)), Problem: p.Message})
+}
+
+// holdEverything has all mail wait, as the rest would not get through either.
+func (a *App) holdEverything(ctx context.Context, s store.EmailSetting, e store.Email, problem string) error {
+	wait := time.Minute
+	if s.Problem != "" {
+		wait = 5 * time.Minute
+	}
+	if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{Problem: problem, RetryAt: new(a.now().Add(wait))}); err != nil {
+		return err
+	}
+	return a.q.PostponeEmail(ctx, store.PostponeEmailParams{ID: e.ID, Attempts: e.Attempts, NextAt: a.now(), Problem: problem})
 }
 
 func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		now := a.now()
-		if err := q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "sent", SentAt: &now}); err != nil {
-			return err
-		}
+		// The settings first, as UpdateEmail does, or the two could each wait
+		// for the other.
 		if s.Problem != "" {
 			if err := q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
 				return err
 			}
+		}
+		now := a.now()
+		if err := q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "sent", SentAt: &now}); err != nil {
+			return err
 		}
 		if e.Kind != mailReminder || e.IsCopy {
 			return nil
@@ -180,7 +216,7 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 
 // stillFits reports whether a message should still go: its link works, or its
 // invoice is still owed.
-func (a *App) stillFits(ctx context.Context, e store.Email) (bool, error) {
+func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email) (bool, error) {
 	if e.LinkHash != nil {
 		works, err := a.q.LinkWorks(ctx, store.LinkWorksParams{TokenHash: e.LinkHash, ExpiresAt: a.now()})
 		return works, err
@@ -196,7 +232,24 @@ func (a *App) stillFits(ctx context.Context, e store.Email) (bool, error) {
 		return inv.Status == Issued || inv.Status == Paid, nil
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)
-	return inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err
+	return s.Reminders && inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err
+}
+
+// answerAll turns requests for links into emails. It needs no mail server, so
+// it goes on while there is a problem with it.
+func (a *App) answerAll(ctx context.Context) error {
+	for ctx.Err() == nil {
+		e, err := a.q.ClaimAsking(ctx, store.ClaimAskingParams{Now: a.now(), Until: a.now().Add(time.Minute)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := a.answer(ctx, e); err != nil {
+			return fmt.Errorf("email %d: %w", e.ID, err)
+		}
+	}
+	return nil
 }
 
 // answer looks for whoever asked for a link. If there is somebody, the request
@@ -244,7 +297,7 @@ func (a *App) linkFor(ctx context.Context, q *store.Queries, e store.Email) (*st
 		if stop, err := tooMany(); err != nil || stop {
 			return nil, err
 		}
-		if err := q.SetContactReset(ctx, store.SetContactResetParams{ID: row.ID, ResetHash: link.hash, ResetExpiresAt: &expires}); err != nil {
+		if err := q.AddContactReset(ctx, store.AddContactResetParams{LinkHash: link.hash, ContactID: row.ID, ExpiresAt: expires}); err != nil {
 			return nil, err
 		}
 	} else {
@@ -255,13 +308,18 @@ func (a *App) linkFor(ctx context.Context, q *store.Queries, e store.Email) (*st
 			return nil, err
 		}
 		p.Recipient = row.Email
-		if row.PasswordHash == nil {
+		signIn, err := q.GetAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		password := row.PasswordHash != nil && signIn.PasswordOn
+		if !password {
 			p.Kind = mailSSO
 		}
 		if stop, err := tooMany(); err != nil || stop {
 			return nil, err
 		}
-		if row.PasswordHash == nil {
+		if !password {
 			return p, nil
 		}
 		// Beside any other link, so that asking never cancels one.

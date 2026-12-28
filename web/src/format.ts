@@ -1,4 +1,4 @@
-import type { Agreement, Kind } from './types'
+import type { Agreement, Kind, SentEmail } from './types'
 
 const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' })
 
@@ -117,6 +117,16 @@ export function weekRange(from: string): string {
 }
 
 export const invoiceNumber = (n: number) => String(n).padStart(4, '0')
+
+/** Everything sent about an invoice in one go, newest first. Copies for the company are left out. */
+export function sendings(emails: SentEmail[]) {
+  const times = [...new Set(emails.filter((e) => !e.copy).map((e) => e.at))]
+  return times.map((at) => {
+    const all = emails.filter((e) => e.at === at && !e.copy).reverse()
+    const those = (status: SentEmail['status']) => all.filter((e) => e.status === status)
+    return { at, kind: all[0]!.kind, sent: those('sent'), waiting: those('waiting'), failed: those('failed') }
+  })
+}
 
 /** Words in a row: "a, b and c". */
 export const listed = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`)

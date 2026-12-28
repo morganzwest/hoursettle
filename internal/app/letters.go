@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"html/template"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,7 +99,7 @@ func (a *App) compose(ctx context.Context, e store.Email, s EmailSettings) (lett
 	var secret string
 	if e.Secret != nil {
 		if secret, err = a.vault.open(e.Secret, linkPurpose); err != nil {
-			return letter{}, err
+			return letter{}, conflict("The link in it cannot be read, because HOURSETTLE_SECRET_KEY has changed. Make a new one.")
 		}
 	}
 	const oneDay, oneWeek = "The link works once, for 24 hours.", "The link works once, for a week."
@@ -118,8 +119,8 @@ func (a *App) compose(ctx context.Context, e store.Email, s EmailSettings) (lett
 		}, nil
 	case mailSSO:
 		return letter{
-			Subject: "Signing in to Hoursettle", Heading: "You do not have a password",
-			Paragraphs: []string{"Somebody asked for a password link for this address. Your account at " + name + " has no password, because you sign in another way, such as through your company or with a passkey."},
+			Subject: "Signing in to Hoursettle", Heading: "You sign in another way",
+			Paragraphs: []string{"Somebody asked for a password link for this address. Your account at " + name + " does not use a password. You sign in another way, such as through your company or with a passkey."},
 			Button:     "Go to the sign-in page", Link: a.url + "/login", Foot: "If you cannot get in, ask an admin at " + name + ".",
 		}, nil
 	case mailPortalInvite:
@@ -160,6 +161,17 @@ func (a *App) composeInvoice(ctx context.Context, e store.Email, s EmailSettings
 		l = reminderLetter(inv, greeting(client, e.Recipient), s.Note, a.today())
 	}
 	l.Facts = []fact{{"Invoice", formatInvoice(*inv.Number)}, {"Amount due", formatPence(inv.Total)}, {"Due", formatDate(*inv.DueOn)}}
+	if inv.PaidOn != nil {
+		l.Facts = []fact{{"Invoice", formatInvoice(*inv.Number)}, {"Total", formatPence(inv.Total)}, {"Paid", formatDate(*inv.PaidOn)}}
+	}
+	if e.IsCopy {
+		to, err := a.q.ListSentWith(ctx, store.ListSentWithParams{InvoiceID: e.InvoiceID, Kind: e.Kind, CreatedAt: e.CreatedAt})
+		if err != nil {
+			return l, err
+		}
+		l.Subject = "Copy: " + l.Subject
+		l.Paragraphs = slices.Insert(l.Paragraphs, 0, "This is a copy for your records. The original is for "+joinWords(to)+".")
+	}
 	if inv.Reference != "" {
 		l.Facts = append(l.Facts, fact{"Your reference", inv.Reference})
 	}

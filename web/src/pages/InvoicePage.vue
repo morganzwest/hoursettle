@@ -3,7 +3,7 @@ import { EllipsisIcon } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { api, useAction, useLoad } from '../api'
+import { api, useAction, useLoad, useWatching } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import InvoiceMailDialog from '../components/InvoiceMailDialog.vue'
@@ -16,10 +16,12 @@ import type { Invoice, InvoiceEmails, InvoiceStatus as Status } from '../types'
 
 const props = defineProps<{ id: string }>()
 const path = '/invoices/' + props.id
-const { data, error: loadError, reload } = useLoad(async () => {
+const loading = useLoad(async () => {
   const [inv, emails] = await Promise.all([api.get<Invoice>(path), can('billing') ? api.get<InvoiceEmails>(path + '/email') : null])
   return { inv, emails }
 })
+const { data, error: loadError, reload } = loading
+useWatching(loading, (d) => !!d.emails?.history.some((e) => e.status === 'waiting' && !e.problem))
 const inv = computed(() => data.value?.inv)
 const emails = computed(() => data.value?.emails)
 const title = computed(() => (inv.value?.number ? `Invoice ${invoiceNumber(inv.value.number)}` : inv.value ? 'Draft invoice' : 'Invoice'))

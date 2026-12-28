@@ -284,6 +284,21 @@ func TestForgottenPortalPassword(t *testing.T) {
 	stranger.call("POST", "/api/portal/links/"+w.secretIn(got[0]), obj{"name": "Kim", "password": password}, 200)
 	stranger.call("GET", "/api/portal/links/"+invite, nil, 404)
 
+	// Asking twice cancels neither. A new link from staff cancels both.
+	ask := func() string {
+		t.Helper()
+		w.now = w.now.Add(6 * time.Minute)
+		stranger.call("POST", "/api/portal/forgot", obj{"email": "kim@kestrel.example"}, 204)
+		return w.secretIn(w.deliver(smtp)[0])
+	}
+	first, second := ask(), ask()
+	stranger.get("/api/portal/links/" + first)
+	stranger.get("/api/portal/links/" + second)
+	kim := str(at(priya.get("/api/clients/"+other+"/portal"), "contacts", 0, "id"))
+	priya.call("POST", "/api/contacts/"+kim+"/link", nil, 200)
+	stranger.call("GET", "/api/portal/links/"+first, nil, 404)
+	stranger.call("GET", "/api/portal/links/"+second, nil, 404)
+
 	ruth.get("/api/portal/home")
 	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": false, "view": nil}, 204)
 	stranger.call("POST", "/api/portal/forgot", obj{"email": "ruth@harbour.example"}, 204)
@@ -418,12 +433,47 @@ func TestMailServerTrouble(t *testing.T) {
 	send(invoice, "ruht@harbour.example")
 	w.deliver(smtp)
 	smtp.Answer("RCPT", "")
-	w.expect("failed", at(priya.get("/api/email-status"), "failed"), []json.RawMessage{json.RawMessage(invoice)})
+	w.expect("failed", at(priya.get("/api/email-status"), "failed"), []obj{{"id": json.RawMessage(invoice), "number": 1}})
+	w.expect("to send again", at(priya.get("/api/invoices/"+invoice+"/email"), "to"), []string{"ruht@harbour.example"})
 	send(second, "kim@kestrel.example")
 	w.expect("the next one goes", len(w.deliver(smtp)), 1)
+	w.now = w.now.Add(time.Minute)
 	send(invoice, "ruth@harbour.example")
 	w.deliver(smtp)
 	w.expect("sorted out", at(priya.get("/api/email-status"), "failed"), []int{})
+
+	// One of two addresses is refused, whichever comes first.
+	for i, to := range [][]string{{"ruht@harbour.example", "boss@harbour.example"}, {"boss@harbour.example", "ruht@harbour.example"}} {
+		w.now = w.now.Add(time.Minute)
+		smtp.Answer("RCPT <ruht", "550 no")
+		priya.call("POST", "/api/invoices/"+invoice+"/email", obj{"to": to, "message": "Here it is."}, 204)
+		w.expect("one arrives", recipients(w.deliver(smtp)), []string{"boss@harbour.example"})
+		w.expect("failed "+str(i), len(at(priya.get("/api/email-status"), "failed").([]any)), 1)
+		w.expect("only the one that failed", at(priya.get("/api/invoices/"+invoice+"/email"), "to"), []string{"ruht@harbour.example"})
+	}
+	smtp.Answer("RCPT <ruht", "")
+
+	// Words corrected before it went replace the first ones.
+	smtp.Answer("RCPT", "450 busy")
+	send(invoice, "ruth@harbour.example")
+	w.deliver(smtp)
+	smtp.Answer("RCPT", "")
+	priya.call("POST", "/api/invoices/"+invoice+"/email", obj{"to": []string{"ruth@harbour.example"}, "message": "Corrected."}, 204)
+	got := w.deliver(smtp)
+	if len(got) != 1 || !strings.Contains(got[0].Text, "Corrected.") {
+		t.Errorf("sent %+v", got)
+	}
+
+	// The problem is over once the server answers, even with nothing to send.
+	smtp.Answer("MAIL", "535 no")
+	send(invoice, "ruth@harbour.example")
+	w.deliver(smtp)
+	smtp.Answer("MAIL", "")
+	priya.call("PUT", "/api/invoices/"+invoice+"/status", obj{"status": "void"}, 204)
+	w.now = w.now.Add(10 * time.Minute)
+	w.expect("nothing to send", len(w.deliver(smtp)), 0)
+	w.expect("the problem is over", status(), nil)
+	invoice, second = second, invoice
 
 	// A busy server is tried again, less and less often, for a day.
 	smtp.Answer("RCPT", "450 busy")
@@ -436,11 +486,13 @@ func TestMailServerTrouble(t *testing.T) {
 	w.expect("given up", len(w.deliver(smtp)), 0)
 	w.expect("status", at(priya.get("/api/invoices/"+invoice+"/email"), "history", 0, "status"), "failed")
 
-	// Turning email off drops what is waiting.
+	// Turning email off drops what is waiting, and says so.
 	send(invoice, "ruth@harbour.example")
 	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
 	priya.call("PUT", "/api/email", emailSettings(smtp, obj{"enabled": false}), 204)
 	w.deliver(smtp)
+	w.expect("why", at(priya.get("/api/invoices/"+invoice+"/email"), "history", 0, "problem"), "Email was turned off before it went.")
+	w.expect("shown", len(at(priya.get("/api/email-status"), "failed").([]any)), 1)
 	priya.call("PUT", "/api/email", emailSettings(smtp, nil), 204)
 	w.expect("dropped", len(w.deliver(smtp)), 0)
 }
@@ -467,24 +519,32 @@ func TestReminders(t *testing.T) {
 	reminders := emailSettings(smtp, obj{"reminders": true, "reminderNote": "Please quote the number."})
 	priya.call("PUT", "/api/email", reminders, 204)
 
-	// The first was due on day 3, a Monday, and that is today.
-	w.expect("next", next(), obj{"state": "next", "on": "2026-05-04", "to": []string{"ruth@harbour.example"}})
-	got := w.deliver(smtp)
+	// The first was due on day 3, a Monday, and that is today. Nobody has had a
+	// chance to check it, so it is left out.
+	w.expect("next", next(), obj{"state": "next", "on": "2026-05-11", "to": []string{"ruth@harbour.example"}})
+	w.expect("not today", len(w.deliver(smtp)), 0)
+	reminders["reminderDays"] = []int{4, 10, 21}
+	priya.call("PUT", "/api/email", reminders, 204)
+	w.expect("next", at(next(), "on"), "2026-05-05")
+	got := on("2026-05-05")
 	w.expect("first", recipients(got), []string{"ruth@harbour.example"})
 	w.expect("subject", got[0].Subject, "Reminder: invoice 0001 from Marlow")
-	for _, want := range []string{"Hello Ruth,", "was due on 1 May 2026, 3 days ago", "Please quote the number.", "Amount due: £1,000.00"} {
+	for _, want := range []string{"Hello Ruth,", "was due on 1 May 2026, 4 days ago", "Please quote the number.", "Amount due: £1,000.00"} {
 		if !strings.Contains(got[0].Text, want) {
 			t.Errorf("%q is not in %s", want, got[0].Text)
 		}
 	}
 	w.expect("attached", len(got[0].Files), 1)
-	w.expect("not twice", len(w.deliver(smtp))+len(on("2026-05-05")), 0)
+	w.expect("not twice", len(w.deliver(smtp))+len(on("2026-05-06")), 0)
 
 	// The second falls on Monday 11 May. It goes to whoever got the invoice
 	// last, unless that was one of us.
 	priya.call("POST", path+"/email", obj{"to": []string{"boss@harbour.example"}, "message": "Here it is."}, 204)
 	w.expect("sent", len(w.deliver(smtp)), 1)
 	priya.call("POST", path+"/email", obj{"to": []string{"priya@example.com"}, "message": "For me."}, 204)
+	w.expect("sent", len(w.deliver(smtp)), 1)
+	w.now = w.now.Add(time.Minute)
+	priya.call("POST", path+"/email", obj{"to": []string{"hours@marlow.example"}, "message": "For the files."}, 204)
 	w.expect("sent", len(w.deliver(smtp)), 1)
 	w.expect("who gets it", at(next(), "to"), []string{"boss@harbour.example"})
 	w.travel("2026-05-11")
@@ -493,6 +553,7 @@ func TestReminders(t *testing.T) {
 	upcoming := priya.get("/api/email-status")
 	w.expect("shown first", at(upcoming, "nextOn"), "2026-05-11")
 	w.expect("shown first", at(upcoming, "next", 0, "to"), []string{"boss@harbour.example"})
+	w.expect("how much", at(upcoming, "next", 0, "totalPence"), 1000_00)
 	w.expect("second", recipients(on("2026-05-11")), []string{"boss@harbour.example"})
 
 	// Stopped for this invoice, and started again after the third was due.
@@ -529,11 +590,29 @@ func TestReminders(t *testing.T) {
 	w.expect("one, not two", recipients(got), []string{"kim@kestrel.example"})
 	w.expect("that was the last", at(priya.get("/api/invoices/"+other+"/email"), "reminder", "state"), "done")
 
-	// Paid while one is waiting.
+	// Emailed, or found to be unpaid after all, on a day that a reminder is
+	// due. It would be one too many.
 	w.travel("2026-08-03")
-	_, paid := priya.issued(obj{"name": "Maple", "contactEmail": "mo@maple.example"}) // due 2 September
+	_, late := priya.issued(obj{"name": "Oak", "contactEmail": "ola@oak.example"}) // due 2 September
+	w.travel("2026-09-07")
+	priya.call("POST", "/api/invoices/"+late+"/email", obj{"to": []string{"ola@oak.example"}, "message": "Here it is."}, 204)
+	w.expect("only the invoice", len(w.deliver(smtp)), 1)
+	w.travel("2026-09-14")
+	priya.call("PUT", "/api/invoices/"+late+"/status", obj{"status": "paid"}, 204)
+	priya.call("POST", "/api/invoices/"+late+"/email", obj{"to": []string{"ola@oak.example"}, "message": "Here it is."}, 204)
+	got = w.deliver(smtp)
+	if len(got) != 1 || strings.Contains(got[0].Text, "Amount due") || !strings.Contains(got[0].Text, "Paid: 14 September 2026") {
+		t.Errorf("a paid invoice says %+v", got)
+	}
+	priya.call("PUT", "/api/invoices/"+late+"/status", obj{"status": "issued"}, 204)
+	w.expect("not chased the same day", len(w.deliver(smtp)), 0)
+	priya.call("PUT", "/api/invoices/"+late+"/status", obj{"status": "paid"}, 204)
+
+	// Paid while one is waiting.
+	w.travel("2026-10-01")
+	_, paid := priya.issued(obj{"name": "Maple", "contactEmail": "mo@maple.example"}) // due 31 October
 	smtp.Answer("RCPT", "450 busy")
-	w.expect("waiting", len(on("2026-09-07")), 0)
+	w.expect("waiting", len(on("2026-11-05")), 0)
 	smtp.Answer("RCPT", "")
 	priya.call("PUT", "/api/invoices/"+paid+"/status", obj{"status": "paid"}, 204)
 	w.now = w.now.Add(time.Hour)
@@ -545,4 +624,32 @@ func TestReminders(t *testing.T) {
 	if text := at(preview, 1, "text").(string); !strings.Contains(text, "10 days ago") || !strings.Contains(text, "Be quick.") {
 		t.Errorf("the preview says %s", text)
 	}
+}
+
+// With passwords off, a link to choose one would lead nowhere. With a changed
+// secret key, everybody who can do something about it is told.
+func TestEmailWithoutPasswords(t *testing.T) {
+	w := newWorld(t, "2026-04-02")
+	priya := w.admin()
+	smtp := priya.mail(nil)
+	if _, err := w.pool.Exec(t.Context(), "UPDATE auth_settings SET password_on = false, saml_on = true, saml_metadata = 'x'"); err != nil {
+		t.Fatal(err)
+	}
+	w.visitor().call("POST", "/api/forgot", obj{"email": "priya@example.com"}, 204)
+	got := w.deliver(smtp)
+	if len(got) != 1 || got[0].Subject != "Signing in to Hoursettle" || strings.Contains(got[0].Text, "/join/") {
+		t.Errorf("sent %+v", got)
+	}
+
+	if _, err := w.pool.Exec(t.Context(), "UPDATE email_settings SET username = 'user', password = 'nonsense', security = 'starttls'"); err != nil {
+		t.Fatal(err)
+	}
+	priya.call("POST", "/api/invites", obj{"email": "sam@example.com", "role": "member", "send": true}, 200)
+	w.expect("none sent", len(w.deliver(smtp)), 0)
+	if problem, _ := at(priya.get("/api/email-status"), "problem").(string); !strings.Contains(problem, "HOURSETTLE_SECRET_KEY has changed") {
+		t.Errorf("the problem is %q", problem)
+	}
+	off := emailSettings(smtp, obj{"enabled": false, "username": "user", "security": "starttls"})
+	priya.call("PUT", "/api/email", off, 204)
+	w.expect("told that it never went", at(priya.get("/api/people"), "invites", 0, "emailStatus"), "failed")
 }

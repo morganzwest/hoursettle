@@ -260,7 +260,7 @@ func (a *App) createLink(ctx context.Context, p store.CreateLinkParams, summary,
 	link := newLink()
 	p.TokenHash = link.hash
 	err := a.tx(ctx, func(q *store.Queries) error {
-		if err := q.DeleteLinksFor(ctx, p.Email); err != nil {
+		if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: p.Email, UserID: p.UserID}); err != nil {
 			return err
 		}
 		if err := q.CreateLink(ctx, p); err != nil {
@@ -362,7 +362,7 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 				return err
 			}
 			// They may have asked for more than one.
-			if err := q.DeleteLinksFor(ctx, row.Email); err != nil {
+			if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: row.Email, UserID: row.UserID}); err != nil {
 				return err
 			}
 			created, err = q.GetUser(ctx, *row.UserID)

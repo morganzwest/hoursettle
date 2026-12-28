@@ -48,6 +48,7 @@ type Server struct {
 	mu       sync.Mutex
 	replies  map[string]string
 	hangUp   bool
+	delay    time.Duration
 	messages []Message
 }
 
@@ -97,7 +98,8 @@ func (s *Server) certificate(t *testing.T) {
 
 // Answer makes the server reply to a command, such as RCPT, with something
 // other than success. An empty reply goes back to normal. The end of a
-// message is called ".".
+// message is called ".",
+// and "RCPT <name" is only for addresses that start so.
 func (s *Server) Answer(command, reply string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,6 +112,13 @@ func (s *Server) HangUp(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hangUp = on
+}
+
+// Delay makes the server slow to say that it has taken a message.
+func (s *Server) Delay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delay = d
 }
 
 // Take returns the messages since it was last called.
@@ -137,6 +146,11 @@ func (s *Server) serve(c net.Conn) {
 		command := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
 		s.mu.Lock()
 		reply, hangUp := s.replies[command], s.hangUp
+		for start, r := range s.replies {
+			if r != "" && strings.HasPrefix(start, "RCPT <") && strings.HasPrefix(line, "RCPT TO:"+start[5:]) {
+				reply = r
+			}
+		}
 		s.mu.Unlock()
 		if reply != "" {
 			say(reply)
@@ -187,7 +201,7 @@ func (s *Server) serve(c net.Conn) {
 				data.WriteString(strings.TrimPrefix(part, "."))
 			}
 			s.mu.Lock()
-			reply := s.replies["."]
+			reply, delay := s.replies["."], s.delay
 			if reply == "" {
 				s.messages = append(s.messages, parse(to, data.String()))
 			}
@@ -196,6 +210,7 @@ func (s *Server) serve(c net.Conn) {
 				say(reply)
 				continue
 			}
+			time.Sleep(delay)
 			say("250 taken")
 			if hangUp {
 				return

@@ -317,7 +317,7 @@ func (a *App) ChangePassword(ctx context.Context, u User, current, next string) 
 		if err := q.SetPassword(ctx, store.SetPasswordParams{ID: u.ID, PasswordHash: &hash}); err != nil {
 			return err
 		}
-		if err := q.DeleteLinksFor(ctx, u.Email); err != nil {
+		if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: u.Email, UserID: &u.ID}); err != nil {
 			return err
 		}
 		return a.record(As(ctx, u), q, AreaAccess, "Changed their own password")

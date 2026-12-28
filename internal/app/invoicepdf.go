@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -61,11 +62,18 @@ func (a *App) invoicePDF(ctx context.Context, inv Invoice) ([]byte, error) {
 		Title: inv.title(), Seller: inv.SellerName, Buyer: inv.BuyerName, Payment: inv.PaymentDetails, Made: a.now(),
 		Total: invoicepdf.Row{Label: "Total due", Amount: formatPence(inv.Total)},
 	}
-	logo, err := a.q.GetLogo(ctx)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	// Each takes a moment and some memory, so that a crowd of them at once
+	// must not take it all.
+	select {
+	case a.drawing <- struct{}{}:
+		defer func() { <-a.drawing }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	var err error
+	if out.Logo, err = a.printedLogo(ctx); err != nil {
 		return nil, err
 	}
-	out.Logo = logo.Image
 	switch inv.Status {
 	case Paid:
 		out.Status = "Paid"
@@ -105,6 +113,28 @@ func (a *App) invoicePDF(ctx context.Context, inv Invoice) ([]byte, error) {
 		out.Hours = append(out.Hours, statementHours(inv.Statement))
 	}
 	return invoicepdf.Write(out)
+}
+
+// cachedLogo is the logo made ready to print, which is slow for a large one.
+type cachedLogo struct {
+	sync.Mutex
+	version string
+	picture invoicepdf.Picture
+}
+
+func (a *App) printedLogo(ctx context.Context) (invoicepdf.Picture, error) {
+	a.logo.Lock()
+	defer a.logo.Unlock()
+	row, err := a.q.GetLogo(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return invoicepdf.Picture{}, nil
+	} else if err != nil {
+		return invoicepdf.Picture{}, err
+	}
+	if a.logo.version != row.Version {
+		a.logo.version, a.logo.picture = row.Version, invoicepdf.ReadPicture(row.Image)
+	}
+	return a.logo.picture, nil
 }
 
 func addressLines(text string) []string {

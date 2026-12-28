@@ -103,6 +103,7 @@ const kinds: Record<SentEmail['kind'], string> = {
 }
 const what = (e: SentEmail) => kinds[e.kind] + (e.number ? (e.kind === 'reminder' ? ', invoice ' : ' ') + invoiceNumber(e.number) : '') + (e.copy ? ' (copy)' : '')
 const states: Record<EmailState, string> = { waiting: 'Waiting', sent: 'Sent', failed: 'Failed', cancelled: 'Cancelled' }
+const reason = (e: SentEmail) => (e.status === 'sent' || !e.problem ? '' : e.problem + (e.nextAt ? ` The next try is ${moment(e.nextAt)}.` : ''))
 const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 </script>
 
@@ -112,7 +113,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mb-3" />
   <template v-if="panel">
-    <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>Email cannot be turned on yet</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
+    <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>{{ panel.enabled ? 'Email is stopped' : 'Email cannot be turned on yet' }}</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
     <Alert v-else-if="panel.problem" variant="destructive" class="mb-3"><CircleAlertIcon /><AlertTitle>Email is not getting through</AlertTitle><AlertDescription>{{ panel.problem }} Everything waits, for up to a day, and is tried again every few minutes.</AlertDescription></Alert>
     <form id="email" class="grid items-start gap-3 lg:grid-cols-2" @submit.prevent="save">
       <Card>
@@ -156,7 +157,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
             <TextField v-model="form.reminderNote" label="Add to every reminder" hint="Such as how to pay. Optional." multiline maxlength="1000" />
             <Button type="button" variant="outline" size="sm" :disabled="busy" @click="preview">See what they say</Button>
           </template>
-          <p v-if="panel.enabled && panel.reminders && !changed" class="text-muted-foreground">
+          <p v-if="panel.enabled && !panel.blocked && panel.reminders && !changed" class="text-muted-foreground">
             {{ panel.late === 0 ? 'No invoice is late.' : panel.late === 1 ? 'One invoice is late.' : `${panel.late} invoices are late.` }}
             {{ panel.next ? `The next reminder goes on ${weekday(panel.next)} ${dayMonth(panel.next)}.` : 'No reminder is due.' }}
           </p>
@@ -165,7 +166,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     </form>
 
     <Card v-if="panel.enabled || list.data.value?.all" class="mt-3">
-      <CardHeader><CardTitle>Sent in the last 90 days</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Recent email</CardTitle><CardDescription>The last 90 days.</CardDescription></CardHeader>
       <CardContent>
         <ErrorNote :message="list.error.value" />
         <Tabs v-if="list.data.value" v-model="status" class="mb-2 max-w-full overflow-x-auto">
@@ -182,14 +183,15 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
               <TableCell class="align-top whitespace-normal">
                 <RouterLink v-if="e.invoiceId" :to="`/invoices/${e.invoiceId}`" class="font-medium hover:underline">{{ what(e) }}</RouterLink><span v-else class="font-medium">{{ what(e) }}</span>
                 <p v-if="e.clientName" class="text-xs text-muted-foreground">{{ e.clientName }}</p>
-                <p class="text-xs break-all text-muted-foreground sm:hidden">{{ e.to }}</p>
+                <p class="text-xs wrap-anywhere text-muted-foreground sm:hidden">{{ e.to }}</p>
                 <p class="text-xs text-muted-foreground md:hidden">{{ capital(moment(e.sentAt ?? e.at)) }}</p>
+                <p v-if="reason(e)" class="text-xs text-muted-foreground sm:hidden">{{ reason(e) }}</p>
               </TableCell>
-              <TableCell class="align-top break-all whitespace-normal max-sm:hidden">{{ e.to }}</TableCell>
+              <TableCell class="align-top wrap-anywhere whitespace-normal max-sm:hidden">{{ e.to }}</TableCell>
               <TableCell class="align-top text-muted-foreground max-md:hidden">{{ capital(moment(e.sentAt ?? e.at)) }}</TableCell>
               <TableCell class="align-top whitespace-normal">
                 <Badge :variant="e.status === 'failed' ? 'destructive' : e.status === 'sent' ? 'secondary' : 'outline'">{{ states[e.status] }}</Badge>
-                <p v-if="e.problem && e.status !== 'sent'" class="mt-0.5 text-xs text-muted-foreground">{{ e.problem }}<template v-if="e.nextAt"> The next try is {{ moment(e.nextAt) }}.</template></p>
+                <p v-if="reason(e)" class="mt-0.5 text-xs text-muted-foreground max-sm:hidden">{{ reason(e) }}</p>
               </TableCell>
             </TableRow>
           </TableBody>

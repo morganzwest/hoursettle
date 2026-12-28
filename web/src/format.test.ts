@@ -1,6 +1,6 @@
 import { describe as suite, expect, test } from 'vitest'
-import { addDays, clock, describe, listed, moment, monday, money, parseMoney, parseTime, short, signed, weekRange, words } from './format'
-import type { Agreement } from './types'
+import { addDays, clock, describe, listed, moment, monday, money, parseMoney, parseTime, sendings, short, signed, weekRange, words } from './format'
+import type { Agreement, SentEmail } from './types'
 
 suite('parseTime', () => {
   test.each([
@@ -70,4 +70,12 @@ test('moments are close or dated', () => {
 
 test('lists read as a sentence', () => {
   expect([[], ['a'], ['a', 'b'], ['a', 'b', 'c']].map(listed)).toEqual(['', 'a', 'a and b', 'a, b and c'])
+})
+
+test('emails sent together are shown together', () => {
+  const email = (id: number, at: string, to: string, status: SentEmail['status'], copy = false): SentEmail => ({ id, at, to, status, copy, kind: 'invoice', sentAt: null })
+  const history = [email(5, 'late', 'books@us', 'sent', true), email(4, 'late', 'b', 'sent'), email(3, 'late', 'a', 'failed'), email(1, 'early', 'a', 'sent')]
+  const [late, early, ...rest] = sendings(history)
+  expect(rest).toEqual([])
+  expect([late!.sent, late!.failed, early!.sent].map((l) => l.map((e) => e.to))).toEqual([['b'], ['a'], ['a']])
 })

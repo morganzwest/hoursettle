@@ -100,13 +100,18 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 				err = q.CancelClientReminders(ctx, c.ID)
 			} else {
 				verb = "Started"
-				today := a.today().Time()
-				err = q.SetClientRemindersFrom(ctx, store.SetClientRemindersFromParams{ID: c.ID, RemindersFrom: &today})
+				err = q.SetClientRemindersFrom(ctx, store.SetClientRemindersFromParams{ID: c.ID, RemindersFrom: a.tomorrow()})
 			}
 			if err != nil {
 				return err
 			}
 			if err := a.record(ctx, q, AreaClients, "%s late payment reminders for %s", verb, c.Name); err != nil {
+				return err
+			}
+		}
+		if old.InvoiceEmail+old.ContactEmail == "" && c.InvoiceEmail+c.ContactEmail != "" {
+			// They could not be reminded before. Do not start with an old one.
+			if err := q.SetClientRemindersFrom(ctx, store.SetClientRemindersFromParams{ID: c.ID, RemindersFrom: a.tomorrow()}); err != nil {
 				return err
 			}
 		}

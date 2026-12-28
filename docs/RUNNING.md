@@ -49,7 +49,7 @@ Email is optional. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to
 2. In Hoursettle, open **Email**, fill them in and choose **Send a test**.
 3. Turn on **Send email** and save.
 
-Use a from address that your mail server is allowed to send for, or messages will land in junk. If the domain has SPF and DKIM records for the server, they will not.
+Use a from address that your mail server is allowed to send for. Messages are much less likely to land in junk if the domain has SPF and DKIM records for that server.
 
 Late payment reminders are off until you turn them on, on the same page.
 
@@ -75,7 +75,7 @@ docker compose exec -T db pg_restore -U hoursettle -d hoursettle < hoursettle.du
 docker compose up -d --wait
 ```
 
-**Restoring a copy to try something?** Put `HOURSETTLE_EMAIL=off` in its `.env` first. Otherwise it reminds your real clients about late invoices, as the original does.
+**If you use late payment reminders, put `HOURSETTLE_EMAIL=off` in `.env` before you restore.** Payments marked since the backup are lost, so clients who have paid could be reminded. Bring payments up to date, then remove the line and run `docker compose up -d` again. For a copy that you only want to try something on, leave it off.
 
 On a new computer, install Hoursettle with the same `.env` first. A backup from an older version is brought up to date when the app starts. Try a restore once before you need one.
 

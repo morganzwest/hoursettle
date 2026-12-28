@@ -30,40 +30,42 @@ It works if:
 9. Mail waits in a queue, so a slow or broken server never holds anybody up.
 10. If the mail server cannot be reached or refuses the sign-in, everything waits, and admins and managers see that email is not working and why. If it refuses one message, that one fails and the rest carry on. A busy server is tried again.
 11. Whatever has not gone after a day has failed. It never turns up late as a surprise.
-12. Turning email off cancels whatever is waiting.
+12. Turning email off stops whatever is waiting. Invoices and invites that never went say so.
 13. Admins see what was sent, to whom and when, and what failed and why, for the last 90 days. An invoice keeps its own record of when it was emailed.
 14. Invoices and reminders are written when they are sent, from the invoice as it is then. Messages with a secret link are encrypted while they wait, and wiped once they are sent or have failed.
-15. Restarting the server loses nothing, and each message is sent once. If the server dies in the moment between sending and noting it, that one message can be sent twice.
+15. Restarting the server loses nothing, and each message is sent once. If Hoursettle dies in the moment between sending and noting it, that one message can be sent twice. If the mail server takes a message and never confirms it, it is not sent again, and the page says to check whether it arrived.
 
 ### Accounts
 
 16. Invites, password links and portal links can be emailed or, as now, copied. If the link stops working before the email goes, the email is not sent.
-17. The sign-in page offers "Forgotten your password?" when email is on and passwords are allowed. The answer is the same whether or not the address is known. An account gets at most one link in five minutes and five in a day, and asking does not cancel a link they already have.
-18. Someone who signs in only with SSO gets an email that says so, not a password.
-19. The portal's sign-in page works the same way, for contacts whose portal is on.
-20. An invite that could not be emailed says so next to the person's name.
+17. A new link from an admin, or a new password, ends every link from before. So does a new address from SCIM.
+18. The sign-in page offers "Forgotten your password?" when email is on and passwords are allowed. The answer is the same whether or not the address is known. An account gets at most one link in five minutes and five in a day, and asking does not cancel a link they already have.
+19. Someone who does not use a password gets an email that says so, not a link.
+20. The portal's sign-in page works the same way, for contacts whose portal is on.
+21. An invite that could not be emailed says so next to the person's name.
 
 ### Invoices
 
-21. An issued invoice can be emailed with a PDF attached, to up to five addresses. A manager can change who it goes to and the message. The number, amount, due date and the client's reference are added below the message, so nobody can mistype them.
-22. A draft can be issued and emailed in one step.
-23. A client can have a separate address for invoices. Without one, their contact's is used. The message greets the contact by name only when it goes to them.
-24. A recipient who can sign in to the portal and see invoices there gets a button that opens it. Nobody else does.
-25. Voiding an invoice stops any email about it that is still waiting.
-26. The invoice shows when it was emailed, to whom, and whether it failed. The page that lists invoices says when any have failed.
-27. The same PDF can be downloaded by staff, and by clients in the portal.
+22. An issued invoice can be emailed with a PDF attached, to up to five addresses. A manager can change who it goes to and the message. The number, amount, due date and the client's reference are added below the message, so nobody can mistype them.
+23. A draft can be issued and emailed in one step.
+24. A client can have a separate address for invoices. Without one, their contact's is used. The message greets the contact by name only when it goes to them.
+25. A recipient who can sign in to the portal and see invoices there gets a button that opens it. Nobody else does.
+26. Voiding an invoice stops any email about it that is still waiting.
+27. The invoice shows when it was emailed, to whom, and whether it failed. The page that lists invoices names any that did not reach everybody. "Email again" offers only the addresses that failed.
+28. An email about a paid invoice says when it was paid, not that money is due. The company's copy says that it is one, and who the original is for.
+29. The same PDF can be downloaded by staff, and by clients in the portal.
 
 ### Late payment reminders
 
-28. Off until an admin turns them on. A company chooses up to three days, counted from the due date. They start as 3, 10 and 21.
-29. Reminders go out from 9 am to 6 pm on weekdays. One due at a weekend goes on Monday.
-30. Each one has the invoice attached, and says how much is owed and how late it is on the day it goes. The company can add a sentence of its own.
-31. An invoice gets each reminder once, and never two in a day. If several are due, only the latest is sent.
-32. Turning reminders on, or changing the days, does not send a pile of them: one whose day had already passed is left out.
-33. They stop when the invoice is paid or voided, even if one is already waiting to go. An invoice for nothing gets none.
-34. They go to whoever the invoice was last emailed to, not counting the company's own people, otherwise to the client's address for invoices. The invoice says who that is. With no address, none is sent, and it says that instead.
-35. The Invoices page shows managers the reminders that go next, before they go, so that they can mark one as paid or stop it. That is the last chance to catch a payment nobody has recorded.
-36. A manager can stop reminders for one invoice, or pause them for a client, and start them again. Those missed in between are not sent.
+30. Off until an admin turns them on. A company chooses up to three days, counted from the due date. They start as 3, 10 and 21.
+31. Reminders go out from 9 am to 6 pm on weekdays. One due at a weekend goes on Monday.
+32. Each one has the invoice attached, and says how much is owed and how late it is on the day it goes. The company can add a sentence of its own.
+33. An invoice gets each reminder once, and never two in a day. If several are due, only the latest is sent.
+34. No reminder goes out on the day somebody makes it possible: by turning reminders on, changing the days, starting them again for a client or an invoice, adding a missing address, emailing the invoice, or marking it as unpaid. One whose day had already come is left out. So there is always time to check the list, and never a pile of them.
+35. They stop when the invoice is paid or voided, even if one is already waiting to go. An invoice for nothing gets none.
+36. They go to whoever the invoice was last emailed to, not counting the company's own people and addresses, otherwise to the client's address for invoices. The invoice says who that is. With no address, none is sent, and it says that instead.
+37. The Invoices page shows managers the reminders that go next, before they go, so that they can mark one as paid or stop it. That is the last chance to catch a payment nobody has recorded.
+38. A manager can stop reminders for one invoice, or pause them for a client, and start them again. Those missed in between are not sent.
 
 ## Left out
 
@@ -74,13 +76,13 @@ It works if:
 
 ## How it should feel
 
-**Setting it up** (Admin, Email). One page: mail server, late payment reminders, and recent email. Choosing the encryption fills in the usual port. "Send a test" sits beside the settings, and its answer appears next to it. While email is off, reminders and history stay hidden. Once reminders are on, the page says when the first one goes and how many invoices are late.
+**Setting it up** (Admin, Email). One page: mail server, late payment reminders, and recent email. Choosing the encryption fills in the usual port. "Send a test" sits beside the settings, and its answer appears next to it. While email is off, reminders stay hidden. Once reminders are on, the page says when the first one goes and how many invoices are late.
 
 **Emailing an invoice.** "Issue invoice" on a draft opens one small dialog: who it goes to and the message, both filled in. "Issue and email" is the main button and "Issue only" the other. With email off, issuing works as it does today, in one click. An issued invoice has "Email" beside "Download PDF". On a phone, everything but the main button moves into a menu.
 
 **Knowing what happened.** A line above the invoice, never printed: "Emailed to accounts@harbour.example, 3 March." While it waits, the line says so. If it failed, the line gives the reason, and "Email again" opens the dialog to fix the address. Below that: who gets the next reminder and when, with "Stop reminders".
 
-**Before a reminder goes.** A line at the top of Invoices: "3 reminders go out on Friday 10 April." It opens a list with "Mark as paid" and "Stop" beside each.
+**Before a reminder goes.** A line at the top of Invoices: "3 reminders go out on Friday 10 April." It opens a list with the amount, "Mark as paid" and "Stop" for each.
 
 **A client's settings.** "Edit client" has the address for invoices, and a switch for reminders once the company uses them.
 

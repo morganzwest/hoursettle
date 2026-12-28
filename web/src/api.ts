@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 
 /** A refusal from the server, with a message written for the reader. */
 export class ApiError extends Error {
@@ -93,4 +93,16 @@ export function useLoad<T>(load: () => Promise<T>) {
   }
   void reload()
   return { data, error, reload }
+}
+
+/** Loads again every two seconds while something is under way, for up to half a minute. */
+export function useWatching<T>({ data, reload }: { data: Ref<T | null>; reload: () => Promise<void> }, underWay: (data: T) => boolean) {
+  let left = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  watch(data, (now) => {
+    clearTimeout(timer)
+    if (now === null || !underWay(now)) left = 15
+    else if (left-- > 0) timer = setTimeout(reload, 2000)
+  })
+  onScopeDispose(() => clearTimeout(timer))
 }

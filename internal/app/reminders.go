@@ -125,7 +125,7 @@ func (a *App) reminders(ctx context.Context, s store.EmailSetting, invoice *int6
 	rows, err := a.q.ListRemindable(ctx, invoice)
 	out := []Reminder{}
 	for _, r := range rows {
-		if !s.Enabled || !s.Reminders {
+		if !s.Enabled || !s.Reminders || a.canSend() != nil {
 			out = append(out, Reminder{State: reminderOff, due: billing.DateOf(*r.DueOn), row: r})
 			continue
 		}
@@ -149,9 +149,13 @@ func (a *App) queueReminders(ctx context.Context, s store.EmailSetting) error {
 			continue
 		}
 		err := a.tx(ctx, func(q *store.Queries) error {
-			// Locked, so that it cannot be paid in between.
+			// Locked, so that it cannot be paid or stopped in between.
 			inv, err := q.LockInvoice(ctx, p.row.ID)
-			if err != nil || inv.Status != Issued {
+			if err != nil || inv.Status != Issued || inv.RemindersStopped {
+				return err
+			}
+			s, err := q.ShareEmailSettings(ctx)
+			if err != nil || !s.Enabled || !s.Reminders {
 				return err
 			}
 			n, err := q.AddReminder(ctx, store.AddReminderParams{InvoiceID: inv.ID, Day: p.day, SentOn: today.Time()})
@@ -217,14 +221,17 @@ func (m *InvoiceMail) check() error {
 
 // emailInvoice queues an issued invoice.
 func (a *App) emailInvoice(ctx context.Context, q *store.Queries, inv store.Invoice, m InvoiceMail) error {
-	s, on, err := a.mailSettings(ctx, q)
+	s, err := a.mustSend(ctx, q)
 	if err != nil {
 		return err
 	}
-	if !on {
-		return errEmailOff
-	}
 	if err := a.queueInvoice(ctx, q, s, store.AddEmailParams{Kind: mailInvoice, InvoiceID: &inv.ID, Note: m.Message}, m.To); err != nil {
+		return err
+	}
+	// A reminder on the same day would be one too many.
+	if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
+		ID: inv.ID, RemindersStopped: inv.RemindersStopped, RemindersFrom: a.tomorrow(),
+	}); err != nil {
 		return err
 	}
 	return a.record(ctx, q, AreaBilling, "Emailed invoice %04d for %s to %s", *inv.Number, inv.BuyerName, joinWords(m.To))
@@ -302,6 +309,9 @@ func (a *App) InvoiceEmails(ctx context.Context, id int64) (InvoiceEmails, error
 		}
 	}
 	out.To = invoiceAddresses(last, client.InvoiceEmail, client.ContactEmail)
+	if failed := lastFailed(rows); len(failed) > 0 {
+		out.To = failed // whoever got it does not need it twice
+	}
 	inv, err := a.invoice(ctx, row)
 	if err != nil {
 		return out, err
@@ -316,6 +326,26 @@ func (a *App) InvoiceEmails(ctx context.Context, id int64) (InvoiceEmails, error
 	}
 	out.Message = hello + "\n\nOur invoice for " + what + " is attached.\n\nThank you,\n" + inv.SellerName
 	return out, nil
+}
+
+// lastFailed returns the addresses that the latest sending did not reach. The
+// emails are newest first, and all of one sending have the same time.
+func lastFailed(emails []store.Email) []string {
+	var out []string
+	var latest *time.Time
+	for _, e := range emails {
+		if e.IsCopy {
+			continue
+		}
+		if latest == nil {
+			latest = &e.CreatedAt
+		}
+		if e.CreatedAt.Equal(*latest) && e.Status == "failed" {
+			out = append(out, e.Recipient)
+		}
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // invoiceSubject says what an invoice is for, in a few words.
@@ -343,8 +373,7 @@ func (a *App) SetInvoiceReminders(ctx context.Context, id int64, on bool) error 
 		p := store.SetInvoiceRemindersParams{ID: id, RemindersStopped: !on, RemindersFrom: inv.RemindersFrom}
 		verb := "Stopped"
 		if on {
-			today := a.today().Time()
-			p.RemindersFrom, verb = &today, "Started"
+			p.RemindersFrom, verb = a.tomorrow(), "Started"
 		} else if err := q.CancelEmails(ctx, store.CancelEmailsParams{Invoice: &id, Kind: new(mailReminder)}); err != nil {
 			return err
 		}
@@ -357,35 +386,46 @@ func (a *App) SetInvoiceReminders(ctx context.Context, id int64, on bool) error 
 
 // EmailStatus tells whoever runs billing what needs their attention.
 type EmailStatus struct {
-	On      bool    `json:"on"`
-	Problem string  `json:"problem,omitempty"`
-	Failed  []int64 `json:"failed"` // unpaid invoices that did not arrive
+	On      bool            `json:"on"`
+	Problem string          `json:"problem,omitempty"`
+	Failed  []FailedInvoice `json:"failed"`
 	// NextOn is the next day that reminders go out, if it is soon.
 	NextOn *billing.Date      `json:"nextOn"`
 	Next   []UpcomingReminder `json:"next"`
 }
 
+// FailedInvoice is an unpaid invoice whose latest email did not reach everybody.
+type FailedInvoice struct {
+	ID     int64 `json:"id"`
+	Number int32 `json:"number"`
+}
+
 // UpcomingReminder is a reminder that goes out on the next day any do.
 type UpcomingReminder struct {
-	InvoiceID int64        `json:"invoiceId"`
-	Number    int32        `json:"number"`
-	Client    string       `json:"clientName"`
-	DueOn     billing.Date `json:"dueOn"`
-	To        []string     `json:"to"`
+	InvoiceID int64         `json:"invoiceId"`
+	Number    int32         `json:"number"`
+	Client    string        `json:"clientName"`
+	DueOn     billing.Date  `json:"dueOn"`
+	To        []string      `json:"to"`
+	Total     billing.Pence `json:"totalPence"`
 }
 
 // EmailStatus returns problems with email, and the reminders that go next, so
 // that a payment nobody has recorded can be caught first.
 func (a *App) EmailStatus(ctx context.Context) (EmailStatus, error) {
-	out := EmailStatus{Failed: []int64{}, Next: []UpcomingReminder{}}
+	out := EmailStatus{Failed: []FailedInvoice{}, Next: []UpcomingReminder{}}
+	failed, err := a.q.ListEmailFailures(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, f := range failed {
+		out.Failed = append(out.Failed, FailedInvoice{f.ID, *f.Number})
+	}
 	s, on, err := a.mailSettings(ctx, a.q)
 	if err != nil || !on {
 		return out, err
 	}
 	out.On, out.Problem = true, s.Problem
-	if out.Failed, err = a.q.ListEmailFailures(ctx); err != nil {
-		return out, err
-	}
 	plans, err := a.reminders(ctx, s, nil)
 	if err != nil {
 		return out, err
@@ -398,7 +438,18 @@ func (a *App) EmailStatus(ctx context.Context) (EmailStatus, error) {
 		if out.NextOn == nil || p.On.Before(*out.NextOn) {
 			out.NextOn, out.Next = p.On, nil
 		}
-		out.Next = append(out.Next, UpcomingReminder{p.row.ID, *p.row.Number, p.row.BuyerName, p.due, p.To})
+		out.Next = append(out.Next, UpcomingReminder{p.row.ID, *p.row.Number, p.row.BuyerName, p.due, p.To, 0})
+	}
+	for i := range out.Next {
+		row, err := a.q.GetInvoice(ctx, out.Next[i].InvoiceID)
+		if err != nil {
+			return out, err
+		}
+		inv, err := a.invoice(ctx, row)
+		if err != nil {
+			return out, err
+		}
+		out.Next[i].Total = inv.Total
 	}
 	return out, nil
 }

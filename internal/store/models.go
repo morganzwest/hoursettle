@@ -104,8 +104,12 @@ type Contact struct {
 	LinkHash       []byte
 	LinkExpiresAt  *time.Time
 	LastSignInAt   *time.Time
-	ResetHash      []byte
-	ResetExpiresAt *time.Time
+}
+
+type ContactReset struct {
+	LinkHash  []byte
+	ContactID int64
+	ExpiresAt time.Time
 }
 
 type Email struct {

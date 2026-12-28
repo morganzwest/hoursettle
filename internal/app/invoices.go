@@ -336,6 +336,14 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		if err := q.SetInvoiceStatus(ctx, p); err != nil {
 			return err
 		}
+		if status == Issued {
+			// Give them a day to see that it is owed after all.
+			if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
+				ID: id, RemindersStopped: inv.RemindersStopped, RemindersFrom: a.tomorrow(),
+			}); err != nil {
+				return err
+			}
+		}
 		// Nothing about it should arrive after this.
 		cancel := store.CancelEmailsParams{Invoice: &id}
 		if status == Paid {

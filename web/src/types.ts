@@ -602,9 +602,9 @@ export interface InvoiceEmails extends InvoiceMail {
 export interface EmailStatus {
   on: boolean
   problem?: string
-  /** Unpaid invoices whose email did not arrive. */
-  failed: number[]
+  /** Unpaid invoices whose latest email did not reach everybody. */
+  failed: { id: number; number: number }[]
   /** The next day reminders go out, if it is soon. */
   nextOn: string | null
-  next: { invoiceId: number; number: number; clientName: string; dueOn: string; to: string[] }[]
+  next: { invoiceId: number; number: number; clientName: string; dueOn: string; to: string[]; totalPence: number }[]
 }

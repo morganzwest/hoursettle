@@ -40,6 +40,9 @@ type App struct {
 
 	mu     sync.Mutex
 	cached cachedProvider
+
+	drawing chan struct{} // holds one for each PDF being made
+	logo    cachedLogo
 }
 
 // Options are the settings that come from the server's environment.
@@ -81,6 +84,7 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 	return &App{
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
 		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1),
+		drawing: make(chan struct{}, 2),
 	}, nil
 }
 
@@ -88,6 +92,8 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 func (a *App) Now() time.Time { return a.now() }
 
 func (a *App) today() billing.Date { return billing.DateOf(a.now()) }
+
+func (a *App) tomorrow() *time.Time { return new(a.today().AddDays(1).Time()) }
 
 // tx runs fn in a transaction, committing only if it succeeds.
 func (a *App) tx(ctx context.Context, fn func(*store.Queries) error) error {

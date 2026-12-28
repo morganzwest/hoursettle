@@ -67,14 +67,17 @@ ALTER TABLE clients
     ADD COLUMN reminders_paused boolean NOT NULL DEFAULT false,
     ADD COLUMN reminders_from date;
 
--- A link that a contact asked for, so that asking does not cancel an invite.
-ALTER TABLE contacts
-    ADD COLUMN reset_hash bytea UNIQUE,
-    ADD COLUMN reset_expires_at timestamptz,
-    ADD CHECK ((reset_hash IS NULL) = (reset_expires_at IS NULL));
+-- Links that contacts asked for, so that asking cancels neither an invite nor
+-- the link before.
+CREATE TABLE contact_resets (
+    link_hash  bytea PRIMARY KEY,
+    contact_id bigint NOT NULL REFERENCES contacts ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX contact_resets_contact_idx ON contact_resets (contact_id);
 
 -- +goose Down
-ALTER TABLE contacts DROP COLUMN reset_hash, DROP COLUMN reset_expires_at;
+DROP TABLE contact_resets;
 ALTER TABLE clients DROP COLUMN invoice_email, DROP COLUMN reminders_paused, DROP COLUMN reminders_from;
 ALTER TABLE invoices DROP COLUMN reminders_stopped, DROP COLUMN reminders_from;
 DROP TABLE invoice_reminders, emails, email_settings;

@@ -23,6 +23,14 @@ watch(open, (now) => {
   error.value = ''
 }, { immediate: true })
 
+// The name in the greeting is only for the address it was written for.
+const greeting = computed(() => props.ready.message.split('\n')[0]!)
+watch(() => form.to, (to) => {
+  const [first, ...rest] = form.message.split('\n')
+  if (first !== greeting.value && first !== 'Hello,') return
+  form.message = [to.trim() === props.ready.to.join(', ') ? greeting.value : 'Hello,', ...rest].join('\n')
+})
+
 const path = computed(() => `/invoices/${props.invoice.id}`)
 const send = (mail: boolean) =>
   run(async () => {

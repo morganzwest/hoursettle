@@ -31,11 +31,11 @@ const (
 )
 
 const (
-	mailWaits    = 24 * time.Hour      // before it is given up on
-	mailKept     = 90 * 24 * time.Hour // in the list of what was sent
-	sendingTakes = time.Minute         // at most, for one message
-	mostTo       = 5                   // addresses for one invoice
-	mostAsking   = 200                 // requests for links waiting at once
+	mailWaits    = 24 * time.Hour                // before it is given up on
+	mailKept     = 90 * 24 * time.Hour           // in the list of what was sent
+	sendingTakes = mailer.Patience + time.Minute // at most, for one message
+	mostTo       = 5                             // addresses for one invoice
+	mostAsking   = 200                           // requests for links waiting at once
 )
 
 // EmailSettings are the company's mail server, and when it sends reminders.
@@ -148,11 +148,14 @@ func (a *App) mailPassword(s EmailSettings, old store.EmailSetting) (string, []b
 	if old.Password == nil {
 		return "", nil, invalid("Enter the password for the mail server.")
 	}
-	if s.Host != old.Host || s.Port != old.Port || s.Security != old.Security || s.Username != old.Username {
+	if !sameServer(s, old) {
 		return "", nil, invalid("Enter the password again. The saved one is only for the server and username it was entered for.")
 	}
 	plain, err := a.vault.open(old.Password, purpose)
-	return plain, old.Password, err
+	if err != nil {
+		return "", nil, conflict("The saved password cannot be read, because HOURSETTLE_SECRET_KEY has changed. Enter it again.")
+	}
+	return plain, old.Password, nil
 }
 
 // canSend says why email cannot be used at all, if it cannot.
@@ -248,7 +251,7 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 	}
 	if !s.Enabled && s.Password == "" && old.Password != nil && s.Username != "" {
 		// Off, and with a server that the saved password is not for. Forget it.
-		if s.Host != old.Host || s.Port != old.Port || s.Security != old.Security || s.Username != old.Username {
+		if !sameServer(s, old) {
 			old.Password = nil
 		}
 	}
@@ -273,9 +276,11 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			return mailFault(err)
 		}
 		sealed = stored
-	} else if s.Username != "" && (s.Password != "" || old.Password != nil) {
-		if _, sealed, err = a.mailPassword(s, old); err != nil {
-			return err
+	} else if s.Username != "" {
+		if sealed = old.Password; s.Password != "" {
+			if _, sealed, err = a.mailPassword(s, old); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -286,8 +291,7 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 		}
 		from := old.RemindersFrom
 		if s.Reminders && (!old.Reminders || !slices.Equal(s.Days, old.ReminderDays) || s.Enabled && !old.Enabled) {
-			today := a.today().Time()
-			from = &today
+			from = a.tomorrow() // so that there is time to check who is about to get one
 		}
 		if err := q.UpdateEmailSettings(ctx, store.UpdateEmailSettingsParams{
 			Enabled: s.Enabled, Host: s.Host, Port: s.Port, Security: s.Security, Username: s.Username, Password: sealed,
@@ -297,7 +301,7 @@ func (a *App) UpdateEmail(ctx context.Context, s EmailSettings) error {
 			return err
 		}
 		if old.Enabled && !s.Enabled {
-			if err := q.CancelEmails(ctx, store.CancelEmailsParams{}); err != nil {
+			if err := q.StopEmails(ctx); err != nil {
 				return err
 			}
 		}
@@ -351,7 +355,7 @@ func (a *App) TestEmail(ctx context.Context, u User, s EmailSettings) error {
 	}
 	l := letter{
 		Subject: "A test from Hoursettle", Heading: "Email works",
-		Paragraphs: []string{"Hoursettle can send email through " + s.Host + ". There is nothing else to do."},
+		Paragraphs: []string{"Hoursettle can send email through " + s.Host + ". If you have not yet, turn on Send email and save the settings."},
 	}
 	message, err := l.message(s, u.Email, fmt.Sprintf("test.%d", a.now().UnixNano()))
 	if err != nil {
@@ -359,7 +363,21 @@ func (a *App) TestEmail(ctx context.Context, u User, s EmailSettings) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second) // before the browser gives up
 	defer cancel()
-	return mailFault(mailer.Send(ctx, a.mailServer(s, password), message))
+	if err := mailer.Send(ctx, a.mailServer(s, password), message); err != nil {
+		return mailFault(err)
+	}
+	if old.Problem == "" || !sameServer(s, old) || s.Password != "" {
+		return nil
+	}
+	if err := a.q.SetEmailProblem(ctx, store.SetEmailProblemParams{}); err != nil {
+		return err
+	}
+	a.wake() // for whatever was waiting
+	return nil
+}
+
+func sameServer(s EmailSettings, old store.EmailSetting) bool {
+	return s.Host == old.Host && s.Port == old.Port && s.Security == old.Security && s.Username == old.Username
 }
 
 // EmailOn reports whether email can be sent now, and whether late clients are
@@ -378,14 +396,20 @@ var errEmailOff = conflict("Email is not set up. An admin can do that on the Ema
 
 const linkPurpose = "secret link in an email"
 
+// mustSend returns the settings to queue an email with. Email stays on until
+// the transaction ends.
+func (a *App) mustSend(ctx context.Context, q *store.Queries) (store.EmailSetting, error) {
+	s, err := q.ShareEmailSettings(ctx)
+	if err == nil && (!s.Enabled || a.canSend() != nil) {
+		err = errEmailOff
+	}
+	return s, err
+}
+
 // mailLink queues an email with a one-time link in it.
 func (a *App) mailLink(ctx context.Context, q *store.Queries, kind, to, secret string) error {
-	_, on, err := a.mailSettings(ctx, q)
-	if err != nil {
+	if _, err := a.mustSend(ctx, q); err != nil {
 		return err
-	}
-	if !on {
-		return errEmailOff
 	}
 	return q.AddEmail(ctx, store.AddEmailParams{
 		Kind: kind, Recipient: to, Secret: a.vault.seal(secret, linkPurpose), LinkHash: hashSecret(secret), NextAt: a.now(),

@@ -26,47 +26,28 @@ func (q *Queries) AcceptCode(ctx context.Context, arg AcceptCodeParams) error {
 	return err
 }
 
-const acceptContactLink = `-- name: AcceptContactLink :one
-UPDATE contacts SET password_hash = $3, name = $4, link_hash = NULL, link_expires_at = NULL,
-    reset_hash = NULL, reset_expires_at = NULL, session_version = session_version + 1
-WHERE (link_hash = $1 AND link_expires_at > $2) OR (reset_hash = $1 AND reset_expires_at > $2) RETURNING id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at, reset_hash, reset_expires_at
+const addContactReset = `-- name: AddContactReset :exec
+INSERT INTO contact_resets (link_hash, contact_id, expires_at) VALUES ($1, $2, $3)
 `
 
-type AcceptContactLinkParams struct {
-	LinkHash      []byte
-	LinkExpiresAt *time.Time
-	PasswordHash  *string
-	Name          string
+type AddContactResetParams struct {
+	LinkHash  []byte
+	ContactID int64
+	ExpiresAt time.Time
 }
 
-func (q *Queries) AcceptContactLink(ctx context.Context, arg AcceptContactLinkParams) (Contact, error) {
-	row := q.db.QueryRow(ctx, acceptContactLink,
-		arg.LinkHash,
-		arg.LinkExpiresAt,
-		arg.PasswordHash,
-		arg.Name,
-	)
-	var i Contact
-	err := row.Scan(
-		&i.ID,
-		&i.ClientID,
-		&i.Name,
-		&i.Email,
-		&i.PasswordHash,
-		&i.SessionVersion,
-		&i.LinkHash,
-		&i.LinkExpiresAt,
-		&i.LastSignInAt,
-		&i.ResetHash,
-		&i.ResetExpiresAt,
-	)
-	return i, err
+func (q *Queries) AddContactReset(ctx context.Context, arg AddContactResetParams) error {
+	_, err := q.db.Exec(ctx, addContactReset, arg.LinkHash, arg.ContactID, arg.ExpiresAt)
+	return err
 }
 
 const addEmail = `-- name: AddEmail :exec
 INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
-ON CONFLICT DO NOTHING
+ON CONFLICT (invoice_id, kind, lower(recipient)) WHERE status = 'waiting' AND invoice_id IS NOT NULL
+DO UPDATE SET note = excluded.note, created_at = excluded.created_at, is_copy = emails.is_copy AND excluded.is_copy,
+    attempts = emails.attempts + (emails.note <> excluded.note)::integer,
+    next_at = CASE WHEN emails.note <> excluded.note THEN excluded.next_at ELSE emails.next_at END
 `
 
 type AddEmailParams struct {
@@ -81,6 +62,8 @@ type AddEmailParams struct {
 	NextAt      time.Time
 }
 
+// Sending the same again before it has gone replaces what it says. If it is
+// going out right now, raising "attempts" has it go again with the new words.
 func (q *Queries) AddEmail(ctx context.Context, arg AddEmailParams) error {
 	_, err := q.db.Exec(ctx, addEmail,
 		arg.Kind,
@@ -301,11 +284,47 @@ func (q *Queries) CancelEmails(ctx context.Context, arg CancelEmailsParams) erro
 	return err
 }
 
+const claimAsking = `-- name: ClaimAsking :one
+UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
+WHERE id = (
+    SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz AND e.kind IN ('forgot', 'portal-forgot')
+    ORDER BY e.id LIMIT 1 FOR UPDATE SKIP LOCKED
+) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at
+`
+
+type ClaimAskingParams struct {
+	Until time.Time
+	Now   time.Time
+}
+
+func (q *Queries) ClaimAsking(ctx context.Context, arg ClaimAskingParams) (Email, error) {
+	row := q.db.QueryRow(ctx, claimAsking, arg.Until, arg.Now)
+	var i Email
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Recipient,
+		&i.IsCopy,
+		&i.InvoiceID,
+		&i.ReminderDay,
+		&i.Note,
+		&i.Secret,
+		&i.LinkHash,
+		&i.Status,
+		&i.Attempts,
+		&i.NextAt,
+		&i.Problem,
+		&i.CreatedAt,
+		&i.SentAt,
+	)
+	return i, err
+}
+
 const claimEmail = `-- name: ClaimEmail :one
 UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
 WHERE id = (
-    SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz
-    ORDER BY e.kind IN ('forgot', 'portal-forgot'), e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
+    SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz AND e.kind NOT IN ('forgot', 'portal-forgot')
+    ORDER BY e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, sent_at
 `
 
@@ -942,6 +961,15 @@ func (q *Queries) DeleteContact(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteContactResets = `-- name: DeleteContactResets :exec
+DELETE FROM contact_resets WHERE contact_id = $1
+`
+
+func (q *Queries) DeleteContactResets(ctx context.Context, contactID int64) error {
+	_, err := q.db.Exec(ctx, deleteContactResets, contactID)
+	return err
+}
+
 const deleteEmail = `-- name: DeleteEmail :exec
 DELETE FROM emails WHERE id = $1
 `
@@ -972,11 +1000,16 @@ func (q *Queries) DeleteInvoice(ctx context.Context, id int64) error {
 }
 
 const deleteLinksFor = `-- name: DeleteLinksFor :exec
-DELETE FROM links WHERE lower(email) = lower($1)
+DELETE FROM links WHERE lower(email) = lower($1) OR user_id = $2
 `
 
-func (q *Queries) DeleteLinksFor(ctx context.Context, lower string) error {
-	_, err := q.db.Exec(ctx, deleteLinksFor, lower)
+type DeleteLinksForParams struct {
+	Lower  string
+	UserID *int64
+}
+
+func (q *Queries) DeleteLinksFor(ctx context.Context, arg DeleteLinksForParams) error {
+	_, err := q.db.Exec(ctx, deleteLinksFor, arg.Lower, arg.UserID)
 	return err
 }
 
@@ -990,6 +1023,15 @@ func (q *Queries) DeleteLogo(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteOldContactResets = `-- name: DeleteOldContactResets :exec
+DELETE FROM contact_resets WHERE expires_at < $1
+`
+
+func (q *Queries) DeleteOldContactResets(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, deleteOldContactResets, expiresAt)
+	return err
 }
 
 const deleteOldEmails = `-- name: DeleteOldEmails :exec
@@ -1141,24 +1183,26 @@ func (q *Queries) ExpireEmails(ctx context.Context, arg ExpireEmailsParams) erro
 }
 
 const finishEmail = `-- name: FinishEmail :exec
-UPDATE emails SET status = $3, problem = $4, sent_at = $5, secret = NULL WHERE id = $1 AND attempts = $2 AND status = 'waiting'
+UPDATE emails SET status = $5, problem = $3, sent_at = $4, secret = NULL
+WHERE id = $1 AND attempts = $2 AND (status = 'waiting' OR $5 = 'sent')
 `
 
 type FinishEmailParams struct {
 	ID       int64
 	Attempts int32
-	Status   string
 	Problem  string
 	SentAt   *time.Time
+	Status   string
 }
 
+// What was sent was sent, even if it was cancelled meanwhile.
 func (q *Queries) FinishEmail(ctx context.Context, arg FinishEmailParams) error {
 	_, err := q.db.Exec(ctx, finishEmail,
 		arg.ID,
 		arg.Attempts,
-		arg.Status,
 		arg.Problem,
 		arg.SentAt,
+		arg.Status,
 	)
 	return err
 }
@@ -1279,7 +1323,7 @@ func (q *Queries) GetClientPortal(ctx context.Context, clientID int64) (ClientPo
 }
 
 const getContact = `-- name: GetContact :one
-SELECT id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at, reset_hash, reset_expires_at FROM contacts WHERE id = $1
+SELECT id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at FROM contacts WHERE id = $1
 `
 
 func (q *Queries) GetContact(ctx context.Context, id int64) (Contact, error) {
@@ -1295,14 +1339,12 @@ func (q *Queries) GetContact(ctx context.Context, id int64) (Contact, error) {
 		&i.LinkHash,
 		&i.LinkExpiresAt,
 		&i.LastSignInAt,
-		&i.ResetHash,
-		&i.ResetExpiresAt,
 	)
 	return i, err
 }
 
 const getContactByEmail = `-- name: GetContactByEmail :one
-SELECT id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at, reset_hash, reset_expires_at FROM contacts WHERE lower(email) = lower($1)
+SELECT id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at FROM contacts WHERE lower(email) = lower($1)
 `
 
 func (q *Queries) GetContactByEmail(ctx context.Context, lower string) (Contact, error) {
@@ -1318,24 +1360,23 @@ func (q *Queries) GetContactByEmail(ctx context.Context, lower string) (Contact,
 		&i.LinkHash,
 		&i.LinkExpiresAt,
 		&i.LastSignInAt,
-		&i.ResetHash,
-		&i.ResetExpiresAt,
 	)
 	return i, err
 }
 
 const getContactByLink = `-- name: GetContactByLink :one
-SELECT id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at, reset_hash, reset_expires_at FROM contacts
-WHERE (link_hash = $1 AND link_expires_at > $2) OR (reset_hash = $1 AND reset_expires_at > $2)
+SELECT id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at FROM contacts
+WHERE (link_hash = $1::bytea AND link_expires_at > $2::timestamptz)
+   OR id IN (SELECT r.contact_id FROM contact_resets r WHERE r.link_hash = $1::bytea AND r.expires_at > $2::timestamptz)
 `
 
 type GetContactByLinkParams struct {
-	LinkHash      []byte
-	LinkExpiresAt *time.Time
+	LinkHash []byte
+	Now      time.Time
 }
 
 func (q *Queries) GetContactByLink(ctx context.Context, arg GetContactByLinkParams) (Contact, error) {
-	row := q.db.QueryRow(ctx, getContactByLink, arg.LinkHash, arg.LinkExpiresAt)
+	row := q.db.QueryRow(ctx, getContactByLink, arg.LinkHash, arg.Now)
 	var i Contact
 	err := row.Scan(
 		&i.ID,
@@ -1347,8 +1388,6 @@ func (q *Queries) GetContactByLink(ctx context.Context, arg GetContactByLinkPara
 		&i.LinkHash,
 		&i.LinkExpiresAt,
 		&i.LastSignInAt,
-		&i.ResetHash,
-		&i.ResetExpiresAt,
 	)
 	return i, err
 }
@@ -1913,7 +1952,7 @@ func (q *Queries) LinkSCIMGroup(ctx context.Context, arg LinkSCIMGroupParams) (i
 const linkWorks = `-- name: LinkWorks :one
 SELECT (EXISTS (SELECT 1 FROM links WHERE token_hash = $1 AND links.expires_at > $2)
     OR EXISTS (SELECT 1 FROM contacts WHERE link_hash = $1 AND link_expires_at > $2)
-    OR EXISTS (SELECT 1 FROM contacts WHERE reset_hash = $1 AND reset_expires_at > $2))::boolean AS works
+    OR EXISTS (SELECT 1 FROM contact_resets r WHERE r.link_hash = $1 AND r.expires_at > $2))::boolean AS works
 `
 
 type LinkWorksParams struct {
@@ -2162,7 +2201,7 @@ func (q *Queries) ListClients(ctx context.Context, ids []int64) ([]Client, error
 }
 
 const listContacts = `-- name: ListContacts :many
-SELECT c.id, c.client_id, c.name, c.email, c.password_hash, c.session_version, c.link_hash, c.link_expires_at, c.last_sign_in_at, c.reset_hash, c.reset_expires_at, coalesce(e.status, '') AS email_status, coalesce(e.problem, '') AS email_problem
+SELECT c.id, c.client_id, c.name, c.email, c.password_hash, c.session_version, c.link_hash, c.link_expires_at, c.last_sign_in_at, coalesce(e.status, '') AS email_status, coalesce(e.problem, '') AS email_problem
 FROM contacts c LEFT JOIN emails e ON e.link_hash = c.link_hash
 WHERE c.client_id = $1 ORDER BY lower(c.name), c.id
 `
@@ -2192,8 +2231,6 @@ func (q *Queries) ListContacts(ctx context.Context, clientID int64) ([]ListConta
 			&i.Contact.LinkHash,
 			&i.Contact.LinkExpiresAt,
 			&i.Contact.LastSignInAt,
-			&i.Contact.ResetHash,
-			&i.Contact.ResetExpiresAt,
 			&i.EmailStatus,
 			&i.EmailProblem,
 		); err != nil {
@@ -2208,26 +2245,31 @@ func (q *Queries) ListContacts(ctx context.Context, clientID int64) ([]ListConta
 }
 
 const listEmailFailures = `-- name: ListEmailFailures :many
-SELECT DISTINCT i.id FROM invoices i JOIN emails e ON e.invoice_id = i.id
+SELECT DISTINCT i.id, i.number FROM invoices i JOIN emails e ON e.invoice_id = i.id
 WHERE i.status = 'issued' AND e.status = 'failed' AND NOT e.is_copy
-  AND NOT EXISTS (SELECT 1 FROM emails n WHERE n.invoice_id = i.id AND n.id > e.id AND n.status IN ('sent', 'waiting') AND NOT n.is_copy)
-ORDER BY i.id
+  AND NOT EXISTS (SELECT 1 FROM emails n WHERE n.invoice_id = i.id AND n.created_at > e.created_at AND n.status IN ('sent', 'waiting') AND NOT n.is_copy)
+ORDER BY i.number
 `
 
-// Invoices whose latest email to somebody failed, and that are still owed.
-func (q *Queries) ListEmailFailures(ctx context.Context) ([]int64, error) {
+type ListEmailFailuresRow struct {
+	ID     int64
+	Number *int32
+}
+
+// Invoices still owed whose latest sending did not reach everybody.
+func (q *Queries) ListEmailFailures(ctx context.Context) ([]ListEmailFailuresRow, error) {
 	rows, err := q.db.Query(ctx, listEmailFailures)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []int64{}
+	items := []ListEmailFailuresRow{}
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var i ListEmailFailuresRow
+		if err := rows.Scan(&i.ID, &i.Number); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2793,17 +2835,19 @@ func (q *Queries) ListProtection(ctx context.Context) ([]ListProtectionRow, erro
 }
 
 const listRemindable = `-- name: ListRemindable :many
+WITH to_clients AS (
+    SELECT e.id, e.invoice_id, e.recipient, e.created_at FROM emails e CROSS JOIN email_settings s
+    WHERE e.kind = 'invoice' AND e.status = 'sent' AND NOT e.is_copy
+      AND lower(e.recipient) NOT IN (lower(s.from_address), lower(s.reply_to), lower(s.copy_to))
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(e.recipient))
+)
 SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, i.reminders_stopped,
     coalesce(greatest(i.reminders_from, c.reminders_from), '0001-01-01')::date AS starts, c.invoice_email, c.contact_email,
     coalesce((SELECT max(r.day) FROM invoice_reminders r WHERE r.invoice_id = i.id), -1)::integer AS last_day,
     coalesce((SELECT max(r.sent_on) FROM invoice_reminders r WHERE r.invoice_id = i.id), '0001-01-01')::date AS last_sent,
-    ARRAY(SELECT e.recipient FROM emails e
-        WHERE e.invoice_id = i.id AND e.kind = 'invoice' AND e.status = 'sent' AND NOT e.is_copy
-          AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(e.recipient))
-          AND e.created_at = (SELECT max(l.created_at) FROM emails l
-              WHERE l.invoice_id = i.id AND l.kind = 'invoice' AND l.status = 'sent' AND NOT l.is_copy
-                AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(l.recipient)))
-        ORDER BY e.id)::text[] AS sent_to
+    ARRAY(SELECT t.recipient FROM to_clients t
+        WHERE t.invoice_id = i.id AND t.created_at = (SELECT max(l.created_at) FROM to_clients l WHERE l.invoice_id = i.id)
+        ORDER BY t.id)::text[] AS sent_to
 FROM invoices i JOIN clients c ON c.id = i.client_id
 WHERE i.status = 'issued' AND ($1::bigint IS NULL OR i.id = $1)
   AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)
@@ -2827,7 +2871,8 @@ type ListRemindableRow struct {
 }
 
 // Unpaid invoices that could have a reminder, with what decides when.
-// "sent_to" is whoever the invoice was last emailed to, leaving out staff.
+// "sent_to" is whoever the invoice was last emailed to, leaving out the
+// company's own people and addresses.
 func (q *Queries) ListRemindable(ctx context.Context, invoice *int64) ([]ListRemindableRow, error) {
 	rows, err := q.db.Query(ctx, listRemindable, invoice)
 	if err != nil {
@@ -2990,6 +3035,37 @@ func (q *Queries) ListSavedReports(ctx context.Context, userID int64) ([]ListSav
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSentWith = `-- name: ListSentWith :many
+SELECT recipient FROM emails WHERE invoice_id = $1 AND kind = $2 AND created_at = $3 AND NOT is_copy ORDER BY id
+`
+
+type ListSentWithParams struct {
+	InvoiceID *int64
+	Kind      string
+	CreatedAt time.Time
+}
+
+// Who else had the same email. All of one sending have the same time.
+func (q *Queries) ListSentWith(ctx context.Context, arg ListSentWithParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSentWith, arg.InvoiceID, arg.Kind, arg.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var recipient string
+		if err := rows.Scan(&recipient); err != nil {
+			return nil, err
+		}
+		items = append(items, recipient)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -3995,17 +4071,18 @@ func (q *Queries) SetContactLink(ctx context.Context, arg SetContactLinkParams) 
 }
 
 const setContactPassword = `-- name: SetContactPassword :one
-UPDATE contacts SET password_hash = $2, session_version = session_version + 1, reset_hash = NULL, reset_expires_at = NULL
-WHERE id = $1 RETURNING id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at, reset_hash, reset_expires_at
+UPDATE contacts SET password_hash = $2, name = $3, session_version = session_version + 1, link_hash = NULL, link_expires_at = NULL
+WHERE id = $1 RETURNING id, client_id, name, email, password_hash, session_version, link_hash, link_expires_at, last_sign_in_at
 `
 
 type SetContactPasswordParams struct {
 	ID           int64
 	PasswordHash *string
+	Name         string
 }
 
 func (q *Queries) SetContactPassword(ctx context.Context, arg SetContactPasswordParams) (Contact, error) {
-	row := q.db.QueryRow(ctx, setContactPassword, arg.ID, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, setContactPassword, arg.ID, arg.PasswordHash, arg.Name)
 	var i Contact
 	err := row.Scan(
 		&i.ID,
@@ -4017,25 +4094,8 @@ func (q *Queries) SetContactPassword(ctx context.Context, arg SetContactPassword
 		&i.LinkHash,
 		&i.LinkExpiresAt,
 		&i.LastSignInAt,
-		&i.ResetHash,
-		&i.ResetExpiresAt,
 	)
 	return i, err
-}
-
-const setContactReset = `-- name: SetContactReset :exec
-UPDATE contacts SET reset_hash = $2, reset_expires_at = $3 WHERE id = $1
-`
-
-type SetContactResetParams struct {
-	ID             int64
-	ResetHash      []byte
-	ResetExpiresAt *time.Time
-}
-
-func (q *Queries) SetContactReset(ctx context.Context, arg SetContactResetParams) error {
-	_, err := q.db.Exec(ctx, setContactReset, arg.ID, arg.ResetHash, arg.ResetExpiresAt)
-	return err
 }
 
 const setEmailProblem = `-- name: SetEmailProblem :exec
@@ -4110,12 +4170,54 @@ func (q *Queries) SetSCIMToken(ctx context.Context, arg SetSCIMTokenParams) erro
 	return err
 }
 
+const shareEmailSettings = `-- name: ShareEmailSettings :one
+SELECT only_row, enabled, host, port, security, username, password, from_name, from_address, reply_to, copy_to, reminders, reminder_days, reminder_note, reminders_from, problem, retry_at FROM email_settings FOR SHARE
+`
+
+// Nobody can turn email off before the transaction ends.
+func (q *Queries) ShareEmailSettings(ctx context.Context) (EmailSetting, error) {
+	row := q.db.QueryRow(ctx, shareEmailSettings)
+	var i EmailSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.Enabled,
+		&i.Host,
+		&i.Port,
+		&i.Security,
+		&i.Username,
+		&i.Password,
+		&i.FromName,
+		&i.FromAddress,
+		&i.ReplyTo,
+		&i.CopyTo,
+		&i.Reminders,
+		&i.ReminderDays,
+		&i.ReminderNote,
+		&i.RemindersFrom,
+		&i.Problem,
+		&i.RetryAt,
+	)
+	return i, err
+}
+
 const signOutEverywhere = `-- name: SignOutEverywhere :exec
 UPDATE users SET session_version = session_version + 1 WHERE id = $1
 `
 
 func (q *Queries) SignOutEverywhere(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, signOutEverywhere, id)
+	return err
+}
+
+const stopEmails = `-- name: StopEmails :exec
+UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'forgot', 'portal-forgot') THEN 'cancelled' ELSE 'failed' END,
+    problem = 'Email was turned off before it went.', secret = NULL
+WHERE status = 'waiting'
+`
+
+// When email is turned off. Whoever sent something is told that it never went.
+func (q *Queries) StopEmails(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, stopEmails)
 	return err
 }
 
@@ -4141,6 +4243,38 @@ WHERE t.team_id = $1 AND NOT EXISTS (
 func (q *Queries) SyncTeamRemovals(ctx context.Context, teamID int64) error {
 	_, err := q.db.Exec(ctx, syncTeamRemovals, teamID)
 	return err
+}
+
+const takeContactLink = `-- name: TakeContactLink :one
+UPDATE contacts SET link_hash = NULL, link_expires_at = NULL WHERE link_hash = $1 AND link_expires_at > $2 RETURNING id
+`
+
+type TakeContactLinkParams struct {
+	LinkHash      []byte
+	LinkExpiresAt *time.Time
+}
+
+func (q *Queries) TakeContactLink(ctx context.Context, arg TakeContactLinkParams) (int64, error) {
+	row := q.db.QueryRow(ctx, takeContactLink, arg.LinkHash, arg.LinkExpiresAt)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const takeContactReset = `-- name: TakeContactReset :one
+DELETE FROM contact_resets WHERE link_hash = $1 AND expires_at > $2 RETURNING contact_id
+`
+
+type TakeContactResetParams struct {
+	LinkHash  []byte
+	ExpiresAt time.Time
+}
+
+func (q *Queries) TakeContactReset(ctx context.Context, arg TakeContactResetParams) (int64, error) {
+	row := q.db.QueryRow(ctx, takeContactReset, arg.LinkHash, arg.ExpiresAt)
+	var contact_id int64
+	err := row.Scan(&contact_id)
+	return contact_id, err
 }
 
 const takeInviteFor = `-- name: TakeInviteFor :one

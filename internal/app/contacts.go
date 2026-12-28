@@ -95,6 +95,9 @@ func (a *App) ContactLink(ctx context.Context, id int64, send bool) (string, err
 			expires = a.now().Add(resetLasts)
 			mail = mailIf(send, mailPortalReset)
 		}
+		if err := q.DeleteContactResets(ctx, id); err != nil {
+			return err
+		}
 		if err := q.SetContactLink(ctx, store.SetContactLinkParams{ID: id, LinkHash: link.hash, LinkExpiresAt: &expires}); err != nil {
 			return err
 		}
@@ -184,8 +187,7 @@ func (a *App) RecordPortalSignIn(ctx context.Context, c Contact) error {
 
 // PortalLink looks up a contact's link without using it.
 func (a *App) PortalLink(ctx context.Context, secret string) (Contact, error) {
-	now := a.now()
-	row, err := a.q.GetContactByLink(ctx, store.GetContactByLinkParams{LinkHash: hashSecret(secret), LinkExpiresAt: &now})
+	row, err := a.q.GetContactByLink(ctx, store.GetContactByLinkParams{LinkHash: hashSecret(secret), Now: a.now()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Contact{}, errPortalLink
 	} else if err != nil {
@@ -211,12 +213,17 @@ func (a *App) UsePortalLink(ctx context.Context, secret, name, password string) 
 	}
 	err = a.tx(ctx, func(q *store.Queries) error {
 		now := a.now()
-		row, err := q.AcceptContactLink(ctx, store.AcceptContactLinkParams{
-			LinkHash: hashSecret(secret), LinkExpiresAt: &now, PasswordHash: &hash, Name: name,
-		})
+		id, err := q.TakeContactLink(ctx, store.TakeContactLinkParams{LinkHash: hashSecret(secret), LinkExpiresAt: &now})
+		if errors.Is(err, pgx.ErrNoRows) {
+			id, err = q.TakeContactReset(ctx, store.TakeContactResetParams{LinkHash: hashSecret(secret), ExpiresAt: now})
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errPortalLink
 		} else if err != nil {
+			return err
+		}
+		row, err := setContactPassword(ctx, q, id, name, hash)
+		if err != nil {
 			return err
 		}
 		summary := "Accepted an invite to the portal"
@@ -227,6 +234,15 @@ func (a *App) UsePortalLink(ctx context.Context, secret, name, password string) 
 		return a.record(AsContact(ctx, c), q, AreaPortal, "%s", summary)
 	})
 	return c, err
+}
+
+// setContactPassword signs a contact out everywhere, and ends every link they
+// have.
+func setContactPassword(ctx context.Context, q *store.Queries, id int64, name, hash string) (store.Contact, error) {
+	if err := q.DeleteContactResets(ctx, id); err != nil {
+		return store.Contact{}, err
+	}
+	return q.SetContactPassword(ctx, store.SetContactPasswordParams{ID: id, PasswordHash: &hash, Name: name})
 }
 
 // ChangePortalPassword sets a new password for a contact who knows their
@@ -242,7 +258,7 @@ func (a *App) ChangePortalPassword(ctx context.Context, c Contact, current, next
 		return c, err
 	}
 	err = a.tx(ctx, func(q *store.Queries) error {
-		row, err := q.SetContactPassword(ctx, store.SetContactPasswordParams{ID: c.ID, PasswordHash: &hash})
+		row, err := setContactPassword(ctx, q, c.ID, c.Name, hash)
 		if err != nil {
 			return missing(err, "contact")
 		}

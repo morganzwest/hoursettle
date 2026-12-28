@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { DialogFooter } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useAction, useLoad } from '../api'
+import { api, useAction, useLoad, useWatching } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -22,10 +22,12 @@ import { shortDate } from '../format'
 import { can, roleNames, session, user } from '../session'
 import type { People, Person, Role, Team } from '../types'
 
-const { data, error: loadError, reload } = useLoad(async () => {
+const loading = useLoad(async () => {
   const [people, teams] = await Promise.all([api.get<People>('/people'), api.get<Team[]>('/teams')])
   return { ...people, teams }
 })
+const { data, error: loadError, reload } = loading
+useWatching(loading, (d) => d.invites.some((i) => i.emailStatus === 'waiting' && !i.emailProblem))
 const roles: { value: Role; label: string; hint: string }[] = [
   { value: 'member', label: 'Member', hint: 'Logs time. Sees clients only through a team.' },
   { value: 'manager', label: 'Manager', hint: 'Every client, agreement and invoice, and month end.' },
@@ -57,7 +59,7 @@ const resetSignIn = (p: Person) =>
 const link = reactive({ open: false, title: '', url: '' })
 const showLink = (title: string, secret: string) => Object.assign(link, { open: true, title, url: `${location.origin}/join/${secret}` })
 const emailReset = async (p: Person) => {
-  if (await run(() => api.post(`/people/${p.id}/reset`, { send: true }))) toast.success(`Password link sent to ${p.email}`)
+  if (await run(() => api.post(`/people/${p.id}/reset`, { send: true }))) toast.success(`A password link is on its way to ${p.email}`)
 }
 const reset = (p: Person) => run(async () => showLink(`Password link for ${p.name}`, (await api.post<{ secret: string }>(`/people/${p.id}/reset`)).secret))
 
@@ -73,7 +75,7 @@ const sendInvite = (send: boolean) =>
   inviteAction.run(async () => {
     const { secret } = await api.post<{ secret: string }>('/invites', { ...invite, send })
     inviting.value = false
-    if (send) toast.success(`Invite sent to ${invite.email}`)
+    if (send) toast.success(`An invite is on its way to ${invite.email}`)
     else showLink(`Invite for ${invite.email}`, secret)
     await reload()
   })

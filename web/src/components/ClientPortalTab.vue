@@ -7,7 +7,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { DialogFooter } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useAction, useLoad } from '../api'
+import { api, useAction, useLoad, useWatching } from '../api'
 import { mediumDate } from '../format'
 import { can, session } from '../session'
 import type { Client, ClientPortal, Contact, PortalView } from '../types'
@@ -21,7 +21,9 @@ import TextField from './TextField.vue'
 
 const props = defineProps<{ client: Client }>()
 const path = `/clients/${props.client.id}/portal`
-const { data: portal, error: loadError, reload } = useLoad(() => api.get<ClientPortal>(path))
+const loading = useLoad(() => api.get<ClientPortal>(path))
+const { data: portal, error: loadError, reload } = loading
+useWatching(loading, (p) => p.contacts.some((c) => c.emailStatus === 'waiting' && !c.emailProblem))
 
 const form = reactive({ enabled: false, own: false, view: {} as PortalView })
 watch(portal, (p) => p && Object.assign(form, { enabled: p.enabled, own: !!p.view, view: { ...(p.view ?? p.defaults) } }))
@@ -53,7 +55,7 @@ const canSend = computed(() => !!session.value?.email && !!portal.value?.company
 const sent = async (request: Promise<unknown>, email: string) => {
   await request
   inviting.value = false
-  toast.success(`Link sent to ${email}`)
+  toast.success(`A link is on its way to ${email}`)
   await reload()
 }
 const invite = (send: boolean) =>
@@ -73,7 +75,7 @@ const remove = async () => {
   await api.delete(`/contacts/${doomed.value!.id}`)
   await reload()
 }
-const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.emailProblem}` : c.emailStatus === 'waiting' ? 'Waiting to be emailed' : c.lastSignInAt ? `Last signed in ${mediumDate(c.lastSignInAt.slice(0, 10))}` : c.joined ? 'Joined' : c.linkExpiresAt! < new Date().toISOString() ? 'Invite expired' : 'Invited')
+const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.emailProblem} Email a new one, or make a link.` : c.emailStatus === 'waiting' ? 'Waiting to be emailed' : c.lastSignInAt ? `Last signed in ${mediumDate(c.lastSignInAt.slice(0, 10))}` : c.joined ? 'Joined' : c.linkExpiresAt! < new Date().toISOString() ? 'Invite expired' : 'Invited')
 </script>
 
 <template>
@@ -94,8 +96,8 @@ const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.e
           <TableHeader><TableRow><TableHead>Name</TableHead><TableHead class="max-sm:hidden">Status</TableHead><TableHead><span class="sr-only">Actions</span></TableHead></TableRow></TableHeader>
           <TableBody>
             <TableRow v-for="c in portal.contacts" :key="c.id">
-              <TableCell class="whitespace-normal"><p class="font-medium">{{ c.name }}</p><p class="break-all text-muted-foreground">{{ c.email }}</p><p class="text-xs text-muted-foreground sm:hidden">{{ status(c) }}</p></TableCell>
-              <TableCell class="text-muted-foreground max-sm:hidden">{{ status(c) }}</TableCell>
+              <TableCell class="whitespace-normal"><p class="font-medium">{{ c.name }}</p><p class="wrap-anywhere text-muted-foreground">{{ c.email }}</p><p class="text-xs sm:hidden" :class="c.emailStatus === 'failed' ? 'text-destructive' : 'text-muted-foreground'">{{ status(c) }}</p></TableCell>
+              <TableCell class="whitespace-normal max-sm:hidden" :class="c.emailStatus === 'failed' ? 'text-destructive' : 'text-muted-foreground'">{{ status(c) }}</TableCell>
               <TableCell class="text-right">
                 <DropdownMenu>
                   <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="`Actions for ${c.name}`"><EllipsisIcon /></Button></DropdownMenuTrigger>

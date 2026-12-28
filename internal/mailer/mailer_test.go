@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/morganzwest/hoursettle/internal/smtptest"
 )
@@ -71,6 +72,21 @@ func TestSend(t *testing.T) {
 	smtp.HangUp(true)
 	if err := Send(t.Context(), server, message()); err != nil || len(smtp.Take()) != 1 {
 		t.Errorf("after hanging up: %v", err)
+	}
+	smtp.HangUp(false)
+
+	// The server has it all and says nothing. It may have arrived, so it is not
+	// tried again.
+	smtp.Delay(time.Second)
+	slow, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if err := Send(slow, server, message()); err == nil || reason(t, err) != Refused || !strings.Contains(err.Error(), "did not confirm") {
+		t.Errorf("a silent server: %v", err)
+	}
+	smtp.Take()
+	// Slow is not the same as silent.
+	if err := Send(t.Context(), server, message()); err != nil || len(smtp.Take()) != 1 {
+		t.Errorf("a slow server: %v", err)
 	}
 }
 

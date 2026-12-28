@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	_ "image/jpeg"
 	"image/png"
 	"strings"
 	"time"
 
 	"codeberg.org/go-pdf/fpdf"
+	"golang.org/x/image/draw"
 	"golang.org/x/image/font/sfnt"
 	_ "golang.org/x/image/webp"
 )
@@ -27,7 +27,7 @@ type Invoice struct {
 	Title   string // such as "Invoice 0012"
 	Status  string // such as "Paid", or empty
 	Facts   []Row  // dates and references
-	Logo    []byte // PNG, JPEG or WebP. One that cannot be read is left out
+	Logo    Picture
 	Seller  string
 	Details []string // the seller's address and numbers, one line each
 	Buyer   string
@@ -115,13 +115,13 @@ func (p *page) header(inv Invoice) {
 
 	// Who it is from, on the right.
 	y := top
-	if logo, ratio := readLogo(inv.Logo); logo != nil {
+	if logo := inv.Logo; logo.png != nil {
 		h := 13.0
-		w := h * ratio
+		w := h * logo.ratio
 		if w > 60 {
-			w, h = 60, 60/ratio
+			w, h = 60, 60/logo.ratio
 		}
-		p.RegisterImageOptionsReader("logo", fpdf.ImageOptions{ImageType: "PNG"}, bytes.NewReader(logo))
+		p.RegisterImageOptionsReader("logo", fpdf.ImageOptions{ImageType: "PNG"}, bytes.NewReader(logo.png))
 		p.ImageOptions("logo", margin+width-w, y, w, h, false, fpdf.ImageOptions{ImageType: "PNG"}, 0, "")
 		y += h + 4
 	}
@@ -287,26 +287,38 @@ func (p *page) clean(s string) string {
 	}, strings.TrimSpace(strings.ReplaceAll(s, "\r", "")))
 }
 
-// Anything larger takes too much memory to draw, and too much post to send.
-const mostPixels = 12_000_000
+// Picture is a logo made ready to print.
+type Picture struct {
+	png   []byte
+	ratio float64 // its width for every unit of height
+}
 
-// readLogo returns a picture as a plain PNG, with its width for every unit of
-// height. The PDF library reads only some kinds of PNG and no WebP.
-func readLogo(data []byte) ([]byte, float64) {
+const (
+	mostPixels = 12_000_000 // more takes too much memory to read
+	widest     = 720        // enough for the 60 mm it can fill
+)
+
+// ReadPicture makes a PNG, JPEG or WebP ready to print. The PDF library reads
+// only some kinds of PNG and no WebP. One that cannot be read is left out.
+func ReadPicture(data []byte) Picture {
 	size, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || size.Width < 1 || size.Height < 1 || size.Width*size.Height > mostPixels {
-		return nil, 0
+		return Picture{}
 	}
 	picture, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, 0
+		return Picture{}
 	}
-	flat := image.NewRGBA(image.Rect(0, 0, size.Width, size.Height))
+	w, h := size.Width, size.Height
+	if most := max(w, h); most > widest {
+		w, h = max(1, w*widest/most), max(1, h*widest/most)
+	}
+	flat := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(flat, flat.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-	draw.Draw(flat, flat.Bounds(), picture, picture.Bounds().Min, draw.Over)
+	draw.CatmullRom.Scale(flat, flat.Bounds(), picture, picture.Bounds(), draw.Over, nil)
 	var out bytes.Buffer
 	if err := png.Encode(&out, flat); err != nil {
-		return nil, 0
+		return Picture{}
 	}
-	return out.Bytes(), float64(size.Width) / float64(size.Height)
+	return Picture{out.Bytes(), float64(size.Width) / float64(size.Height)}
 }
