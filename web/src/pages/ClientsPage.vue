@@ -26,7 +26,7 @@ const listed = computed(() =>
 </script>
 
 <template>
-  <PageHeader title="Clients" :description="can('billing') ? 'Everyone you work for, and how their hours stand' : 'The clients your teams look after'">
+  <PageHeader title="Clients">
     <Button v-if="can('billing')" @click="adding = true"><PlusIcon />Add client</Button>
   </PageHeader>
   <ErrorNote :message="error" />
@@ -40,8 +40,8 @@ const listed = computed(() =>
     </div>
     <Card class="py-1">
       <CardContent>
-        <ClientTable v-if="listed.length" :clients="listed" />
-        <p v-else class="py-8 text-center text-muted-foreground">No clients match.</p>
+        <ClientTable v-if="listed.length" :clients="listed" contacts />
+        <p v-else class="py-6 text-center text-muted-foreground">No clients match.</p>
       </CardContent>
     </Card>
   </template>

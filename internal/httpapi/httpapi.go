@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,6 +28,13 @@ type Config struct {
 	Sessions *scs.SessionManager
 	Log      *slog.Logger
 	Web      fs.FS // the built web app
+
+	// HTTPS is true if people reach the server over HTTPS.
+	HTTPS bool
+	// BehindProxy is true if every request comes through a proxy that adds
+	// the visitor's address to X-Forwarded-For. Without a proxy, a visitor
+	// could write anything there.
+	BehindProxy bool
 }
 
 type server struct {
@@ -43,7 +51,10 @@ type server struct {
 func New(c Config) http.Handler {
 	s := &server{c.App, c.Sessions, c.Log}
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, s.logRequests, middleware.Recoverer, secureHeaders)
+	if c.BehindProxy {
+		r.Use(realAddress)
+	}
+	r.Use(middleware.RequestID, s.logRequests, middleware.Recoverer, secureHeaders(c.HTTPS))
 
 	r.Get("/healthz", s.health)
 	r.Route("/scim/v2", s.scimRoutes)
@@ -150,7 +161,10 @@ func New(c Config) http.Handler {
 				r.Post("/agreements/{id}/invoice", s.invoiceFixedFee)
 
 				r.Get("/month-end", s.monthEnd)
+				r.Get("/reports/time", s.timeReport)
+				r.Get("/reports/time.csv", s.timeCSV)
 				r.Get("/invoices", s.invoices)
+				r.Get("/invoices.csv", s.invoicesCSV)
 				r.Post("/invoices/{id}/issue", s.issueInvoice)
 				r.Put("/invoices/{id}/status", s.markInvoice)
 			})
@@ -160,6 +174,7 @@ func New(c Config) http.Handler {
 				r.Use(require(app.ScopeAdmin))
 				r.Get("/settings", s.settings)
 				r.Put("/settings", s.updateSettings)
+				r.Get("/activity", s.activity)
 				r.Get("/auth", s.authPanel)
 				r.Group(func(r chi.Router) {
 					r.Use(s.requireRecent)
@@ -223,15 +238,34 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func secureHeaders(next http.Handler) http.Handler {
+// realAddress replaces the proxy's address with the visitor's. The proxy adds
+// that to the end of the header, and anything before it came from the visitor.
+func realAddress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; "+
-			"img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer") // invite links hold a secret
+		if lines := r.Header.Values("X-Forwarded-For"); len(lines) > 0 {
+			list := strings.Split(lines[len(lines)-1], ",")
+			if ip := net.ParseIP(strings.TrimSpace(list[len(list)-1])); ip != nil {
+				r.RemoteAddr = net.JoinHostPort(ip.String(), "0")
+			}
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func secureHeaders(https bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("Referrer-Policy", "no-referrer") // invite links hold a secret
+			if https {
+				h.Set("Strict-Transport-Security", "max-age=31536000")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func noStore(next http.Handler) http.Handler {
@@ -317,4 +351,19 @@ func number(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// queryNumber reads an optional number after the ? in the address. On failure
+// it replies and returns false.
+func queryNumber(w http.ResponseWriter, r *http.Request, name string) (*int64, bool) {
+	text := r.URL.Query().Get(name)
+	if text == "" {
+		return nil, true
+	}
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Give "+name+" as a number.")
+		return nil, false
+	}
+	return &n, true
 }

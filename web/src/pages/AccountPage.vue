@@ -71,7 +71,7 @@ const finishSetup = async () => {
 <template>
   <PageHeader title="Account and security" :description="user?.email" />
   <ErrorNote :message="loadError" />
-  <div v-if="account" class="max-w-2xl space-y-4">
+  <div v-if="account" class="max-w-2xl space-y-3">
     <Card v-if="account.allowPasskeys">
       <CardHeader>
         <CardTitle>Passkeys</CardTitle>

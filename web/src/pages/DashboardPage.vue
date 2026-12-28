@@ -14,10 +14,11 @@ import ErrorNote from '../components/ErrorNote.vue'
 import MonthChart from '../components/MonthChart.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PersonAvatar from '../components/PersonAvatar.vue'
+import StatStrip from '../components/StatStrip.vue'
 import StatTile from '../components/StatTile.vue'
 import { monthName, roughMoney, short } from '../format'
 import { can, teamKinds, user } from '../session'
-import type { Dashboard, MonthEnd, Team } from '../types'
+import type { Dashboard, Team } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -26,7 +27,6 @@ const router = useRouter()
 const teamId = computed(() => Number(route.query.team) || (can('billing') ? 0 : user.value!.teams[0]!.id))
 const { data: teams } = useLoad(() => api.get<Team[]>('/teams'))
 const { data, error, reload } = useLoad(() => api.get<Dashboard>('/dashboard' + (teamId.value ? `?team=${teamId.value}` : '')))
-const { data: monthEnd } = useLoad(async () => (can('billing') ? api.get<MonthEnd>('/month-end') : null))
 watch(teamId, reload)
 
 const choices = computed(() => [
@@ -38,7 +38,6 @@ const go = (id?: number) => router.push({ query: id ? { team: id } : {} })
 const team = computed(() => data.value?.team ?? null)
 const months = computed(() => data.value?.months ?? [])
 const latest = computed(() => months.value.at(-1))
-const toClose = computed(() => monthEnd.value?.items.filter((i) => !i.closed).length ?? 0)
 
 const show = ref<'all' | 'attention' | 'mine'>('all')
 const isMine = (c: Dashboard['clients'][number]) => c.teams.some((t) => t.ownerId === user.value!.id && (!team.value || t.teamId === team.value.id))
@@ -56,75 +55,75 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
 </script>
 
 <template>
-  <PageHeader :title="team?.name ?? 'Dashboard'" :description="team ? `${teamKinds[team.kind]} team` : 'How every client is doing'">
-    <AppSelect v-if="choices.length > 1" :model-value="teamId" :options="choices" class="w-52" aria-label="Whose clients" @update:model-value="go" />
+  <PageHeader :title="team?.name ?? 'Dashboard'">
+    <template v-if="team && teamKinds[team.kind].toLowerCase() !== team.name.toLowerCase()" #badges><Badge variant="secondary">{{ teamKinds[team.kind] }}</Badge></template>
+    <AppSelect v-if="choices.length > 1" :model-value="teamId" :options="choices" class="w-44" aria-label="Whose clients" @update:model-value="go" />
   </PageHeader>
   <ErrorNote :message="error" />
 
-  <div v-if="!data && !error" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Skeleton v-for="i in 4" :key="i" class="h-28 rounded-xl" /></div>
-  <div v-else-if="data" class="space-y-4">
-    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+  <Skeleton v-if="!data && !error" class="h-14 rounded-xl" />
+  <div v-else-if="data" class="space-y-3">
+    <StatStrip>
       <StatTile label="Clients" :value="data.clients.length" :note="mine.length ? `${mine.length} yours` : undefined" />
-      <StatTile label="Need attention" :value="attention.length" :note="attention.length ? attention.slice(0, 2).map((c) => c.name).join(', ') + (attention.length > 2 ? ' and more' : '') : 'Nothing right now'" />
+      <StatTile label="Need attention" :value="attention.length" :note="attention.slice(0, 2).map((c) => c.name).join(', ') + (attention.length > 2 ? ' and more' : '')" />
       <StatTile :label="`Hours in ${latest ? monthName(latest.month) : ''}`" :value="short(latest?.usedMinutes ?? 0)" :note="months.length > 1 ? `${short(months.at(-2)!.usedMinutes)} in ${monthName(months.at(-2)!.month)}` : undefined" />
-      <StatTile v-if="data.monthlyValuePence !== undefined" label="Monthly fees" :value="roughMoney(data.monthlyValuePence)" note="From agreements in force" />
-      <StatTile v-else-if="team" label="Without an owner" :value="unowned.length" :note="unowned.map((c) => c.name).join(', ') || 'Everyone has someone'" />
-    </div>
+      <StatTile v-if="data.monthlyValuePence !== undefined" label="Monthly fees" :value="roughMoney(data.monthlyValuePence)" note="agreements in force" />
+      <StatTile v-else-if="team" label="Without an owner" :value="unowned.length" :note="unowned.map((c) => c.name).join(', ')" />
+    </StatStrip>
 
-    <Card v-if="toClose && !team" size="sm">
-      <CardHeader class="items-center">
-        <CardTitle>{{ toClose }} {{ toClose === 1 ? 'agreement is' : 'agreements are' }} waiting for {{ monthName(monthEnd!.month) }} to be closed</CardTitle>
-        <CardDescription>Closing a month settles its hours and drafts the invoice.</CardDescription>
-        <CardAction><Button size="sm" as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button></CardAction>
-      </CardHeader>
-    </Card>
-
-    <div class="grid gap-4 lg:grid-cols-2">
-      <Card>
-        <CardHeader><CardTitle>Hours worked</CardTitle><CardDescription>Billable and not, by month</CardDescription></CardHeader>
-        <CardContent><MonthChart label="Hours worked each month" :points="months.map((m) => ({ month: m.month, value: m.usedMinutes }))" :format="short" /></CardContent>
-      </Card>
-      <Card v-if="latest?.billedPence !== undefined">
-        <CardHeader><CardTitle>Billed</CardTitle><CardDescription>Invoices by the month they were issued, before tax</CardDescription></CardHeader>
-        <CardContent><MonthChart label="Billed each month" :points="months.map((m) => ({ month: m.month, value: m.billedPence! }))" :format="roughMoney" /></CardContent>
-      </Card>
-      <Card v-if="team" :class="{ 'lg:col-span-2': latest?.billedPence !== undefined }">
-        <CardHeader><CardTitle>The team</CardTitle><CardDescription>Who looks after which clients</CardDescription></CardHeader>
-        <CardContent>
-          <ul class="grid gap-x-8 gap-y-3" :class="{ 'sm:grid-cols-2': latest?.billedPence !== undefined }">
-            <li v-for="m in load" :key="m.userId" class="flex items-start gap-2.5">
-              <PersonAvatar :name="m.name" />
-              <div class="min-w-0">
-                <p class="flex items-center gap-1.5 font-medium">{{ m.name }}<Badge v-if="m.lead" variant="secondary">Lead</Badge></p>
-                <p class="text-xs text-muted-foreground">{{ m.clients.map((c) => c.name).join(', ') || 'No clients yet' }}</p>
-              </div>
-            </li>
-            <li v-if="!load.length" class="text-muted-foreground">Nobody is on this team yet.</li>
-          </ul>
-        </CardContent>
-      </Card>
+    <div v-if="data.toClose" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border bg-muted/50 py-1.5 pr-1.5 pl-3.5 text-sm">
+      <p>{{ data.toClose }} {{ data.toClose === 1 ? 'agreement has' : 'agreements have' }} a finished month to close</p>
+      <Button size="sm" as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
     </div>
 
     <EmptyState v-if="!data.clients.length" title="No clients yet" :description="team ? 'Clients appear here once they are given to this team.' : 'Add a client, then a retainer or a project for them.'">
       <Button v-if="can('billing')" as-child><RouterLink to="/clients">Go to clients</RouterLink></Button>
     </EmptyState>
-    <Card v-else>
-      <CardHeader>
-        <CardTitle class="self-center">Clients</CardTitle>
-        <CardAction>
-          <Tabs v-model="show">
-            <TabsList>
-              <TabsTrigger value="all">All</TabsTrigger>
-              <TabsTrigger value="attention">Need attention</TabsTrigger>
-              <TabsTrigger v-if="mine.length" value="mine">Mine</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </CardAction>
-      </CardHeader>
-      <CardContent>
-        <ClientTable v-if="listed.length" :clients="listed" :team="team" @changed="reload" />
-        <p v-else class="py-6 text-center text-muted-foreground">No clients need attention.</p>
-      </CardContent>
-    </Card>
+    <div v-else class="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_18rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]">
+      <Card class="gap-1.5 pb-1">
+        <CardHeader>
+          <CardTitle class="self-center">Clients</CardTitle>
+          <CardAction>
+            <Tabs v-model="show">
+              <TabsList class="h-7!">
+                <TabsTrigger value="all">All</TabsTrigger>
+                <TabsTrigger value="attention">Need attention</TabsTrigger>
+                <TabsTrigger v-if="mine.length" value="mine">Mine</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </CardAction>
+        </CardHeader>
+        <CardContent>
+          <ClientTable v-if="listed.length" :clients="listed" :team="team" @changed="reload" />
+          <p v-else class="py-6 text-center text-muted-foreground">No clients need attention.</p>
+        </CardContent>
+      </Card>
+
+      <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-1">
+        <Card v-if="team" class="md:max-xl:col-span-2">
+          <CardHeader><CardTitle>Who looks after whom</CardTitle></CardHeader>
+          <CardContent>
+            <ul class="grid gap-2 md:max-xl:grid-cols-2">
+              <li v-for="m in load" :key="m.userId" class="flex items-start gap-2">
+                <PersonAvatar :name="m.name" />
+                <div class="min-w-0">
+                  <p class="flex items-center gap-1.5 font-medium">{{ m.name }}<Badge v-if="m.lead" variant="secondary">Lead</Badge></p>
+                  <p class="text-xs text-muted-foreground">{{ m.clients.map((c) => c.name).join(', ') || 'No clients yet' }}</p>
+                </div>
+              </li>
+              <li v-if="!load.length" class="text-muted-foreground">Nobody is on this team yet.</li>
+            </ul>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Hours worked</CardTitle></CardHeader>
+          <CardContent><MonthChart label="Hours worked each month" :points="months.map((m) => ({ month: m.month, value: m.usedMinutes }))" :format="short" /></CardContent>
+        </Card>
+        <Card v-if="latest?.billedPence !== undefined">
+          <CardHeader><CardTitle>Billed</CardTitle><CardDescription>By the month issued, before tax</CardDescription></CardHeader>
+          <CardContent><MonthChart label="Billed each month" :points="months.map((m) => ({ month: m.month, value: m.billedPence! }))" :format="roughMoney" /></CardContent>
+        </Card>
+      </div>
+    </div>
   </div>
 </template>

@@ -8,13 +8,11 @@ declare module 'vue-router' {
     title: string
     /** What someone needs to see it. Without one, it is open without signing in. */
     scope?: Scope
-    /** The list it belongs to, to go back to. */
-    from?: [string, string]
   }
 }
 
-const page = (path: string, title: string, scope: Scope | undefined, component: () => Promise<unknown>, from?: [string, string]) => ({
-  path, component: component as () => Promise<Component>, props: true, meta: { title, scope, from },
+const page = (path: string, title: string, scope: Scope | undefined, component: () => Promise<unknown>) => ({
+  path, component: component as () => Promise<Component>, props: true, meta: { title, scope },
 })
 
 export const router = createRouter({
@@ -31,15 +29,17 @@ export const router = createRouter({
     page('/account', 'Your account', 'work', () => import('./pages/AccountPage.vue')),
     page('/dashboard', 'Dashboard', 'clients', () => import('./pages/DashboardPage.vue')),
     page('/clients', 'Clients', 'clients', () => import('./pages/ClientsPage.vue')),
-    page('/clients/:id', 'Client', 'clients', () => import('./pages/ClientPage.vue'), ['/clients', 'Clients']),
+    page('/clients/:id', 'Client', 'clients', () => import('./pages/ClientPage.vue')),
     page('/teams', 'Teams', 'clients', () => import('./pages/TeamsPage.vue')),
-    page('/agreements/:id', 'Agreement', 'clients', () => import('./pages/AgreementPage.vue'), ['/clients', 'Clients']),
-    page('/invoices/:id', 'Invoice', 'clients', () => import('./pages/InvoicePage.vue'), ['/invoices', 'Invoices']),
+    page('/agreements/:id', 'Agreement', 'clients', () => import('./pages/AgreementPage.vue')),
+    page('/invoices/:id', 'Invoice', 'clients', () => import('./pages/InvoicePage.vue')),
     page('/month-end', 'Month end', 'billing', () => import('./pages/MonthEndPage.vue')),
     page('/invoices', 'Invoices', 'billing', () => import('./pages/InvoicesPage.vue')),
+    page('/reports', 'Reports', 'billing', () => import('./pages/ReportsPage.vue')),
     page('/people', 'People', 'billing', () => import('./pages/PeoplePage.vue')),
     page('/settings', 'Company', 'admin', () => import('./pages/SettingsPage.vue')),
     page('/authentication', 'Authentication', 'admin', () => import('./pages/AuthenticationPage.vue')),
+    page('/activity', 'Activity', 'admin', () => import('./pages/ActivityPage.vue')),
     page('/:rest(.*)*', 'Page not found', 'work', () => import('./pages/MissingPage.vue')),
   ],
 })
@@ -57,6 +57,7 @@ router.beforeEach(async (to) => {
   return !to.meta.scope || can(to.meta.scope) || home
 })
 
-router.afterEach((to) => {
-  document.title = `${to.meta.title}, Hoursettle`
+router.afterEach((to, from) => {
+  // PageHeader then puts in something more exact, if the page has one.
+  if (to.path !== from.path || !document.title) document.title = `${to.meta.title}, Hoursettle`
 })

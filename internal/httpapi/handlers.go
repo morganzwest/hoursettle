@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/billing"
@@ -29,23 +28,10 @@ func (s *server) balances(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) time(w http.ResponseWriter, r *http.Request) {
-	var from, to billing.Date
-	query := r.URL.Query()
-	if from.UnmarshalText([]byte(query.Get("from"))) != nil || to.UnmarshalText([]byte(query.Get("to"))) != nil {
-		writeError(w, http.StatusBadRequest, "Give from and to as dates like 2026-03-31.")
-		return
+	if f, ok := timeFilter(w, r); ok {
+		out, err := s.app.Time(r.Context(), currentUser(r), f)
+		s.reply(w, r, out, err)
 	}
-	var user *int64
-	if text := query.Get("user"); text != "" {
-		n, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "Give user as a number.")
-			return
-		}
-		user = &n
-	}
-	out, err := s.app.Time(r.Context(), currentUser(r), from, to, user)
-	s.reply(w, r, out, err)
 }
 
 func (s *server) logTime(w http.ResponseWriter, r *http.Request) {
@@ -72,17 +58,10 @@ func (s *server) deleteTime(w http.ResponseWriter, r *http.Request) {
 // For teams, about their own clients.
 
 func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
-	var team *int64
-	if text := r.URL.Query().Get("team"); text != "" {
-		n, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "Give team as a number.")
-			return
-		}
-		team = &n
+	if team, ok := queryNumber(w, r, "team"); ok {
+		out, err := s.app.Dashboard(r.Context(), currentUser(r), team)
+		s.reply(w, r, out, err)
 	}
-	out, err := s.app.Dashboard(r.Context(), currentUser(r), team)
-	s.reply(w, r, out, err)
 }
 
 func (s *server) clients(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +202,17 @@ func (s *server) linkGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if id, ok := id(w, r); ok && read(w, r, &in) {
 		s.reply(w, r, nil, s.app.LinkSCIMGroup(r.Context(), id, in.TeamID))
+	}
+}
+
+func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+	var area *string
+	if text := r.URL.Query().Get("area"); text != "" {
+		area = &text
+	}
+	if before, ok := queryNumber(w, r, "before"); ok {
+		out, err := s.app.Activity(r.Context(), area, before)
+		s.reply(w, r, out, err)
 	}
 }
 

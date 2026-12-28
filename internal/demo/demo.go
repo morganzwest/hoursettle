@@ -51,15 +51,21 @@ func (l *loader) keep(err error) {
 
 func (l *loader) load() {
 	ctx, a := l.ctx, l.app
+	// The story starts five months ago, so the activity log does too.
+	m0 := l.today.In().Add(-5)
+	defer func(now time.Time) { l.now = now }(l.now)
+	l.now = m0.First().Time().Add(9 * time.Hour)
 	priya, err := a.Setup(ctx, app.SetupInput{Company: "Marlow Consulting", Name: "Priya Shah", Email: "priya@example.com", Password: Password})
 	l.keep(err)
 	if l.err != nil {
 		return
 	}
 	l.keep(a.UpdateSettings(ctx, app.Settings{
-		CompanyName: "Marlow Consulting", Address: "14 Quay Street\nBristol", PaymentDays: 30,
-		PaymentDetails: "Pay by bank transfer, quoting the invoice number.", TaxLabel: "VAT", TaxRateBasisPts: 20_00,
+		CompanyName: "Marlow Consulting", Address: "14 Quay Street\nBristol", CompanyNumber: "99999999", PaymentDays: 30,
+		PaymentDetails: "Pay by bank transfer, quoting the invoice number.", TaxLabel: "VAT", TaxNumber: "GB 123 4567 89", TaxRateBasisPts: 20_00, NextInvoice: 101,
 	}))
+	ctx = app.As(ctx, priya)
+	l.ctx = ctx
 	l.person("Grace Holt", "grace@example.com", app.Manager)
 	sam, tom := l.person("Sam Okoro", "sam@example.com", app.Member), l.person("Tom Reyes", "tom@example.com", app.Member)
 	nadia, leo := l.person("Nadia Rahman", "nadia@example.com", app.Member), l.person("Leo Carter", "leo@example.com", app.Member)
@@ -73,6 +79,13 @@ func (l *loader) load() {
 	tidewell := l.client("Tidewell", "Joe Marsh", "")
 	alder := l.client("Alder and Finch", "Rosa Finch", "9 Court Street\nYork")
 	brightwater := l.client("Brightwater", "Dev Anand", "31 Lock Way\nBath")
+	if l.err == nil {
+		quick := int32(14)
+		l.keep(a.UpdateClient(ctx, app.Client{
+			ID: harbour, Name: "Harbour", ContactName: "Accounts team", ContactEmail: "accounts@harbour.example",
+			Address: "Unit 6, Dock Road\nCardiff", Active: true, Reference: "PO 4471", PaymentDays: &quick,
+		}))
+	}
 	kestrel := l.client("Kestrel Foods", "Ines Duarte", "")
 
 	// Sales see the money. Customer success see the hours.
@@ -109,7 +122,6 @@ func (l *loader) load() {
 	})
 
 	// Two older clients, for a longer history.
-	m0 := thisMonth.Add(-5)
 	care := l.agreement(app.AgreementInput{
 		ClientID: alder, Name: "Care plan", Kind: app.Monthly, Start: m0.First(), BillOverage: true,
 		Terms: app.Terms{MonthlyFee: 760_00, Allowance: billing.Hours(8), OverageRate: 95_00},

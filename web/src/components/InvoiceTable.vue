@@ -1,36 +1,46 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { invoiceNumber, longDate, longMonth, money } from '../format'
+import { invoiceNumber, longMonth, mediumDate, money } from '../format'
 import type { InvoiceSummary } from '../types'
 import InvoiceStatus from './InvoiceStatus.vue'
 
-defineProps<{ invoices: InvoiceSummary[]; showClient?: boolean }>()
+const props = defineProps<{ invoices: InvoiceSummary[]; showClient?: boolean }>()
 const router = useRouter()
+const step = 100
+const most = ref(step)
+watch(() => props.invoices, () => (most.value = step))
+const shown = computed(() => props.invoices.slice(0, most.value))
 </script>
 
 <template>
-  <Card class="py-1">
+  <Card class="gap-0 py-1">
     <CardContent>
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Invoice</TableHead><TableHead v-if="showClient" class="max-sm:hidden">Client</TableHead><TableHead class="max-md:hidden">For</TableHead>
-            <TableHead class="max-sm:hidden">Due</TableHead><TableHead>Status</TableHead><TableHead class="text-right">Total</TableHead>
+            <TableHead class="max-lg:hidden">Reference</TableHead><TableHead class="max-lg:hidden">Issued</TableHead><TableHead class="max-sm:hidden">Due</TableHead>
+            <TableHead>Status</TableHead><TableHead class="text-right">Total</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="i in invoices" :key="i.id" class="cursor-pointer" :class="{ 'text-muted-foreground': i.status === 'void' }" @click="router.push(`/invoices/${i.id}`)">
-            <TableCell class="py-3"><RouterLink :to="`/invoices/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p></TableCell>
-            <TableCell v-if="showClient" class="max-sm:hidden">{{ i.clientName }}</TableCell>
-            <TableCell class="max-md:hidden">{{ i.agreementName }}{{ i.month ? `, ${longMonth(i.month)}` : '' }}</TableCell>
-            <TableCell class="max-sm:hidden">{{ i.dueOn ? longDate(i.dueOn) : '' }}</TableCell>
+          <TableRow v-for="i in shown" :key="i.id" class="cursor-pointer" :class="{ 'text-muted-foreground': i.status === 'void' }" @click="router.push(`/invoices/${i.id}`)">
+            <TableCell><RouterLink :to="`/invoices/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p></TableCell>
+            <TableCell v-if="showClient" class="max-w-56 truncate max-sm:hidden">{{ i.clientName }}</TableCell>
+            <TableCell class="max-w-72 truncate max-md:hidden">{{ i.agreementName }}{{ i.month ? `, ${longMonth(i.month)}` : '' }}</TableCell>
+            <TableCell class="max-w-40 truncate text-muted-foreground max-lg:hidden">{{ i.reference }}</TableCell>
+            <TableCell class="text-muted-foreground max-lg:hidden">{{ i.issuedOn ? mediumDate(i.issuedOn) : '' }}</TableCell>
+            <TableCell class="max-sm:hidden">{{ i.dueOn ? mediumDate(i.dueOn) : '' }}</TableCell>
             <TableCell><InvoiceStatus :invoice="i" /></TableCell>
             <TableCell class="text-right" :class="{ 'line-through': i.status === 'void' }">{{ money(i.totalPence) }}</TableCell>
           </TableRow>
         </TableBody>
       </Table>
+      <Button v-if="invoices.length > most" variant="ghost" class="w-full" @click="most += step">Show more ({{ invoices.length - most }} left)</Button>
     </CardContent>
   </Card>
 </template>

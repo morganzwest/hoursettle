@@ -234,6 +234,9 @@ type Dashboard struct {
 	Months  []MonthTotal `json:"months"`
 	// Value is the monthly fees agreed, if every one of them can be seen.
 	Value *billing.Pence `json:"monthlyValuePence,omitempty"`
+	// ToClose is how many agreements have a finished month to close. It is
+	// only counted across every client.
+	ToClose int `json:"toClose"`
 }
 
 // Dashboard sums up a team's clients. A nil team means every client, which
@@ -265,6 +268,15 @@ func (a *App) Dashboard(ctx context.Context, u User, team *int64) (Dashboard, er
 	f, err := a.figures(ctx, r, clients)
 	if err != nil {
 		return d, err
+	}
+	if team == nil {
+		for _, list := range f.ledgers {
+			for _, l := range list {
+				if _, ready := l.closable(a.today()); ready {
+					d.ToClose++
+				}
+			}
+		}
 	}
 	money := true
 	var value billing.Pence

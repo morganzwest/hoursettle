@@ -55,6 +55,12 @@ function openProject(p?: Project) {
   projecting.value = true
 }
 
+const details = computed(() =>
+  [
+    c.value!.contactName, c.value!.contactEmail, c.value!.reference && `Reference ${c.value!.reference}`,
+    c.value!.paymentDays !== null && c.value!.invoices && `${c.value!.paymentDays} days to pay`,
+  ].filter(Boolean).join(' · ') || 'No contact yet',
+)
 const { run, error: teamError } = useAction()
 async function change(action: () => Promise<unknown>) {
   if (await run(action)) await reload()
@@ -66,12 +72,9 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
 </script>
 
 <template>
-  <ErrorNote :message="error" />
-  <template v-if="c">
-    <PageHeader :title="c.name">
-      <template #description>{{ [c.contactName, c.contactEmail].filter(Boolean).join(', ') || 'No contact yet' }}</template>
-      <ClientFlags :flags="c.flags" class="mr-1" />
-      <Badge v-if="!c.active" variant="secondary">Archived</Badge>
+  <PageHeader :title="c?.name ?? 'Client'" :trail="[['/clients', 'Clients']]">
+    <template v-if="c" #badges><Badge v-if="!c.active" variant="secondary">Archived</Badge><ClientFlags :flags="c.flags" class="max-sm:hidden" /></template>
+    <template v-if="c" #default>
       <template v-if="billing">
         <Button variant="outline" @click="editing = true"><PencilIcon />Edit</Button>
         <DropdownMenu v-if="c.active">
@@ -86,26 +89,29 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
           </DropdownMenuContent>
         </DropdownMenu>
       </template>
-    </PageHeader>
-
+    </template>
+  </PageHeader>
+  <ErrorNote :message="error" />
+  <template v-if="c">
     <Tabs v-model="tab">
-      <div class="mb-3 max-w-full overflow-x-auto">
+      <div class="mb-1 flex max-w-full flex-wrap items-center justify-between gap-x-6 gap-y-2 overflow-x-auto">
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="retainers">Retainers <span class="text-muted-foreground">{{ retainers.length }}</span></TabsTrigger>
           <TabsTrigger value="projects">Projects <span class="text-muted-foreground">{{ c.projectList.length }}</span></TabsTrigger>
           <TabsTrigger v-if="c.invoices" value="invoices">Invoices <span class="text-muted-foreground">{{ c.invoices.length }}</span></TabsTrigger>
         </TabsList>
+        <p class="text-sm text-muted-foreground">{{ details }}</p>
       </div>
 
-      <TabsContent value="overview" class="grid items-start gap-4 lg:grid-cols-3">
-        <div class="space-y-4 lg:col-span-2">
+      <TabsContent value="overview" class="grid items-start gap-3 lg:grid-cols-3">
+        <div class="space-y-3 lg:col-span-2">
           <Card>
-            <CardHeader><CardTitle>Hours now</CardTitle><CardDescription>Against what is agreed</CardDescription></CardHeader>
+            <CardHeader><CardTitle>Hours now</CardTitle></CardHeader>
             <CardContent>
-              <ul v-if="current.length" class="space-y-5">
+              <ul v-if="current.length" class="space-y-3">
                 <li v-for="a in current" :key="a.id">
-                  <p class="mb-1.5 flex flex-wrap justify-between gap-x-3">
+                  <p class="flex flex-wrap justify-between gap-x-3">
                     <span class="font-medium">{{ a.name }}</span>
                     <span class="text-muted-foreground">{{ a.balance?.last ? `To the end of ${monthName(a.balance.last)}` : describeKind(a) }}</span>
                   </p>
@@ -115,7 +121,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <p v-else class="text-muted-foreground">No retainer is in force.</p>
             </CardContent>
           </Card>
-          <div class="grid gap-4" :class="{ 'sm:grid-cols-2': c.monthlyValuePence !== undefined }">
+          <div class="grid gap-3" :class="{ 'sm:grid-cols-2': c.monthlyValuePence !== undefined }">
             <Card>
               <CardHeader><CardTitle>Hours worked</CardTitle></CardHeader>
               <CardContent><MonthChart label="Hours worked each month" :points="c.months.map((m) => ({ month: m.month, value: m.usedMinutes }))" :format="short" /></CardContent>
@@ -126,7 +132,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
             </Card>
           </div>
         </div>
-        <div class="space-y-4">
+        <div class="space-y-3">
           <Card>
             <CardHeader>
               <CardTitle class="self-center">Looked after by</CardTitle>
@@ -138,7 +144,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               </CardAction>
             </CardHeader>
             <CardContent>
-              <ul v-if="c.teams.length" class="space-y-3">
+              <ul v-if="c.teams.length" class="space-y-2">
                 <li v-for="t in c.teams" :key="t.teamId" class="flex items-center gap-2">
                   <div class="min-w-0 flex-1">
                     <p class="font-medium">{{ t.name }}</p>
@@ -154,7 +160,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
           <Card>
             <CardHeader><CardTitle>Latest work</CardTitle></CardHeader>
             <CardContent>
-              <ul v-if="c.work.length" class="space-y-3">
+              <ul v-if="c.work.length" class="space-y-2">
                 <li v-for="w in c.work" :key="w.id" class="flex justify-between gap-3">
                   <div class="min-w-0"><p class="truncate">{{ w.description }}</p><p class="truncate text-xs text-muted-foreground">{{ w.userName }}, {{ w.projectName }}</p></div>
                   <div class="text-right whitespace-nowrap"><p>{{ clock(w.minutes) }}</p><p class="text-xs text-muted-foreground">{{ shortDate(w.workedOn) }}</p></div>
@@ -170,14 +176,14 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
         <EmptyState v-if="!retainers.length" title="No retainers yet" description="A retainer is what you have agreed with them: hours each month, a fee, or an hourly rate.">
           <Button v-if="billing" @click="agreeing = true"><PlusIcon />Add retainer</Button>
         </EmptyState>
-        <div v-else class="grid gap-4 md:grid-cols-2">
+        <div v-else class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
           <Card v-for="a in retainers" :key="a.id" :class="{ 'opacity-60': !a.inForce }">
             <CardHeader>
               <CardTitle>{{ a.name }}</CardTitle>
               <CardDescription>{{ describeKind(a) }}</CardDescription>
               <CardAction v-if="c.monthlyValuePence !== undefined"><Button variant="outline" size="sm" as-child><RouterLink :to="`/agreements/${a.id}`" :aria-label="`Open ${a.name}`">Open</RouterLink></Button></CardAction>
             </CardHeader>
-            <CardContent class="mt-auto space-y-3">
+            <CardContent class="mt-auto space-y-2">
               <HoursBar v-if="a.balance" :used="a.balance.usedMinutes" :allowed="a.balance.allowedMinutes" />
               <p class="flex justify-between text-muted-foreground"><span>{{ period(a) }}</span><span v-if="a.overageRatePence !== undefined" class="text-foreground">{{ price(a) }}</span></p>
             </CardContent>
@@ -195,15 +201,15 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Billing</TableHead><TableHead class="max-sm:hidden">Progress</TableHead><TableHead><span class="sr-only">Actions</span></TableHead></TableRow></TableHeader>
               <TableBody>
                 <TableRow v-for="p in c.projectList" :key="p.id" :class="{ 'opacity-60': !p.active }">
-                  <TableCell class="py-3"><span class="font-medium">{{ p.name }}</span><Badge v-if="!p.active" variant="secondary" class="ml-2">Archived</Badge></TableCell>
+                  <TableCell><span class="font-medium">{{ p.name }}</span><Badge v-if="!p.active" variant="secondary" class="ml-2">Archived</Badge></TableCell>
                   <TableCell>
                     <template v-if="agreementOf(p)?.kind === 'fixed'">Fixed price{{ agreementOf(p)!.fixedFeePence == null ? '' : `, ${money(agreementOf(p)!.fixedFeePence!)}` }}</template>
                     <template v-else>{{ p.agreementName || 'Not billable' }}</template>
                   </TableCell>
                   <TableCell class="w-56 max-sm:hidden"><HoursBar v-if="agreementOf(p)?.kind === 'fixed' && agreementOf(p)!.balance" :used="agreementOf(p)!.balance!.usedMinutes" :allowed="agreementOf(p)!.balance!.allowedMinutes" compact /></TableCell>
                   <TableCell class="text-right">
-                    <Button v-if="agreementOf(p)?.kind === 'fixed' && c.monthlyValuePence !== undefined" variant="ghost" size="sm" as-child><RouterLink :to="`/agreements/${p.agreementId}`">Price</RouterLink></Button>
-                    <Button v-if="billing" variant="ghost" size="sm" :aria-label="`Edit ${p.name}`" @click="openProject(p)">Edit</Button>
+                    <Button v-if="agreementOf(p)?.kind === 'fixed' && c.monthlyValuePence !== undefined" variant="ghost" size="xs" as-child><RouterLink :to="`/agreements/${p.agreementId}`">Price</RouterLink></Button>
+                    <Button v-if="billing" variant="ghost" size="xs" :aria-label="`Edit ${p.name}`" @click="openProject(p)">Edit</Button>
                   </TableCell>
                 </TableRow>
               </TableBody>

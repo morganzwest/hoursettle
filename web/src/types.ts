@@ -95,9 +95,11 @@ export interface AuthPanel extends AuthSettings {
 export interface Settings {
   companyName: string
   address: string
+  companyNumber: string
   paymentDetails: string
   paymentDays: number
   taxLabel: string
+  taxNumber: string
   taxRateBasisPoints: number
   nextInvoice: number
 }
@@ -109,6 +111,10 @@ export interface Client {
   contactEmail: string
   address: string
   active: boolean
+  /** Their purchase order or account number, for invoices. */
+  reference: string
+  /** Null means the company's usual. */
+  paymentDays: number | null
 }
 
 export interface ClientTeam {
@@ -143,6 +149,8 @@ export interface Dashboard {
   clients: ClientCard[]
   months: MonthTotal[]
   monthlyValuePence?: number
+  /** Agreements with a finished month to close, across every client. */
+  toClose: number
 }
 
 export interface ClientAgreement {
@@ -298,7 +306,12 @@ export interface InvoiceSummary extends InvoiceRef {
   month: string | null
   issuedOn: string | null
   dueOn: string | null
+  paidOn: string | null
   overdue: boolean
+  reference: string
+  subtotalPence: number
+  taxRateBasisPoints: number
+  taxPence: number
   totalPence: number
 }
 
@@ -318,13 +331,17 @@ export interface Invoice extends InvoiceRef {
   month: string | null
   issuedOn: string | null
   dueOn: string | null
+  paidOn: string | null
   overdue: boolean
   sellerName: string
   sellerAddress: string
+  companyNumber: string
+  taxNumber: string
   paymentDetails: string
   buyerName: string
   buyerContact: string
   buyerAddress: string
+  reference: string
   lines: { description: string; amountPence: number }[]
   subtotalPence: number
   taxLabel: string
@@ -332,4 +349,29 @@ export interface Invoice extends InvoiceRef {
   taxPence: number
   totalPence: number
   statement: Statement | null
+}
+
+export interface ReportRow {
+  name: string
+  detail: string
+  totalMinutes: number
+  billableMinutes: number
+}
+
+export interface TimeReport {
+  count: number
+  totalMinutes: number
+  billableMinutes: number
+  clients: ReportRow[]
+  projects: ReportRow[]
+  people: ReportRow[]
+  /** The latest ones. The CSV has them all. */
+  entries: TimeEntry[]
+}
+
+export type Area = 'billing' | 'clients' | 'time' | 'people' | 'access' | 'company'
+
+export interface Activity {
+  events: { id: number; at: string; actor: string; area: Area; summary: string }[]
+  more: boolean
 }

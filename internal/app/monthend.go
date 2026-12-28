@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -205,6 +206,13 @@ func (a *App) CloseMonth(ctx context.Context, u User, agreementID int64, in Clos
 			}
 			lines = append(lines, InvoiceLine{what + ", at " + formatPence(w.Rate) + " an hour", amount})
 		}
+		summary := fmt.Sprintf("Closed %s for %s", formatMonth(in.Month), l)
+		if in.Waive > 0 {
+			summary += fmt.Sprintf(", waiving %s: %s", formatMinutes(in.Waive), in.Reason)
+		}
+		if err := a.record(ctx, q, AreaBilling, "%s", summary); err != nil {
+			return err
+		}
 		if len(lines) == 0 {
 			return nil
 		}
@@ -270,7 +278,10 @@ func (a *App) ReopenMonth(ctx context.Context, agreementID int64) error {
 				return err
 			}
 		}
-		return q.DeletePeriod(ctx, store.DeletePeriodParams{AgreementID: agreementID, Month: month})
+		if err := q.DeletePeriod(ctx, store.DeletePeriodParams{AgreementID: agreementID, Month: month}); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaBilling, "Reopened %s for %s", formatMonth(*l.lastClosed), l)
 	})
 }
 

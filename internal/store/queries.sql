@@ -8,7 +8,13 @@ INSERT INTO settings (company_name) VALUES ($1);
 
 -- name: UpdateSettings :exec
 UPDATE settings SET company_name = $1, address = $2, payment_details = $3, payment_days = $4,
-    tax_label = $5, tax_rate_bp = $6;
+    tax_label = $5, tax_rate_bp = $6, company_number = $7, tax_number = $8, next_invoice = $9;
+
+-- name: LockSettings :one
+SELECT * FROM settings FOR UPDATE;
+
+-- name: LastInvoiceNumber :one
+SELECT coalesce(max(number), 0)::integer AS number FROM invoices;
 
 -- name: TakeInvoiceNumber :one
 UPDATE settings SET next_invoice = next_invoice + 1 RETURNING (next_invoice - 1)::integer AS number;
@@ -69,8 +75,8 @@ WHERE l.user_id IS NULL AND l.expires_at > $1 ORDER BY lower(l.email);
 -- name: TakeInviteFor :one
 DELETE FROM links WHERE user_id IS NULL AND lower(email) = lower($1) AND expires_at > $2 RETURNING *;
 
--- name: DeleteInvite :execrows
-DELETE FROM links WHERE id = $1 AND user_id IS NULL;
+-- name: DeleteInvite :one
+DELETE FROM links WHERE id = $1 AND user_id IS NULL RETURNING email;
 
 -- name: DeleteLinksFor :exec
 DELETE FROM links WHERE lower(email) = lower($1);
@@ -86,17 +92,24 @@ ORDER BY active DESC, lower(name);
 SELECT * FROM clients WHERE id = $1;
 
 -- name: CreateClient :one
-INSERT INTO clients (name, contact_name, contact_email, address) VALUES ($1, $2, $3, $4) RETURNING *;
+INSERT INTO clients (name, contact_name, contact_email, address, reference, payment_days)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id;
 
--- name: UpdateClient :execrows
-UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $5, active = $6 WHERE id = $1;
+-- name: LockClient :one
+SELECT * FROM clients WHERE id = $1 FOR UPDATE;
+
+-- name: UpdateClient :exec
+UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $5, active = $6, reference = $7,
+    payment_days = $8
+WHERE id = $1;
 
 -- Agreements
 
 -- name: ListAgreements :many
 SELECT sqlc.embed(a), c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
-WHERE sqlc.narg(client_ids)::bigint[] IS NULL OR a.client_id = ANY(sqlc.narg(client_ids)::bigint[])
+WHERE (sqlc.narg(client_ids)::bigint[] IS NULL OR a.client_id = ANY(sqlc.narg(client_ids)::bigint[]))
+  AND (sqlc.narg(ids)::bigint[] IS NULL OR a.id = ANY(sqlc.narg(ids)::bigint[]))
 ORDER BY lower(c.name), a.start_date, a.id;
 
 -- name: GetAgreement :one
@@ -116,7 +129,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id;
 UPDATE agreements SET end_date = $2 WHERE id = $1;
 
 -- name: ListTerms :many
-SELECT * FROM agreement_terms WHERE agreement_id = $1 ORDER BY from_date;
+SELECT * FROM agreement_terms WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY agreement_id, from_date;
 
 -- name: PutTerms :exec
 INSERT INTO agreement_terms (agreement_id, from_date, monthly_fee_pence, allowance_minutes, overage_rate_pence)
@@ -125,7 +138,7 @@ ON CONFLICT (agreement_id, from_date) DO UPDATE SET monthly_fee_pence = excluded
     allowance_minutes = excluded.allowance_minutes, overage_rate_pence = excluded.overage_rate_pence;
 
 -- name: ListOverrides :many
-SELECT * FROM allowance_overrides WHERE agreement_id = $1 ORDER BY month;
+SELECT * FROM allowance_overrides WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]);
 
 -- name: PutOverride :exec
 INSERT INTO allowance_overrides (agreement_id, month, minutes) VALUES ($1, $2, $3)
@@ -135,8 +148,8 @@ ON CONFLICT (agreement_id, month) DO UPDATE SET minutes = excluded.minutes;
 DELETE FROM allowance_overrides WHERE agreement_id = $1 AND month = $2;
 
 -- name: UsedByMonth :many
-SELECT counts_in, sum(minutes)::bigint AS minutes
-FROM time_entries WHERE agreement_id = $1 GROUP BY counts_in;
+SELECT agreement_id::bigint AS agreement_id, counts_in, sum(minutes)::bigint AS minutes
+FROM time_entries WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) GROUP BY agreement_id, counts_in;
 
 -- name: LastWorkedOn :one
 SELECT max(worked_on)::date AS worked_on FROM time_entries WHERE agreement_id = $1 HAVING count(*) > 0;
@@ -184,6 +197,9 @@ JOIN projects p ON p.id = t.project_id
 LEFT JOIN clients c ON c.id = p.client_id
 WHERE t.worked_on BETWEEN sqlc.arg(from_date) AND sqlc.arg(to_date)
   AND (sqlc.narg(user_id)::bigint IS NULL OR t.user_id = sqlc.narg(user_id))
+  AND (sqlc.narg(project_id)::bigint IS NULL OR t.project_id = sqlc.narg(project_id))
+  AND (sqlc.narg(client_id)::bigint IS NULL OR p.client_id = sqlc.narg(client_id))
+  AND (sqlc.narg(billable)::boolean IS NULL OR (t.agreement_id IS NOT NULL) = sqlc.narg(billable))
 ORDER BY t.worked_on DESC, t.id DESC;
 
 -- name: ListTimeForMonth :many
@@ -211,8 +227,9 @@ DELETE FROM time_entries WHERE id = $1;
 
 -- Month end
 
--- name: LastClosedMonth :one
-SELECT month FROM periods WHERE agreement_id = $1 ORDER BY month DESC LIMIT 1;
+-- name: LastClosedMonths :many
+SELECT agreement_id, max(month)::date AS month FROM periods
+WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) GROUP BY agreement_id;
 
 -- name: CreatePeriod :exec
 INSERT INTO periods (agreement_id, month, fee_pence, allowed_minutes, used_minutes, balance_minutes, closed_by)
@@ -233,15 +250,16 @@ SELECT * FROM settlements WHERE agreement_id = $1 ORDER BY month;
 
 -- name: CreateInvoice :one
 INSERT INTO invoices (client_id, agreement_id, month, seller_name, seller_address, payment_details,
-    buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id;
+    buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, seller_company_number,
+    seller_tax_number, buyer_reference)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id;
 
 -- name: CreateInvoiceLine :exec
 INSERT INTO invoice_lines (invoice_id, position, description, amount_pence) VALUES ($1, $2, $3, $4);
 
 -- name: ListInvoices :many
-SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.tax_rate_bp, i.buyer_name,
-    a.name AS agreement_name,
+SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
+    i.buyer_name, i.buyer_reference, a.name AS agreement_name,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i JOIN agreements a ON a.id = i.agreement_id
 ORDER BY i.number DESC NULLS FIRST, i.id DESC;
@@ -262,11 +280,11 @@ WHERE agreement_id = $1 AND month IS NOT DISTINCT FROM sqlc.narg(month)::date AN
 -- name: IssueInvoice :exec
 UPDATE invoices SET status = 'issued', number = $2, issued_on = $3, due_on = $4, seller_name = $5,
     seller_address = $6, payment_details = $7, buyer_name = $8, buyer_contact = $9, buyer_address = $10,
-    tax_label = $11, tax_rate_bp = $12
+    tax_label = $11, tax_rate_bp = $12, seller_company_number = $13, seller_tax_number = $14, buyer_reference = $15
 WHERE id = $1;
 
 -- name: SetInvoiceStatus :exec
-UPDATE invoices SET status = $2 WHERE id = $1;
+UPDATE invoices SET status = $2, paid_on = $3 WHERE id = $1;
 
 -- name: DeleteInvoice :exec
 DELETE FROM invoices WHERE id = $1;
@@ -275,8 +293,8 @@ DELETE FROM invoices WHERE id = $1;
 DELETE FROM agreements WHERE id = $1;
 
 -- name: ListClientInvoices :many
-SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.tax_rate_bp, i.buyer_name,
-    a.name AS agreement_name,
+SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
+    i.buyer_name, i.buyer_reference, a.name AS agreement_name,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i JOIN agreements a ON a.id = i.agreement_id
 WHERE i.client_id = $1
@@ -508,3 +526,14 @@ ON CONFLICT DO NOTHING;
 
 -- name: ListLinkedTeams :many
 SELECT DISTINCT team_id::bigint AS team_id FROM scim_groups WHERE team_id IS NOT NULL;
+
+-- Activity
+
+-- name: AddEvent :exec
+INSERT INTO events (at, actor_id, actor, area, summary) VALUES ($1, $2, $3, $4, $5);
+
+-- name: ListEvents :many
+SELECT * FROM events
+WHERE (sqlc.narg(before)::bigint IS NULL OR id < sqlc.narg(before))
+  AND (sqlc.narg(area)::text IS NULL OR area = sqlc.narg(area))
+ORDER BY id DESC LIMIT sqlc.arg(most);

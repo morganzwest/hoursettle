@@ -98,8 +98,10 @@ func (a *App) SaveTeam(ctx context.Context, id int64, in TeamInput) (int64, erro
 	if in.Kind != Sales && in.Kind != Success {
 		return 0, invalid("Choose sales or customer success.")
 	}
+	summary := "Changed the team %s"
 	err := a.tx(ctx, func(q *store.Queries) error {
 		if id == 0 {
+			summary = "Added the team %s"
 			var err error
 			if id, err = q.CreateTeam(ctx, store.CreateTeamParams{Name: in.Name, Kind: in.Kind, SeesMoney: in.SeesMoney}); err != nil {
 				return taken(err, teamTaken)
@@ -142,18 +144,26 @@ func (a *App) SaveTeam(ctx context.Context, id int64, in TeamInput) (int64, erro
 		if slices.Contains(synced, id) && len(keep) < len(on) {
 			return conflict("Your identity provider decides who is on this team. Remove people from its group instead.")
 		}
-		return q.RemoveTeamMembersExcept(ctx, store.RemoveTeamMembersExceptParams{TeamID: id, Keep: keep})
+		if err := q.RemoveTeamMembersExcept(ctx, store.RemoveTeamMembersExceptParams{TeamID: id, Keep: keep}); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaClients, summary, in.Name)
 	})
 	return id, err
 }
 
 // DeleteTeam removes a team. Its people and clients stay.
 func (a *App) DeleteTeam(ctx context.Context, id int64) error {
-	n, err := a.q.DeleteTeam(ctx, id)
-	if err == nil && n == 0 {
-		err = &Error{NotFound, "That team does not exist."}
-	}
-	return err
+	return a.tx(ctx, func(q *store.Queries) error {
+		team, err := q.GetTeam(ctx, id)
+		if err != nil {
+			return missing(err, "team")
+		}
+		if _, err := q.DeleteTeam(ctx, id); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaClients, "Deleted the team %s", team.Name)
+	})
 }
 
 const ownerOffTeam = "Choose someone who is on that team."
@@ -168,36 +178,60 @@ func (a *App) AssignClient(ctx context.Context, u User, client, team int64, owne
 	if !u.Can(ScopeBilling) && !u.leads(team) {
 		return &Error{Forbidden, "Only a team's lead or a manager can choose who looks after a client."}
 	}
-	if owner != nil {
-		members, err := a.q.ListTeamMembers(ctx)
+	return a.tx(ctx, func(q *store.Queries) error {
+		row, err := q.GetTeam(ctx, team)
+		if err != nil {
+			return missing(err, "team")
+		}
+		c, err := q.GetClient(ctx, client)
+		if err != nil {
+			return missing(err, "client")
+		}
+		keeper := ""
+		if owner != nil {
+			members, err := q.ListTeamMembers(ctx)
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(members, func(m store.ListTeamMembersRow) bool { return m.TeamID == team && m.UserID == *owner && m.Active })
+			if i < 0 {
+				return invalid(ownerOffTeam)
+			}
+			keeper = ", looked after by " + members[i].Name
+		}
+		if u.Can(ScopeBilling) {
+			err = q.PutClientTeam(ctx, store.PutClientTeamParams{ClientID: client, TeamID: team, OwnerID: owner})
+		} else {
+			var n int64
+			n, err = q.SetClientOwner(ctx, store.SetClientOwnerParams{ClientID: client, TeamID: team, OwnerID: owner})
+			if err == nil && n == 0 {
+				err = errNoClient
+			}
+		}
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(members, func(m store.ListTeamMembersRow) bool { return m.TeamID == team && m.UserID == *owner && m.Active }) {
-			return invalid(ownerOffTeam)
-		}
-	}
-	if u.Can(ScopeBilling) {
-		if _, err := a.q.GetTeam(ctx, team); err != nil {
-			return missing(err, "team")
-		}
-		if _, err := a.q.GetClient(ctx, client); err != nil {
-			return missing(err, "client")
-		}
-		return a.q.PutClientTeam(ctx, store.PutClientTeamParams{ClientID: client, TeamID: team, OwnerID: owner})
-	}
-	n, err := a.q.SetClientOwner(ctx, store.SetClientOwnerParams{ClientID: client, TeamID: team, OwnerID: owner})
-	if err == nil && n == 0 {
-		err = errNoClient
-	}
-	return err
+		return a.record(ctx, q, AreaClients, "Gave %s to the team %s%s", c.Name, row.Name, keeper)
+	})
 }
 
 // UnassignClient takes a client away from a team.
 func (a *App) UnassignClient(ctx context.Context, client, team int64) error {
-	n, err := a.q.DeleteClientTeam(ctx, store.DeleteClientTeamParams{ClientID: client, TeamID: team})
-	if err == nil && n == 0 {
-		err = &Error{NotFound, "That team does not look after this client."}
-	}
-	return err
+	return a.tx(ctx, func(q *store.Queries) error {
+		n, err := q.DeleteClientTeam(ctx, store.DeleteClientTeamParams{ClientID: client, TeamID: team})
+		if err != nil {
+			return err
+		} else if n == 0 {
+			return &Error{NotFound, "That team does not look after this client."}
+		}
+		row, err := q.GetTeam(ctx, team)
+		if err != nil {
+			return err
+		}
+		c, err := q.GetClient(ctx, client)
+		if err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaClients, "Took %s from the team %s", c.Name, row.Name)
+	})
 }

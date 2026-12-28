@@ -2,6 +2,7 @@
 //
 // "hoursettle demo" fills an empty database with sample data first.
 // "hoursettle unlock <email>" lets a locked-out admin back in.
+// "hoursettle healthcheck" asks a running server whether it is well.
 package main
 
 import (
@@ -10,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +44,15 @@ func main() {
 func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	listen := cmp.Or(os.Getenv("HOURSETTLE_ADDR"), "localhost:8080")
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		return checkHealth(ctx, listen)
+	}
+	proxy, err := strconv.ParseBool(cmp.Or(os.Getenv("HOURSETTLE_PROXY"), "false"))
+	if err != nil {
+		return errors.New("set HOURSETTLE_PROXY to true or false")
+	}
 
 	url := os.Getenv("HOURSETTLE_DATABASE_URL")
 	if url == "" {
@@ -88,12 +100,15 @@ func run(log *slog.Logger) error {
 	sessions.Store = store
 	sessions.Lifetime = 14 * 24 * time.Hour
 	sessions.Cookie.Name = "hoursettle"
+	https := strings.HasPrefix(address, "https://")
 	// Browsers send a secure cookie only over HTTPS.
-	sessions.Cookie.Secure = strings.HasPrefix(address, "https://")
+	sessions.Cookie.Secure = https
 
 	server := &http.Server{
-		Addr:              cmp.Or(os.Getenv("HOURSETTLE_ADDR"), "localhost:8080"),
-		Handler:           httpapi.New(httpapi.Config{App: hoursettle, Sessions: sessions, Log: log, Web: web.Files}),
+		Addr: listen,
+		Handler: httpapi.New(httpapi.Config{
+			App: hoursettle, Sessions: sessions, Log: log, Web: web.Files, HTTPS: https, BehindProxy: proxy,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -116,6 +131,29 @@ func run(log *slog.Logger) error {
 	}
 	if err := <-failed; !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	return nil
+}
+
+// checkHealth asks the server listening on this machine whether it is well.
+func checkHealth(ctx context.Context, listen string) error {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("check HOURSETTLE_ADDR: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("localhost", port)+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("the server answered %s", res.Status)
 	}
 	return nil
 }

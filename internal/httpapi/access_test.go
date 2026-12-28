@@ -37,10 +37,10 @@ var scopes = map[string][]string{
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
 		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "POST /api/agreements/{id}/close",
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
-		"GET /api/month-end", "GET /api/invoices", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
+		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
 	},
 	"admin": {
-		"GET /api/settings", "PUT /api/settings", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
+		"GET /api/settings", "PUT /api/settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
 	},

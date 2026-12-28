@@ -26,6 +26,31 @@ func (q *Queries) AcceptCode(ctx context.Context, arg AcceptCodeParams) error {
 	return err
 }
 
+const addEvent = `-- name: AddEvent :exec
+
+INSERT INTO events (at, actor_id, actor, area, summary) VALUES ($1, $2, $3, $4, $5)
+`
+
+type AddEventParams struct {
+	At      time.Time
+	ActorID *int64
+	Actor   string
+	Area    string
+	Summary string
+}
+
+// Activity
+func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
+	_, err := q.db.Exec(ctx, addEvent,
+		arg.At,
+		arg.ActorID,
+		arg.Actor,
+		arg.Area,
+		arg.Summary,
+	)
+	return err
+}
+
 const addProjectMembers = `-- name: AddProjectMembers :exec
 INSERT INTO project_members (project_id, user_id)
 SELECT $1, id FROM users WHERE id = ANY($2::bigint[])
@@ -230,7 +255,8 @@ func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams
 }
 
 const createClient = `-- name: CreateClient :one
-INSERT INTO clients (name, contact_name, contact_email, address) VALUES ($1, $2, $3, $4) RETURNING id, name, contact_name, contact_email, address, active
+INSERT INTO clients (name, contact_name, contact_email, address, reference, payment_days)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
 `
 
 type CreateClientParams struct {
@@ -238,25 +264,22 @@ type CreateClientParams struct {
 	ContactName  string
 	ContactEmail string
 	Address      string
+	Reference    string
+	PaymentDays  *int32
 }
 
-func (q *Queries) CreateClient(ctx context.Context, arg CreateClientParams) (Client, error) {
+func (q *Queries) CreateClient(ctx context.Context, arg CreateClientParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createClient,
 		arg.Name,
 		arg.ContactName,
 		arg.ContactEmail,
 		arg.Address,
+		arg.Reference,
+		arg.PaymentDays,
 	)
-	var i Client
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.ContactName,
-		&i.ContactEmail,
-		&i.Address,
-		&i.Active,
-	)
-	return i, err
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const createIdentity = `-- name: CreateIdentity :exec
@@ -283,23 +306,27 @@ func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) 
 const createInvoice = `-- name: CreateInvoice :one
 
 INSERT INTO invoices (client_id, agreement_id, month, seller_name, seller_address, payment_details,
-    buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id
+    buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, seller_company_number,
+    seller_tax_number, buyer_reference)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id
 `
 
 type CreateInvoiceParams struct {
-	ClientID       int64
-	AgreementID    int64
-	Month          *time.Time
-	SellerName     string
-	SellerAddress  string
-	PaymentDetails string
-	BuyerName      string
-	BuyerContact   string
-	BuyerAddress   string
-	TaxLabel       string
-	TaxRateBp      int32
-	Statement      []byte
+	ClientID            int64
+	AgreementID         int64
+	Month               *time.Time
+	SellerName          string
+	SellerAddress       string
+	PaymentDetails      string
+	BuyerName           string
+	BuyerContact        string
+	BuyerAddress        string
+	TaxLabel            string
+	TaxRateBp           int32
+	Statement           []byte
+	SellerCompanyNumber string
+	SellerTaxNumber     string
+	BuyerReference      string
 }
 
 // Invoices
@@ -317,6 +344,9 @@ func (q *Queries) CreateInvoice(ctx context.Context, arg CreateInvoiceParams) (i
 		arg.TaxLabel,
 		arg.TaxRateBp,
 		arg.Statement,
+		arg.SellerCompanyNumber,
+		arg.SellerTaxNumber,
+		arg.BuyerReference,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -635,16 +665,15 @@ func (q *Queries) DeleteClientTeam(ctx context.Context, arg DeleteClientTeamPara
 	return result.RowsAffected(), nil
 }
 
-const deleteInvite = `-- name: DeleteInvite :execrows
-DELETE FROM links WHERE id = $1 AND user_id IS NULL
+const deleteInvite = `-- name: DeleteInvite :one
+DELETE FROM links WHERE id = $1 AND user_id IS NULL RETURNING email
 `
 
-func (q *Queries) DeleteInvite(ctx context.Context, id int64) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteInvite, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) DeleteInvite(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRow(ctx, deleteInvite, id)
+	var email string
+	err := row.Scan(&email)
+	return email, err
 }
 
 const deleteInvoice = `-- name: DeleteInvoice :exec
@@ -852,7 +881,7 @@ func (q *Queries) GetAuthenticator(ctx context.Context, userID int64) (Authentic
 }
 
 const getClient = `-- name: GetClient :one
-SELECT id, name, contact_name, contact_email, address, active FROM clients WHERE id = $1
+SELECT id, name, contact_name, contact_email, address, active, reference, payment_days FROM clients WHERE id = $1
 `
 
 func (q *Queries) GetClient(ctx context.Context, id int64) (Client, error) {
@@ -865,6 +894,8 @@ func (q *Queries) GetClient(ctx context.Context, id int64) (Client, error) {
 		&i.ContactEmail,
 		&i.Address,
 		&i.Active,
+		&i.Reference,
+		&i.PaymentDays,
 	)
 	return i, err
 }
@@ -887,7 +918,7 @@ func (q *Queries) GetIdentity(ctx context.Context, arg GetIdentityParams) (int64
 }
 
 const getInvoice = `-- name: GetInvoice :one
-SELECT id, client_id, agreement_id, month, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, created_at FROM invoices WHERE id = $1
+SELECT id, client_id, agreement_id, month, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on FROM invoices WHERE id = $1
 `
 
 func (q *Queries) GetInvoice(ctx context.Context, id int64) (Invoice, error) {
@@ -912,6 +943,10 @@ func (q *Queries) GetInvoice(ctx context.Context, id int64) (Invoice, error) {
 		&i.TaxRateBp,
 		&i.Statement,
 		&i.CreatedAt,
+		&i.SellerCompanyNumber,
+		&i.SellerTaxNumber,
+		&i.BuyerReference,
+		&i.PaidOn,
 	)
 	return i, err
 }
@@ -941,7 +976,7 @@ func (q *Queries) GetLink(ctx context.Context, arg GetLinkParams) (Link, error) 
 }
 
 const getLiveInvoice = `-- name: GetLiveInvoice :one
-SELECT id, client_id, agreement_id, month, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, created_at FROM invoices
+SELECT id, client_id, agreement_id, month, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on FROM invoices
 WHERE agreement_id = $1 AND month IS NOT DISTINCT FROM $2::date AND status <> 'void'
 `
 
@@ -972,6 +1007,10 @@ func (q *Queries) GetLiveInvoice(ctx context.Context, arg GetLiveInvoiceParams) 
 		&i.TaxRateBp,
 		&i.Statement,
 		&i.CreatedAt,
+		&i.SellerCompanyNumber,
+		&i.SellerTaxNumber,
+		&i.BuyerReference,
+		&i.PaidOn,
 	)
 	return i, err
 }
@@ -1016,7 +1055,7 @@ func (q *Queries) GetSAMLRequest(ctx context.Context, arg GetSAMLRequestParams) 
 
 const getSettings = `-- name: GetSettings :one
 
-SELECT only_row, company_name, address, payment_details, payment_days, tax_label, tax_rate_bp, next_invoice FROM settings
+SELECT only_row, company_name, address, payment_details, payment_days, tax_label, tax_rate_bp, next_invoice, company_number, tax_number FROM settings
 `
 
 // Settings
@@ -1032,6 +1071,8 @@ func (q *Queries) GetSettings(ctx context.Context) (Setting, error) {
 		&i.TaxLabel,
 		&i.TaxRateBp,
 		&i.NextInvoice,
+		&i.CompanyNumber,
+		&i.TaxNumber,
 	)
 	return i, err
 }
@@ -1199,23 +1240,26 @@ func (q *Queries) IsProjectMember(ctx context.Context, arg IsProjectMemberParams
 const issueInvoice = `-- name: IssueInvoice :exec
 UPDATE invoices SET status = 'issued', number = $2, issued_on = $3, due_on = $4, seller_name = $5,
     seller_address = $6, payment_details = $7, buyer_name = $8, buyer_contact = $9, buyer_address = $10,
-    tax_label = $11, tax_rate_bp = $12
+    tax_label = $11, tax_rate_bp = $12, seller_company_number = $13, seller_tax_number = $14, buyer_reference = $15
 WHERE id = $1
 `
 
 type IssueInvoiceParams struct {
-	ID             int64
-	Number         *int32
-	IssuedOn       *time.Time
-	DueOn          *time.Time
-	SellerName     string
-	SellerAddress  string
-	PaymentDetails string
-	BuyerName      string
-	BuyerContact   string
-	BuyerAddress   string
-	TaxLabel       string
-	TaxRateBp      int32
+	ID                  int64
+	Number              *int32
+	IssuedOn            *time.Time
+	DueOn               *time.Time
+	SellerName          string
+	SellerAddress       string
+	PaymentDetails      string
+	BuyerName           string
+	BuyerContact        string
+	BuyerAddress        string
+	TaxLabel            string
+	TaxRateBp           int32
+	SellerCompanyNumber string
+	SellerTaxNumber     string
+	BuyerReference      string
 }
 
 func (q *Queries) IssueInvoice(ctx context.Context, arg IssueInvoiceParams) error {
@@ -1232,21 +1276,54 @@ func (q *Queries) IssueInvoice(ctx context.Context, arg IssueInvoiceParams) erro
 		arg.BuyerAddress,
 		arg.TaxLabel,
 		arg.TaxRateBp,
+		arg.SellerCompanyNumber,
+		arg.SellerTaxNumber,
+		arg.BuyerReference,
 	)
 	return err
 }
 
-const lastClosedMonth = `-- name: LastClosedMonth :one
+const lastClosedMonths = `-- name: LastClosedMonths :many
 
-SELECT month FROM periods WHERE agreement_id = $1 ORDER BY month DESC LIMIT 1
+SELECT agreement_id, max(month)::date AS month FROM periods
+WHERE agreement_id = ANY($1::bigint[]) GROUP BY agreement_id
 `
 
+type LastClosedMonthsRow struct {
+	AgreementID int64
+	Month       time.Time
+}
+
 // Month end
-func (q *Queries) LastClosedMonth(ctx context.Context, agreementID int64) (time.Time, error) {
-	row := q.db.QueryRow(ctx, lastClosedMonth, agreementID)
-	var month time.Time
-	err := row.Scan(&month)
-	return month, err
+func (q *Queries) LastClosedMonths(ctx context.Context, ids []int64) ([]LastClosedMonthsRow, error) {
+	rows, err := q.db.Query(ctx, lastClosedMonths, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LastClosedMonthsRow{}
+	for rows.Next() {
+		var i LastClosedMonthsRow
+		if err := rows.Scan(&i.AgreementID, &i.Month); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lastInvoiceNumber = `-- name: LastInvoiceNumber :one
+SELECT coalesce(max(number), 0)::integer AS number FROM invoices
+`
+
+func (q *Queries) LastInvoiceNumber(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, lastInvoiceNumber)
+	var number int32
+	err := row.Scan(&number)
+	return number, err
 }
 
 const lastWorkByClient = `-- name: LastWorkByClient :many
@@ -1313,9 +1390,15 @@ const listAgreements = `-- name: ListAgreements :many
 
 SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
-WHERE $1::bigint[] IS NULL OR a.client_id = ANY($1::bigint[])
+WHERE ($1::bigint[] IS NULL OR a.client_id = ANY($1::bigint[]))
+  AND ($2::bigint[] IS NULL OR a.id = ANY($2::bigint[]))
 ORDER BY lower(c.name), a.start_date, a.id
 `
+
+type ListAgreementsParams struct {
+	ClientIds []int64
+	Ids       []int64
+}
 
 type ListAgreementsRow struct {
 	Agreement  Agreement
@@ -1323,8 +1406,8 @@ type ListAgreementsRow struct {
 }
 
 // Agreements
-func (q *Queries) ListAgreements(ctx context.Context, clientIds []int64) ([]ListAgreementsRow, error) {
-	rows, err := q.db.Query(ctx, listAgreements, clientIds)
+func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) ([]ListAgreementsRow, error) {
+	rows, err := q.db.Query(ctx, listAgreements, arg.ClientIds, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -1358,8 +1441,8 @@ func (q *Queries) ListAgreements(ctx context.Context, clientIds []int64) ([]List
 }
 
 const listClientInvoices = `-- name: ListClientInvoices :many
-SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.tax_rate_bp, i.buyer_name,
-    a.name AS agreement_name,
+SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
+    i.buyer_name, i.buyer_reference, a.name AS agreement_name,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i JOIN agreements a ON a.id = i.agreement_id
 WHERE i.client_id = $1
@@ -1367,16 +1450,19 @@ ORDER BY i.number DESC NULLS FIRST, i.id DESC
 `
 
 type ListClientInvoicesRow struct {
-	ID            int64
-	Status        string
-	Number        *int32
-	Month         *time.Time
-	IssuedOn      *time.Time
-	DueOn         *time.Time
-	TaxRateBp     int32
-	BuyerName     string
-	AgreementName string
-	SubtotalPence int64
+	ID             int64
+	Status         string
+	Number         *int32
+	Month          *time.Time
+	IssuedOn       *time.Time
+	DueOn          *time.Time
+	PaidOn         *time.Time
+	TaxRateBp      int32
+	TaxLabel       string
+	BuyerName      string
+	BuyerReference string
+	AgreementName  string
+	SubtotalPence  int64
 }
 
 func (q *Queries) ListClientInvoices(ctx context.Context, clientID int64) ([]ListClientInvoicesRow, error) {
@@ -1395,8 +1481,11 @@ func (q *Queries) ListClientInvoices(ctx context.Context, clientID int64) ([]Lis
 			&i.Month,
 			&i.IssuedOn,
 			&i.DueOn,
+			&i.PaidOn,
 			&i.TaxRateBp,
+			&i.TaxLabel,
 			&i.BuyerName,
+			&i.BuyerReference,
 			&i.AgreementName,
 			&i.SubtotalPence,
 		); err != nil {
@@ -1459,7 +1548,7 @@ func (q *Queries) ListClientTeams(ctx context.Context) ([]ListClientTeamsRow, er
 
 const listClients = `-- name: ListClients :many
 
-SELECT id, name, contact_name, contact_email, address, active FROM clients
+SELECT id, name, contact_name, contact_email, address, active, reference, payment_days FROM clients
 WHERE $1::bigint[] IS NULL OR id = ANY($1::bigint[])
 ORDER BY active DESC, lower(name)
 `
@@ -1481,6 +1570,48 @@ func (q *Queries) ListClients(ctx context.Context, ids []int64) ([]Client, error
 			&i.ContactEmail,
 			&i.Address,
 			&i.Active,
+			&i.Reference,
+			&i.PaymentDays,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEvents = `-- name: ListEvents :many
+SELECT id, at, actor_id, actor, area, summary FROM events
+WHERE ($1::bigint IS NULL OR id < $1)
+  AND ($2::text IS NULL OR area = $2)
+ORDER BY id DESC LIMIT $3
+`
+
+type ListEventsParams struct {
+	Before *int64
+	Area   *string
+	Most   int32
+}
+
+func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event, error) {
+	rows, err := q.db.Query(ctx, listEvents, arg.Before, arg.Area, arg.Most)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Event{}
+	for rows.Next() {
+		var i Event
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.ActorID,
+			&i.Actor,
+			&i.Area,
+			&i.Summary,
 		); err != nil {
 			return nil, err
 		}
@@ -1562,24 +1693,27 @@ func (q *Queries) ListInvoiceLines(ctx context.Context, invoiceID int64) ([]Invo
 }
 
 const listInvoices = `-- name: ListInvoices :many
-SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.tax_rate_bp, i.buyer_name,
-    a.name AS agreement_name,
+SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
+    i.buyer_name, i.buyer_reference, a.name AS agreement_name,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i JOIN agreements a ON a.id = i.agreement_id
 ORDER BY i.number DESC NULLS FIRST, i.id DESC
 `
 
 type ListInvoicesRow struct {
-	ID            int64
-	Status        string
-	Number        *int32
-	Month         *time.Time
-	IssuedOn      *time.Time
-	DueOn         *time.Time
-	TaxRateBp     int32
-	BuyerName     string
-	AgreementName string
-	SubtotalPence int64
+	ID             int64
+	Status         string
+	Number         *int32
+	Month          *time.Time
+	IssuedOn       *time.Time
+	DueOn          *time.Time
+	PaidOn         *time.Time
+	TaxRateBp      int32
+	TaxLabel       string
+	BuyerName      string
+	BuyerReference string
+	AgreementName  string
+	SubtotalPence  int64
 }
 
 func (q *Queries) ListInvoices(ctx context.Context) ([]ListInvoicesRow, error) {
@@ -1598,8 +1732,11 @@ func (q *Queries) ListInvoices(ctx context.Context) ([]ListInvoicesRow, error) {
 			&i.Month,
 			&i.IssuedOn,
 			&i.DueOn,
+			&i.PaidOn,
 			&i.TaxRateBp,
+			&i.TaxLabel,
 			&i.BuyerName,
+			&i.BuyerReference,
 			&i.AgreementName,
 			&i.SubtotalPence,
 		); err != nil {
@@ -1678,11 +1815,11 @@ func (q *Queries) ListMemberships(ctx context.Context, userID int64) ([]ListMemb
 }
 
 const listOverrides = `-- name: ListOverrides :many
-SELECT agreement_id, month, minutes FROM allowance_overrides WHERE agreement_id = $1 ORDER BY month
+SELECT agreement_id, month, minutes FROM allowance_overrides WHERE agreement_id = ANY($1::bigint[])
 `
 
-func (q *Queries) ListOverrides(ctx context.Context, agreementID int64) ([]AllowanceOverride, error) {
-	rows, err := q.db.Query(ctx, listOverrides, agreementID)
+func (q *Queries) ListOverrides(ctx context.Context, ids []int64) ([]AllowanceOverride, error) {
+	rows, err := q.db.Query(ctx, listOverrides, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2042,11 +2179,11 @@ func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
 }
 
 const listTerms = `-- name: ListTerms :many
-SELECT agreement_id, from_date, monthly_fee_pence, allowance_minutes, overage_rate_pence FROM agreement_terms WHERE agreement_id = $1 ORDER BY from_date
+SELECT agreement_id, from_date, monthly_fee_pence, allowance_minutes, overage_rate_pence FROM agreement_terms WHERE agreement_id = ANY($1::bigint[]) ORDER BY agreement_id, from_date
 `
 
-func (q *Queries) ListTerms(ctx context.Context, agreementID int64) ([]AgreementTerm, error) {
-	rows, err := q.db.Query(ctx, listTerms, agreementID)
+func (q *Queries) ListTerms(ctx context.Context, ids []int64) ([]AgreementTerm, error) {
+	rows, err := q.db.Query(ctx, listTerms, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2081,13 +2218,19 @@ JOIN projects p ON p.id = t.project_id
 LEFT JOIN clients c ON c.id = p.client_id
 WHERE t.worked_on BETWEEN $1 AND $2
   AND ($3::bigint IS NULL OR t.user_id = $3)
+  AND ($4::bigint IS NULL OR t.project_id = $4)
+  AND ($5::bigint IS NULL OR p.client_id = $5)
+  AND ($6::boolean IS NULL OR (t.agreement_id IS NOT NULL) = $6)
 ORDER BY t.worked_on DESC, t.id DESC
 `
 
 type ListTimeParams struct {
-	FromDate time.Time
-	ToDate   time.Time
-	UserID   *int64
+	FromDate  time.Time
+	ToDate    time.Time
+	UserID    *int64
+	ProjectID *int64
+	ClientID  *int64
+	Billable  *bool
 }
 
 type ListTimeRow struct {
@@ -2108,7 +2251,14 @@ type ListTimeRow struct {
 
 // Time
 func (q *Queries) ListTime(ctx context.Context, arg ListTimeParams) ([]ListTimeRow, error) {
-	rows, err := q.db.Query(ctx, listTime, arg.FromDate, arg.ToDate, arg.UserID)
+	rows, err := q.db.Query(ctx, listTime,
+		arg.FromDate,
+		arg.ToDate,
+		arg.UserID,
+		arg.ProjectID,
+		arg.ClientID,
+		arg.Billable,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2295,8 +2445,28 @@ func (q *Queries) LockAuthenticator(ctx context.Context, userID int64) (Authenti
 	return i, err
 }
 
+const lockClient = `-- name: LockClient :one
+SELECT id, name, contact_name, contact_email, address, active, reference, payment_days FROM clients WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockClient(ctx context.Context, id int64) (Client, error) {
+	row := q.db.QueryRow(ctx, lockClient, id)
+	var i Client
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.ContactName,
+		&i.ContactEmail,
+		&i.Address,
+		&i.Active,
+		&i.Reference,
+		&i.PaymentDays,
+	)
+	return i, err
+}
+
 const lockInvoice = `-- name: LockInvoice :one
-SELECT id, client_id, agreement_id, month, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, created_at FROM invoices WHERE id = $1 FOR UPDATE
+SELECT id, client_id, agreement_id, month, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on FROM invoices WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockInvoice(ctx context.Context, id int64) (Invoice, error) {
@@ -2321,6 +2491,32 @@ func (q *Queries) LockInvoice(ctx context.Context, id int64) (Invoice, error) {
 		&i.TaxRateBp,
 		&i.Statement,
 		&i.CreatedAt,
+		&i.SellerCompanyNumber,
+		&i.SellerTaxNumber,
+		&i.BuyerReference,
+		&i.PaidOn,
+	)
+	return i, err
+}
+
+const lockSettings = `-- name: LockSettings :one
+SELECT only_row, company_name, address, payment_details, payment_days, tax_label, tax_rate_bp, next_invoice, company_number, tax_number FROM settings FOR UPDATE
+`
+
+func (q *Queries) LockSettings(ctx context.Context) (Setting, error) {
+	row := q.db.QueryRow(ctx, lockSettings)
+	var i Setting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.CompanyName,
+		&i.Address,
+		&i.PaymentDetails,
+		&i.PaymentDays,
+		&i.TaxLabel,
+		&i.TaxRateBp,
+		&i.NextInvoice,
+		&i.CompanyNumber,
+		&i.TaxNumber,
 	)
 	return i, err
 }
@@ -2532,16 +2728,17 @@ func (q *Queries) SetClientOwner(ctx context.Context, arg SetClientOwnerParams) 
 }
 
 const setInvoiceStatus = `-- name: SetInvoiceStatus :exec
-UPDATE invoices SET status = $2 WHERE id = $1
+UPDATE invoices SET status = $2, paid_on = $3 WHERE id = $1
 `
 
 type SetInvoiceStatusParams struct {
 	ID     int64
 	Status string
+	PaidOn *time.Time
 }
 
 func (q *Queries) SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusParams) error {
-	_, err := q.db.Exec(ctx, setInvoiceStatus, arg.ID, arg.Status)
+	_, err := q.db.Exec(ctx, setInvoiceStatus, arg.ID, arg.Status, arg.PaidOn)
 	return err
 }
 
@@ -2724,8 +2921,10 @@ func (q *Queries) UpdateAuth(ctx context.Context, arg UpdateAuthParams) error {
 	return err
 }
 
-const updateClient = `-- name: UpdateClient :execrows
-UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $5, active = $6 WHERE id = $1
+const updateClient = `-- name: UpdateClient :exec
+UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $5, active = $6, reference = $7,
+    payment_days = $8
+WHERE id = $1
 `
 
 type UpdateClientParams struct {
@@ -2735,21 +2934,22 @@ type UpdateClientParams struct {
 	ContactEmail string
 	Address      string
 	Active       bool
+	Reference    string
+	PaymentDays  *int32
 }
 
-func (q *Queries) UpdateClient(ctx context.Context, arg UpdateClientParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateClient,
+func (q *Queries) UpdateClient(ctx context.Context, arg UpdateClientParams) error {
+	_, err := q.db.Exec(ctx, updateClient,
 		arg.ID,
 		arg.Name,
 		arg.ContactName,
 		arg.ContactEmail,
 		arg.Address,
 		arg.Active,
+		arg.Reference,
+		arg.PaymentDays,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const updateProject = `-- name: UpdateProject :exec
@@ -2819,7 +3019,7 @@ func (q *Queries) UpdateSCIMUser(ctx context.Context, arg UpdateSCIMUserParams) 
 
 const updateSettings = `-- name: UpdateSettings :exec
 UPDATE settings SET company_name = $1, address = $2, payment_details = $3, payment_days = $4,
-    tax_label = $5, tax_rate_bp = $6
+    tax_label = $5, tax_rate_bp = $6, company_number = $7, tax_number = $8, next_invoice = $9
 `
 
 type UpdateSettingsParams struct {
@@ -2829,6 +3029,9 @@ type UpdateSettingsParams struct {
 	PaymentDays    int32
 	TaxLabel       string
 	TaxRateBp      int32
+	CompanyNumber  string
+	TaxNumber      string
+	NextInvoice    int32
 }
 
 func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) error {
@@ -2839,6 +3042,9 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.PaymentDays,
 		arg.TaxLabel,
 		arg.TaxRateBp,
+		arg.CompanyNumber,
+		arg.TaxNumber,
+		arg.NextInvoice,
 	)
 	return err
 }
@@ -2946,17 +3152,18 @@ func (q *Queries) UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams
 }
 
 const usedByMonth = `-- name: UsedByMonth :many
-SELECT counts_in, sum(minutes)::bigint AS minutes
-FROM time_entries WHERE agreement_id = $1 GROUP BY counts_in
+SELECT agreement_id::bigint AS agreement_id, counts_in, sum(minutes)::bigint AS minutes
+FROM time_entries WHERE agreement_id = ANY($1::bigint[]) GROUP BY agreement_id, counts_in
 `
 
 type UsedByMonthRow struct {
-	CountsIn time.Time
-	Minutes  int64
+	AgreementID int64
+	CountsIn    time.Time
+	Minutes     int64
 }
 
-func (q *Queries) UsedByMonth(ctx context.Context, agreementID *int64) ([]UsedByMonthRow, error) {
-	rows, err := q.db.Query(ctx, usedByMonth, agreementID)
+func (q *Queries) UsedByMonth(ctx context.Context, ids []int64) ([]UsedByMonthRow, error) {
+	rows, err := q.db.Query(ctx, usedByMonth, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2964,7 +3171,7 @@ func (q *Queries) UsedByMonth(ctx context.Context, agreementID *int64) ([]UsedBy
 	items := []UsedByMonthRow{}
 	for rows.Next() {
 		var i UsedByMonthRow
-		if err := rows.Scan(&i.CountsIn, &i.Minutes); err != nil {
+		if err := rows.Scan(&i.AgreementID, &i.CountsIn, &i.Minutes); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

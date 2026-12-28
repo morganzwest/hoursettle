@@ -1,14 +1,32 @@
 <script setup lang="ts">
-defineProps<{ title: string; description?: string }>()
+import { ChevronRightIcon } from '@lucide/vue'
+import { watchEffect } from 'vue'
+
+// The title and buttons go in the bar at the top of the window.
+const props = defineProps<{
+  title: string
+  description?: string
+  /** Pages above this one, as an address and a name. */
+  trail?: [string, string][]
+  /** The name of the browser tab, and of a saved PDF, if not the title. */
+  tab?: string
+}>()
+watchEffect(() => (document.title = props.tab ?? `${props.title}, Hoursettle`))
 </script>
 
 <template>
-  <div class="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-    <div class="min-w-0">
-      <slot name="above" />
-      <h1 class="text-2xl font-semibold tracking-tight text-balance">{{ title }}</h1>
-      <p v-if="description || $slots.description" class="mt-1 text-sm text-muted-foreground"><slot name="description">{{ description }}</slot></p>
+  <Teleport defer to="#bar">
+    <div class="flex max-w-full min-w-0 items-center gap-1.5 text-sm">
+      <nav v-if="trail?.length" aria-label="Pages above" class="flex shrink-0 items-center gap-1.5">
+        <template v-for="[to, name] in trail" :key="to">
+          <RouterLink :to="to" class="text-muted-foreground hover:text-foreground">{{ name }}</RouterLink>
+          <ChevronRightIcon class="size-3.5 text-muted-foreground" />
+        </template>
+      </nav>
+      <h1 class="truncate font-semibold">{{ title }}</h1>
+      <slot name="badges" />
     </div>
     <div v-if="$slots.default" class="flex flex-wrap items-center gap-2"><slot /></div>
-  </div>
+  </Teleport>
+  <p v-if="description || $slots.description" class="mb-3 text-sm text-muted-foreground"><slot name="description">{{ description }}</slot></p>
 </template>

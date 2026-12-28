@@ -41,7 +41,12 @@ type InvoiceSummary struct {
 	Month         *billing.Month `json:"month"`
 	IssuedOn      *billing.Date  `json:"issuedOn"`
 	DueOn         *billing.Date  `json:"dueOn"`
+	PaidOn        *billing.Date  `json:"paidOn"`
 	Overdue       bool           `json:"overdue"`
+	Reference     string         `json:"reference"`
+	Subtotal      billing.Pence  `json:"subtotalPence"`
+	TaxRate       int32          `json:"taxRateBasisPoints"`
+	Tax           billing.Pence  `json:"taxPence"`
 	Total         billing.Pence  `json:"totalPence"`
 }
 
@@ -52,13 +57,17 @@ type Invoice struct {
 	Month          *billing.Month `json:"month"`
 	IssuedOn       *billing.Date  `json:"issuedOn"`
 	DueOn          *billing.Date  `json:"dueOn"`
+	PaidOn         *billing.Date  `json:"paidOn"`
 	Overdue        bool           `json:"overdue"`
 	SellerName     string         `json:"sellerName"`
 	SellerAddress  string         `json:"sellerAddress"`
+	CompanyNumber  string         `json:"companyNumber"`
+	TaxNumber      string         `json:"taxNumber"`
 	PaymentDetails string         `json:"paymentDetails"`
 	BuyerName      string         `json:"buyerName"`
 	BuyerContact   string         `json:"buyerContact"`
 	BuyerAddress   string         `json:"buyerAddress"`
+	Reference      string         `json:"reference"`
 	Lines          []InvoiceLine  `json:"lines"`
 	Subtotal       billing.Pence  `json:"subtotalPence"`
 	TaxLabel       string         `json:"taxLabel"`
@@ -97,6 +106,7 @@ func (a *App) draftInvoice(ctx context.Context, q *store.Queries, l *ledger, m *
 		SellerName: h.settings.CompanyName, SellerAddress: h.settings.Address, PaymentDetails: h.settings.PaymentDetails,
 		BuyerName: h.client.Name, BuyerContact: h.client.ContactName, BuyerAddress: h.client.Address,
 		TaxLabel: h.settings.TaxLabel, TaxRateBp: h.settings.TaxRateBp, Statement: statement,
+		SellerCompanyNumber: h.settings.CompanyNumber, SellerTaxNumber: h.settings.TaxNumber, BuyerReference: h.client.Reference,
 	}
 	if m != nil {
 		month := m.First().Time()
@@ -131,8 +141,10 @@ func (a *App) InvoiceFixedFee(ctx context.Context, agreementID int64) (*InvoiceR
 		}
 		var err error
 		lines := []InvoiceLine{{l.row.Name + ", fixed price", billing.Pence(*l.row.FixedFeePence)}}
-		ref, err = a.draftInvoice(ctx, q, l, nil, lines, nil)
-		return err
+		if ref, err = a.draftInvoice(ctx, q, l, nil, lines, nil); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaBilling, "Drafted the invoice for %s", l)
 	})
 	return ref, err
 }
@@ -179,10 +191,11 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 			rate = settings.TaxRateBp
 		}
 		subtotal, due := billing.Pence(r.SubtotalPence), datePtr(r.DueOn)
+		tax := billing.Tax(subtotal, int64(rate))
 		s := InvoiceSummary{
 			InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, ClientName: r.BuyerName, AgreementName: r.AgreementName,
-			IssuedOn: datePtr(r.IssuedOn), DueOn: due, Overdue: a.overdue(r.Status, due),
-			Total: subtotal + billing.Tax(subtotal, int64(rate)),
+			IssuedOn: datePtr(r.IssuedOn), DueOn: due, PaidOn: datePtr(r.PaidOn), Overdue: a.overdue(r.Status, due),
+			Reference: r.BuyerReference, Subtotal: subtotal, TaxRate: rate, Tax: tax, Total: subtotal + tax,
 		}
 		if r.Month != nil {
 			m := monthOf(*r.Month)
@@ -209,7 +222,8 @@ func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 	due := datePtr(r.DueOn)
 	inv := Invoice{
 		InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, AgreementID: r.AgreementID,
-		IssuedOn: datePtr(r.IssuedOn), DueOn: due, Overdue: a.overdue(r.Status, due),
+		IssuedOn: datePtr(r.IssuedOn), DueOn: due, PaidOn: datePtr(r.PaidOn), Overdue: a.overdue(r.Status, due),
+		CompanyNumber: r.SellerCompanyNumber, TaxNumber: r.SellerTaxNumber, Reference: r.BuyerReference,
 		SellerName: r.SellerName, SellerAddress: r.SellerAddress, PaymentDetails: r.PaymentDetails,
 		BuyerName: r.BuyerName, BuyerContact: r.BuyerContact, BuyerAddress: r.BuyerAddress,
 		TaxLabel: r.TaxLabel, TaxRate: r.TaxRateBp, Lines: []InvoiceLine{},
@@ -226,6 +240,7 @@ func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 		inv.SellerName, inv.SellerAddress, inv.PaymentDetails = h.settings.CompanyName, h.settings.Address, h.settings.PaymentDetails
 		inv.BuyerName, inv.BuyerContact, inv.BuyerAddress = h.client.Name, h.client.ContactName, h.client.Address
 		inv.TaxLabel, inv.TaxRate = h.settings.TaxLabel, h.settings.TaxRateBp
+		inv.CompanyNumber, inv.TaxNumber, inv.Reference = h.settings.CompanyNumber, h.settings.TaxNumber, h.client.Reference
 	}
 	if r.Statement != nil {
 		if err := json.Unmarshal(r.Statement, &inv.Statement); err != nil {
@@ -263,12 +278,20 @@ func (a *App) IssueInvoice(ctx context.Context, id int64) error {
 		}
 		issued := a.today()
 		due := issued.AddDays(int(h.settings.PaymentDays))
-		return q.IssueInvoice(ctx, store.IssueInvoiceParams{
+		if h.client.PaymentDays != nil {
+			due = issued.AddDays(int(*h.client.PaymentDays))
+		}
+		err = q.IssueInvoice(ctx, store.IssueInvoiceParams{
 			ID: id, Number: &number, IssuedOn: timePtr(&issued), DueOn: timePtr(&due),
 			SellerName: h.settings.CompanyName, SellerAddress: h.settings.Address, PaymentDetails: h.settings.PaymentDetails,
 			BuyerName: h.client.Name, BuyerContact: h.client.ContactName, BuyerAddress: h.client.Address,
 			TaxLabel: h.settings.TaxLabel, TaxRateBp: h.settings.TaxRateBp,
+			SellerCompanyNumber: h.settings.CompanyNumber, SellerTaxNumber: h.settings.TaxNumber, BuyerReference: h.client.Reference,
 		})
+		if err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaBilling, "Issued invoice %04d to %s", number, h.client.Name)
 	})
 }
 
@@ -281,8 +304,20 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		}
 		switch [2]string{inv.Status, status} {
 		case [2]string{Issued, Paid}, [2]string{Issued, Void}, [2]string{Paid, Issued}:
-			return q.SetInvoiceStatus(ctx, store.SetInvoiceStatusParams{ID: id, Status: status})
+		default:
+			return conflict("A %s invoice cannot be marked %s.", inv.Status, status)
 		}
-		return conflict("A %s invoice cannot be marked %s.", inv.Status, status)
+		p, summary := store.SetInvoiceStatusParams{ID: id, Status: status}, "Marked invoice %04d to %s as not paid"
+		switch status {
+		case Paid:
+			today := a.today().Time()
+			p.PaidOn, summary = &today, "Marked invoice %04d to %s as paid"
+		case Void:
+			summary = "Voided invoice %04d to %s"
+		}
+		if err := q.SetInvoiceStatus(ctx, p); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaBilling, summary, *inv.Number, inv.BuyerName)
 	})
 }

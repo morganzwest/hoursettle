@@ -92,7 +92,9 @@ const close = (i: MonthEndItem) =>
 </script>
 
 <template>
-  <PageHeader :title="data ? longMonth(data.month) : 'Month end'" :description="data?.items.length ? (waiting ? `${waiting} left to close` : 'Everything is closed') : undefined" />
+  <PageHeader :title="data ? longMonth(data.month) : 'Month end'" tab="Month end, Hoursettle">
+    <template v-if="data?.items.length" #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground">{{ waiting ? `${waiting} left to close` : 'Everything is closed' }}</span></template>
+  </PageHeader>
   <ErrorNote :message="loadError" />
   <p v-if="done" role="status" class="mb-3 flex flex-wrap items-center gap-x-3 rounded-lg border bg-muted/50 px-3 py-2 text-sm">
     {{ done.text }}
@@ -105,19 +107,17 @@ const close = (i: MonthEndItem) =>
   </EmptyState>
   <Card v-else-if="data" class="gap-0 divide-y py-0">
     <section v-for="i in data.items" :key="i.agreement.id">
-      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem]" :class="{ 'text-muted-foreground': i.closed }">
-        <div>
-          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium hover:underline">{{ i.agreement.clientName }}</RouterLink>
-          <p class="text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
+      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2 text-sm md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem_5.5rem] md:py-1.5" :class="{ 'text-muted-foreground': i.closed }">
+        <div class="2xl:flex 2xl:items-baseline 2xl:gap-2">
+          <RouterLink :to="`/agreements/${i.agreement.id}`" class="font-medium whitespace-nowrap hover:underline">{{ i.agreement.clientName }}, {{ i.agreement.name }}</RouterLink>
+          <p class="truncate text-xs text-muted-foreground">{{ describe(i.agreement, i.month + '-01') }}</p>
         </div>
-        <div class="max-md:hidden">
-          {{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours
-          <p class="text-xs text-muted-foreground">{{ span(i) }}</p>
+        <div class="max-md:hidden 2xl:flex 2xl:items-baseline 2xl:gap-2">
+          <span class="whitespace-nowrap">{{ short(used(i)) }}{{ hasChart(i) ? ` of ${short(allowed(i))}` : '' }} hours</span>
+          <p class="truncate text-xs text-muted-foreground">{{ span(i) }}</p>
         </div>
-        <div class="text-right max-md:hidden">
-          <span class="font-medium">{{ money(total(i)) }}</span>
-          <p class="text-xs text-muted-foreground">{{ outcome(i) }}</p>
-        </div>
+        <p class="truncate max-md:hidden" :title="outcome(i)">{{ outcome(i) }}</p>
+        <span class="text-right font-medium max-md:hidden">{{ money(total(i)) }}</span>
         <div class="justify-self-end">
           <template v-if="i.closed">
             <Button v-if="i.invoice" variant="ghost" size="sm" as-child><RouterLink :to="`/invoices/${i.invoice.id}`">{{ i.invoice.number ? invoiceNumber(i.invoice.number) : 'Draft' }}</RouterLink></Button>
@@ -129,15 +129,15 @@ const close = (i: MonthEndItem) =>
         </div>
       </div>
 
-      <div v-if="open === i.agreement.id && !i.closed" class="border-t bg-muted/40 px-4 py-5">
-        <div class="grid gap-x-10 gap-y-7 md:grid-cols-2">
+      <div v-if="open === i.agreement.id && !i.closed" class="border-t bg-muted/40 px-3.5 py-3.5">
+        <div class="grid gap-x-10 gap-y-5 md:grid-cols-2">
           <div v-if="hasChart(i)">
             <h2 class="mb-2 font-medium">{{ i.window.settled ? 'How it settled' : 'Where it stands' }}</h2>
             <SettlementChart :window="i.window" />
           </div>
           <div>
             <h2 class="mb-1 font-medium">{{ monthName(i.month) }} invoice</h2>
-            <Table class="mb-4">
+            <Table class="mb-3">
               <TableBody>
                 <TableRow v-if="i.line.feePence" class="hover:bg-transparent">
                   <TableCell class="pl-0">Monthly fee</TableCell>
@@ -175,7 +175,7 @@ const close = (i: MonthEndItem) =>
           </div>
         </div>
 
-        <Collapsible class="mt-5">
+        <Collapsible class="mt-3">
           <CollapsibleTrigger as-child>
             <Button variant="ghost" size="sm" class="-ml-2.5">Time counted in {{ monthName(i.month) }}: {{ clock(i.line.usedMinutes) }}<ChevronDownIcon /></Button>
           </CollapsibleTrigger>

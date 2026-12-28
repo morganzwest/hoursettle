@@ -130,18 +130,28 @@ func (a *App) FinishPasskey(ctx context.Context, u User, name string, state, res
 	if err != nil {
 		return err
 	}
-	return taken(a.q.CreatePasskey(ctx, store.CreatePasskeyParams{
-		UserID: u.ID, Name: name, CredentialID: credential.ID, Credential: encoded, CreatedAt: a.now(),
-	}), "That passkey has already been added.")
+	return a.tx(ctx, func(q *store.Queries) error {
+		err := q.CreatePasskey(ctx, store.CreatePasskeyParams{
+			UserID: u.ID, Name: name, CredentialID: credential.ID, Credential: encoded, CreatedAt: a.now(),
+		})
+		if err != nil {
+			return taken(err, "That passkey has already been added.")
+		}
+		return a.record(As(ctx, u), q, AreaAccess, "Added the passkey %s", name)
+	})
 }
 
 // DeletePasskey removes one of a user's own passkeys.
 func (a *App) DeletePasskey(ctx context.Context, u User, id int64) error {
-	n, err := a.q.DeletePasskey(ctx, store.DeletePasskeyParams{ID: id, UserID: u.ID})
-	if err == nil && n == 0 {
-		err = &Error{NotFound, "That passkey does not exist."}
-	}
-	return err
+	return a.tx(ctx, func(q *store.Queries) error {
+		n, err := q.DeletePasskey(ctx, store.DeletePasskeyParams{ID: id, UserID: u.ID})
+		if err != nil {
+			return err
+		} else if n == 0 {
+			return &Error{NotFound, "That passkey does not exist."}
+		}
+		return a.record(As(ctx, u), q, AreaAccess, "Removed one of their passkeys")
+	})
 }
 
 // StartPasskeyLogin begins signing in with any passkey the browser holds.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/mail"
@@ -178,12 +179,36 @@ func (a *App) UpdateAuth(ctx context.Context, in AuthSettings, method string) er
 		if in.SCIM && current.ScimToken == nil {
 			return invalid("Create a SCIM token first.")
 		}
-		return q.UpdateAuth(ctx, store.UpdateAuthParams{
+		err = q.UpdateAuth(ctx, store.UpdateAuthParams{
 			PasswordOn: in.Password, PasskeysOn: in.Passkeys, Codes: in.Codes, SsoDomains: in.Domains, SsoCreate: in.Create,
 			OidcOn: in.OIDC.On, OidcName: in.OIDC.Name, OidcIssuer: in.OIDC.Issuer, OidcClientID: in.OIDC.ClientID, OidcSecret: secret,
 			SamlOn: in.SAML.On, SamlName: in.SAML.Name, SamlMetadata: in.SAML.Metadata, ScimOn: in.SCIM,
 		})
+		if err != nil {
+			return err
+		}
+		what := authChanges(fromAuth(current), in)
+		if len(what) == 0 {
+			return nil
+		}
+		return a.record(ctx, q, AreaAccess, "Changed how people sign in: %s", what)
 	})
+}
+
+func authChanges(old, in AuthSettings) changes {
+	var what changes
+	what.add(old.Password != in.Password, "passwords "+onOff(in.Password))
+	what.add(old.Passkeys != in.Passkeys, "passkeys "+onOff(in.Passkeys))
+	what.add(old.Codes != in.Codes, "codes "+in.Codes)
+	what.add(!slices.Equal(old.Domains, in.Domains), "email domains "+cmp.Or(strings.Join(in.Domains, " "), "removed"))
+	what.add(old.Create != in.Create, "accounts for anyone in those domains "+onOff(in.Create))
+	what.add(old.OIDC.On != in.OIDC.On, "SSO "+onOff(in.OIDC.On))
+	what.add(old.OIDC.Issuer != in.OIDC.Issuer || old.OIDC.ClientID != in.OIDC.ClientID || in.OIDC.Secret != "", "SSO provider")
+	what.add(old.SAML.On != in.SAML.On, "SAML "+onOff(in.SAML.On))
+	what.add(old.SAML.Metadata != in.SAML.Metadata, "SAML provider")
+	what.add(old.OIDC.Name != in.OIDC.Name || old.SAML.Name != in.SAML.Name, "button names")
+	what.add(old.SCIM != in.SCIM, "SCIM "+onOff(in.SCIM))
+	return what
 }
 
 func (in *AuthSettings) check(hasKey bool) error {
@@ -287,7 +312,13 @@ func (a *App) ChangePassword(ctx context.Context, u User, current, next string) 
 	if err != nil {
 		return u, err
 	}
-	if err := a.q.SetPassword(ctx, store.SetPasswordParams{ID: u.ID, PasswordHash: &hash}); err != nil {
+	err = a.tx(ctx, func(q *store.Queries) error {
+		if err := q.SetPassword(ctx, store.SetPasswordParams{ID: u.ID, PasswordHash: &hash}); err != nil {
+			return err
+		}
+		return a.record(As(ctx, u), q, AreaAccess, "Changed their own password")
+	})
+	if err != nil {
 		return u, err
 	}
 	return a.User(ctx, u.ID)
@@ -339,10 +370,12 @@ func (a *App) Account(ctx context.Context, u User) (Account, error) {
 // have lost them, and signs them out everywhere.
 func (a *App) ResetSignIn(ctx context.Context, id int64) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		if _, err := q.GetUser(ctx, id); err != nil {
+		row, err := q.GetUser(ctx, id)
+		if err != nil {
 			return missing(err, "person")
 		}
-		return errors.Join(q.DeletePasskeysOf(ctx, id), q.DeleteAuthenticator(ctx, id), q.DeleteRecoveryCodes(ctx, id), q.SignOutEverywhere(ctx, id))
+		return errors.Join(q.DeletePasskeysOf(ctx, id), q.DeleteAuthenticator(ctx, id), q.DeleteRecoveryCodes(ctx, id), q.SignOutEverywhere(ctx, id),
+			a.record(ctx, q, AreaPeople, "Removed the passkeys and authenticator app of %s", row.Name))
 	})
 }
 
@@ -362,11 +395,15 @@ func (a *App) Unlock(ctx context.Context, email string) (string, error) {
 		if err != nil {
 			return err
 		}
-		return q.UpdateAuth(ctx, store.UpdateAuthParams{
+		err = q.UpdateAuth(ctx, store.UpdateAuthParams{
 			PasswordOn: true, PasskeysOn: s.PasskeysOn, Codes: s.Codes, SsoDomains: s.SsoDomains, SsoCreate: s.SsoCreate,
 			OidcOn: s.OidcOn, OidcName: s.OidcName, OidcIssuer: s.OidcIssuer, OidcClientID: s.OidcClientID, OidcSecret: s.OidcSecret,
 			SamlOn: s.SamlOn, SamlName: s.SamlName, SamlMetadata: s.SamlMetadata, ScimOn: s.ScimOn,
 		})
+		if err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaAccess, "Unlocked the account of %s, turning passwords on", row.Name)
 	})
 	if err != nil {
 		return "", err

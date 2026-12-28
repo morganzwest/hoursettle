@@ -15,6 +15,10 @@ type Client struct {
 	ContactEmail string `json:"contactEmail"`
 	Address      string `json:"address"`
 	Active       bool   `json:"active"`
+	// Reference is their purchase order or account number, for invoices.
+	Reference string `json:"reference"`
+	// PaymentDays is how long they have to pay. Nil means the company's usual.
+	PaymentDays *int32 `json:"paymentDays"`
 }
 
 func (c *Client) check() error {
@@ -23,10 +27,14 @@ func (c *Client) check() error {
 		optional(&c.ContactName, "the contact's name", 100),
 		optional(&c.Address, "the address", 500),
 		optional(&c.ContactEmail, "the contact's email", 254),
+		optional(&c.Reference, "the reference", 60),
 	} {
 		if err != nil {
 			return err
 		}
+	}
+	if c.PaymentDays != nil && (*c.PaymentDays < 0 || *c.PaymentDays > 365) {
+		return errPaymentDays
 	}
 	if c.ContactEmail != "" {
 		_, err := checkEmail(c.ContactEmail)
@@ -42,10 +50,19 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 	if err := c.check(); err != nil {
 		return 0, err
 	}
-	row, err := a.q.CreateClient(ctx, store.CreateClientParams{
-		Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address,
+	var id int64
+	err := a.tx(ctx, func(q *store.Queries) error {
+		var err error
+		id, err = q.CreateClient(ctx, store.CreateClientParams{
+			Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address,
+			Reference: c.Reference, PaymentDays: c.PaymentDays,
+		})
+		if err != nil {
+			return taken(err, clientTaken)
+		}
+		return a.record(ctx, q, AreaClients, "Added the client %s", c.Name)
 	})
-	return row.ID, taken(err, clientTaken)
+	return id, err
 }
 
 // UpdateClient changes a client's details. Issued invoices keep the old ones.
@@ -53,11 +70,35 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 	if err := c.check(); err != nil {
 		return err
 	}
-	n, err := a.q.UpdateClient(ctx, store.UpdateClientParams(c))
-	if err == nil && n == 0 {
-		return errNoClient
-	}
-	return taken(err, clientTaken)
+	return a.tx(ctx, func(q *store.Queries) error {
+		old, err := q.LockClient(ctx, c.ID)
+		if err != nil {
+			return missing(err, "client")
+		}
+		if err := q.UpdateClient(ctx, store.UpdateClientParams(c)); err != nil {
+			return taken(err, clientTaken)
+		}
+		if old.Active != c.Active {
+			verb := "Archived"
+			if c.Active {
+				verb = "Restored"
+			}
+			if err := a.record(ctx, q, AreaClients, "%s the client %s", verb, c.Name); err != nil {
+				return err
+			}
+		}
+		var what changes
+		what.add(old.Name != c.Name, "name")
+		what.add(old.ContactName != c.ContactName, "contact")
+		what.add(old.ContactEmail != c.ContactEmail, "email")
+		what.add(old.Address != c.Address, "address")
+		what.add(old.Reference != c.Reference, "reference")
+		what.add(!equalPtr(old.PaymentDays, c.PaymentDays), "payment days")
+		if len(what) == 0 {
+			return nil
+		}
+		return a.record(ctx, q, AreaClients, "Changed the %s of the client %s", what, old.Name)
+	})
 }
 
 // Project is work that time is logged against. It holds no money, because
@@ -118,9 +159,10 @@ func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64,
 		return 0, err
 	}
 	err := a.tx(ctx, func(q *store.Queries) error {
+		var current store.Project
 		if id != 0 {
-			current, err := q.GetProject(ctx, id)
-			if err != nil {
+			var err error
+			if current, err = q.GetProject(ctx, id); err != nil {
 				return missing(err, "project")
 			}
 			if current.ClientID != nil {
@@ -136,7 +178,7 @@ func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64,
 			if id != 0 || p.ClientID == nil || p.AgreementID != nil {
 				return invalid("Only a new project for a client can have a fixed price.")
 			}
-			agreement, err := createAgreement(ctx, q, AgreementInput{
+			agreement, err := a.createAgreement(ctx, q, AgreementInput{
 				ClientID: *p.ClientID, Name: p.Name, Kind: Fixed, Start: p.FixedPrice.Start,
 				FixedFee: p.FixedPrice.Fee, Estimate: p.FixedPrice.Estimate,
 			})
@@ -166,7 +208,19 @@ func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64,
 		if err := q.ClearProjectMembers(ctx, id); err != nil {
 			return err
 		}
-		return q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs})
+		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs}); err != nil {
+			return err
+		}
+		summary := "Changed the project %s"
+		switch {
+		case current.ID == 0:
+			summary = "Added the project %s"
+		case current.Active && !p.Active:
+			summary = "Archived the project %s"
+		case !current.Active && p.Active:
+			summary = "Restored the project %s"
+		}
+		return a.record(ctx, q, AreaClients, summary, p.Name)
 	})
 	return id, err
 }
@@ -209,16 +263,27 @@ type TimeEntry struct {
 	Locked      bool            `json:"locked"`
 }
 
+// TimeFilter chooses which time to list. Nil leaves that part open.
+type TimeFilter struct {
+	From, To  billing.Date
+	UserID    *int64
+	ProjectID *int64
+	ClientID  *int64
+	Billable  *bool
+}
+
 // Time lists entries between two dates, newest first. A manager can ask for
 // one person's or, with nil, everyone's. A member always gets their own.
-func (a *App) Time(ctx context.Context, u User, from, to billing.Date, userID *int64) ([]TimeEntry, error) {
-	if to.Before(from) || to.After(from.AddDays(366)) {
+func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, error) {
+	if f.To.Before(f.From) || f.To.After(f.From.AddDays(366)) {
 		return nil, invalid("Choose a range of up to a year.")
 	}
 	if !u.Can(ScopeBilling) {
-		userID = &u.ID
+		f.UserID = &u.ID
 	}
-	rows, err := a.q.ListTime(ctx, store.ListTimeParams{FromDate: from.Time(), ToDate: to.Time(), UserID: userID})
+	rows, err := a.q.ListTime(ctx, store.ListTimeParams{
+		FromDate: f.From.Time(), ToDate: f.To.Time(), UserID: f.UserID, ProjectID: f.ProjectID, ClientID: f.ClientID, Billable: f.Billable,
+	})
 	out := []TimeEntry{}
 	for _, r := range rows {
 		out = append(out, TimeEntry{
@@ -355,19 +420,41 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 		if err != nil {
 			return err
 		}
-		return q.UpdateTime(ctx, store.UpdateTimeParams{
+		err = q.UpdateTime(ctx, store.UpdateTimeParams{
 			ID: id, ProjectID: in.ProjectID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
 			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
 		})
+		if err != nil {
+			return err
+		}
+		return a.recordTime(ctx, q, u, e, "Changed")
 	})
 }
 
 // DeleteTime removes an entry: a user's own, or anyone's for a manager.
 func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 	return a.tx(ctx, func(q *store.Queries) error {
-		if _, err := a.editable(ctx, q, u, id); err != nil {
+		e, err := a.editable(ctx, q, u, id)
+		if err != nil {
 			return err
 		}
-		return q.DeleteTime(ctx, id)
+		if err := q.DeleteTime(ctx, id); err != nil {
+			return err
+		}
+		return a.recordTime(ctx, q, u, e, "Deleted")
 	})
+}
+
+// recordTime notes a change to an entry, as it was before, if it belongs to
+// someone else.
+func (a *App) recordTime(ctx context.Context, q *store.Queries, u User, e store.TimeEntry, verb string) error {
+	if e.UserID == u.ID {
+		return nil
+	}
+	owner, err := q.GetUser(ctx, e.UserID)
+	if err != nil {
+		return err
+	}
+	return a.record(ctx, q, AreaTime, "%s %s logged by %s on %s: %s", verb, formatMinutes(billing.Minutes(e.Minutes)),
+		owner.Name, formatDate(billing.DateOf(e.WorkedOn)), e.Description)
 }

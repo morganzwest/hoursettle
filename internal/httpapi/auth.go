@@ -88,7 +88,8 @@ func (s *server) requireUser(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "Sign in to continue.")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextKey{}, *user)))
+		ctx := context.WithValue(app.As(r.Context(), *user), contextKey{}, *user)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -169,7 +170,7 @@ func (s *server) begin(ctx context.Context, user app.User, method string) error 
 	s.sessions.Put(ctx, versionKey, user.SessionVersion)
 	s.sessions.Put(ctx, methodKey, method)
 	s.sessions.Put(ctx, sinceKey, s.app.Now().Unix())
-	return nil
+	return s.app.RecordSignIn(ctx, user, method)
 }
 
 // signIn finishes signing in, and replies with the user.

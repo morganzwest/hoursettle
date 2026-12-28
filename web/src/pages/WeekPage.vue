@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ChevronLeftIcon, ChevronRightIcon, PlusIcon } from '@lucide/vue'
+import { ChevronLeftIcon, ChevronRightIcon, LockIcon, PlusIcon } from '@lucide/vue'
 import { computed, nextTick, reactive, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { api, useAction, useLoad } from '../api'
 import AppCombobox from '../components/AppCombobox.vue'
@@ -12,6 +12,7 @@ import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
 import HoursBar from '../components/HoursBar.vue'
 import { people as asOptions } from '../components/options'
+import PageHeader from '../components/PageHeader.vue'
 import TextField from '../components/TextField.vue'
 import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortMonth, shortWeekday, today, weekRange } from '../format'
 import { can, user } from '../session'
@@ -47,6 +48,8 @@ const days = computed(() =>
     return { date, list, slim, total: list.reduce((sum, e) => sum + e.minutes, 0) }
   }),
 )
+const hourHeight = 28 // pixels, so that longer work looks longer
+const isLate = (e: TimeEntry) => e.countsIn !== e.workedOn.slice(0, 7)
 const total = computed(() => days.value.reduce((sum, d) => sum + d.total, 0))
 const columns = computed(() => days.value.map((d) => (d.slim ? '3rem' : 'minmax(0,1fr)')).join(' '))
 
@@ -115,6 +118,13 @@ function repeat(e: TimeEntry) {
   void focusTime()
 }
 
+/** Someone who runs billing can log to every project, so show only the ones they have been using. */
+const shownBalances = computed(() => {
+  if (!can('billing')) return balances.value ?? []
+  const used = new Set((entries.value ?? []).map((e) => projects.value?.find((p) => p.id === e.projectId)?.agreementId))
+  return (balances.value ?? []).filter((b) => used.has(b.agreementId))
+})
+
 const { busy, error, run } = useAction()
 const refresh = () => Promise.all([reload(), reloadBalances()])
 
@@ -147,28 +157,23 @@ const remove = () =>
 </script>
 
 <template>
-  <div class="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-    <div>
-      <h1 class="text-2xl font-semibold tracking-tight">{{ weekRange(from) }}</h1>
-      <p class="mt-1 text-sm text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span> logged</p>
+  <PageHeader :title="weekRange(from)" :tab="`Time, ${weekRange(from)}`">
+    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span> logged</span></template>
+    <AppCombobox v-if="users" :model-value="personId" :options="asOptions(users)" search="Search people" aria-label="Whose time" class="w-40" @update:model-value="go(from, $event ?? undefined)" />
+    <div class="flex">
+      <Button variant="outline" size="icon" class="rounded-r-none" aria-label="Previous week" @click="go(addDays(from, -7))"><ChevronLeftIcon /></Button>
+      <Button variant="outline" class="-mx-px rounded-none" @click="go(today())">This week</Button>
+      <Button variant="outline" size="icon" class="rounded-l-none" aria-label="Next week" @click="go(addDays(from, 7))"><ChevronRightIcon /></Button>
     </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <AppCombobox v-if="users" :model-value="personId" :options="asOptions(users)" search="Search people" aria-label="Whose time" class="w-44" @update:model-value="go(from, $event ?? undefined)" />
-      <div class="flex">
-        <Button variant="outline" size="icon" class="rounded-r-none" aria-label="Previous week" @click="go(addDays(from, -7))"><ChevronLeftIcon /></Button>
-        <Button variant="outline" class="-mx-px rounded-none" @click="go(today())">This week</Button>
-        <Button variant="outline" size="icon" class="rounded-l-none" aria-label="Next week" @click="go(addDays(from, 7))"><ChevronRightIcon /></Button>
-      </div>
-    </div>
-  </div>
+  </PageHeader>
   <ErrorNote class="mb-3" :message="loadError" />
 
   <!-- On a phone the form comes first, so it is not below a whole week. -->
-  <div class="flex flex-col gap-4">
+  <div class="flex flex-col gap-3">
     <Card class="gap-0 py-0 max-md:order-last md:grid" :style="{ gridTemplateColumns: columns }">
       <section v-for="d in days" :key="d.date" class="flex min-w-0 flex-col border-t first:border-0 md:border-t-0 md:border-l" :class="{ 'bg-muted/40': d.date === form.date }">
         <button
-          class="flex min-h-11 items-baseline justify-between gap-1 border-b px-3 py-2.5 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted"
+          class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm md:h-8 md:py-0 outline-none hover:bg-muted/60 focus-visible:bg-muted"
           :class="[d.date === form.date && 'shadow-[inset_0_-2px_0_var(--primary)]', d.slim && 'text-muted-foreground']"
           :aria-label="`Log time on ${longDate(d.date)}`"
           :aria-pressed="d.date === form.date"
@@ -177,32 +182,28 @@ const remove = () =>
           <span :class="d.slim ? 'md:text-xs' : 'font-medium'">{{ shortWeekday(d.date) }} <span :class="{ 'md:hidden': d.slim }">{{ dayNumber(d.date) }}</span></span>
           <span v-if="d.total" class="text-xs" :class="d.date === form.date ? 'font-medium' : 'text-muted-foreground'">{{ clock(d.total) }}</span>
         </button>
-        <div v-if="!d.slim" class="flex flex-1 flex-col gap-1.5 p-1.5 md:min-h-80" :class="{ 'max-md:hidden': !d.list.length && (d.date !== form.date || !own) }">
+        <div v-if="!d.slim" class="flex flex-1 flex-col gap-1 p-1.5 md:min-h-56" :class="{ 'max-md:hidden': !d.list.length && (d.date !== form.date || !own) }">
           <component
             :is="e.locked ? 'div' : 'button'"
             v-for="e in d.list"
             :key="e.id"
-            class="block w-full overflow-hidden rounded-lg border px-2 py-1.5 text-left text-xs leading-snug transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:h-(--h)"
+            class="flex w-full flex-col overflow-hidden rounded-md border px-2 py-1 text-left text-xs leading-snug transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:py-2 md:h-(--h)"
             :class="[
               e.billable ? 'border-under/25 bg-under/10' : 'border-dashed text-muted-foreground',
               e.id === form.id && 'ring-2 ring-primary',
               !e.locked && (e.billable ? 'hover:bg-under/20' : 'hover:bg-muted'),
             ]"
-            :style="{ '--h': Math.max(68, (e.minutes / 60) * 40) + 'px' }"
-            :title="`${e.description} (${e.clientName ? e.clientName + ': ' : ''}${e.projectName})`"
+            :style="{ '--h': Math.max(isLate(e) ? 58 : 42, (e.minutes / 60) * hourHeight) + 'px' }"
+            :title="`${e.description} (${e.clientName ? e.clientName + ': ' : ''}${e.projectName})${e.locked ? '. This month is closed.' : ''}`"
             @click="e.locked || edit(e)"
           >
-            <span class="flex h-full flex-col justify-between">
-              <span class="min-h-0 overflow-hidden">
-                <b class="block truncate font-medium">{{ e.clientName || e.projectName }}</b>
-                <span class="line-clamp-2 md:line-clamp-none">{{ e.description }}</span>
-              </span>
-              <span class="flex flex-wrap items-baseline justify-between gap-x-2">
-                <b class="font-medium">{{ clock(e.minutes) }}</b>
-                <span v-if="e.locked" class="text-muted-foreground">Closed</span>
-                <span v-else-if="e.countsIn !== e.workedOn.slice(0, 7)" class="text-muted-foreground">Counts in {{ monthName(e.countsIn) }}</span>
-              </span>
+            <span class="flex items-center gap-1">
+              <b class="min-w-0 flex-1 truncate font-medium">{{ e.clientName || e.projectName }}</b>
+              <LockIcon v-if="e.locked" class="size-3 shrink-0 text-muted-foreground" aria-label="Closed" />
+              <b class="font-medium">{{ clock(e.minutes) }}</b>
             </span>
+            <span class="min-h-0 overflow-hidden max-md:line-clamp-2">{{ e.description }}</span>
+            <span v-if="isLate(e)" class="mt-auto truncate text-muted-foreground">Counts in {{ monthName(e.countsIn) }}</span>
           </component>
           <Button v-if="own && d.date === form.date && !form.id" variant="ghost" size="sm" class="mt-auto w-full border border-dashed border-border text-muted-foreground" @click="addTo(d.date)"><PlusIcon />Add time</Button>
         </div>
@@ -211,31 +212,33 @@ const remove = () =>
 
     <form v-if="own || form.id" ref="composer" @submit.prevent="save">
       <Card>
-        <CardContent class="grid grid-cols-[6rem_minmax(0,1fr)] items-end gap-x-4 gap-y-3 md:grid-cols-[6rem_minmax(0,1.4fr)_minmax(0,1fr)_auto]">
+        <CardContent class="grid grid-cols-[5.5rem_minmax(0,1fr)] items-end gap-3 lg:grid-cols-[4.5rem_minmax(0,1.6fr)_minmax(0,1fr)_11.5rem_auto_auto]">
           <FormField v-slot="{ id }" label="Time">
             <input
               :id="id"
               ref="timeInput"
               v-model="form.time"
-              class="block h-8 w-full border-b-2 border-input bg-transparent text-2xl leading-none font-semibold tracking-tight outline-none placeholder:font-normal placeholder:text-muted-foreground/50 focus:border-primary"
+              class="block h-8 w-full border-b-2 border-input bg-transparent text-xl leading-none font-semibold tracking-tight outline-none placeholder:font-normal placeholder:text-muted-foreground/50 focus:border-primary"
               placeholder="0:00"
               autocomplete="off"
               required
             />
           </FormField>
           <TextField v-model="form.description" label="What you did" maxlength="500" autocomplete="off" required />
-          <FormField v-slot="{ id }" label="Project" class="col-span-2 md:col-span-1">
+          <FormField v-slot="{ id }" label="Project" class="max-lg:col-span-full">
             <AppCombobox :id="id" v-model="form.projectId" :options="projectOptions" placeholder="Choose a project" search="Search projects" @update:model-value="suggestBillable" />
           </FormField>
-          <Button class="col-span-2 md:col-span-1" :disabled="busy || !options.length">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
-          <div class="col-span-full flex flex-wrap items-center gap-x-5 gap-y-2 text-muted-foreground">
-            <DatePicker v-model="form.date" aria-label="Day" class="w-48" />
-            <label v-if="project?.agreementId || form.billable" class="flex items-center gap-2 text-foreground"><Checkbox v-model="form.billable" />Billable</label>
+          <FormField v-slot="{ id }" label="Day" class="max-lg:col-span-full"><DatePicker :id="id" v-model="form.date" /></FormField>
+          <label class="flex h-8 items-center gap-2 text-sm" :class="{ 'text-muted-foreground': !project?.agreementId && !form.billable }">
+            <Checkbox v-model="form.billable" :disabled="!project?.agreementId && !form.billable" />Billable
+          </label>
+          <Button class="max-lg:justify-self-end" :disabled="busy || !options.length">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
+          <div v-if="form.id || (projects && !options.length)" class="col-span-full flex flex-wrap items-center gap-2 text-muted-foreground">
             <template v-if="form.id">
-              <Button type="button" variant="ghost" size="sm" @click="clear()">Cancel</Button>
+              <Button type="button" variant="outline" size="sm" @click="clear()">Cancel</Button>
               <Button type="button" variant="destructive" size="sm" :disabled="busy" @click="remove">Delete this entry</Button>
             </template>
-            <span v-if="projects && !options.length">You are not on any projects yet. Ask a manager to add you to one.</span>
+            <span v-else>You are not on any projects yet. Ask a manager to add you to one.</span>
           </div>
           <ErrorNote class="col-span-full" :message="error" />
         </CardContent>
@@ -243,18 +246,18 @@ const remove = () =>
     </form>
 
     <div v-if="own && again.length" class="flex flex-wrap items-center gap-1.5 text-sm">
-      <span class="mr-1 text-muted-foreground">Log again</span>
-      <Button v-for="e in again" :key="e.id" variant="outline" size="sm" class="max-w-60 rounded-full font-normal" :title="`${e.clientName ? e.clientName + ': ' : ''}${e.projectName}`" @click="repeat(e)">
+      <span class="mr-1 text-xs text-muted-foreground">Log again</span>
+      <Button v-for="e in again" :key="e.id" variant="outline" size="xs" class="max-w-60 rounded-full font-normal" :title="`${e.clientName ? e.clientName + ': ' : ''}${e.projectName}`" @click="repeat(e)">
         <span class="truncate">{{ e.description }}</span>
       </Button>
     </div>
 
-    <Card v-if="balances?.length" class="max-md:order-last">
-      <CardHeader><CardTitle>Hours left</CardTitle><CardDescription>On what you are working on</CardDescription></CardHeader>
+    <Card v-if="shownBalances.length" class="max-md:order-last">
+      <CardHeader><CardTitle>Hours left</CardTitle></CardHeader>
       <CardContent>
-        <ul class="grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-          <li v-for="b in balances" :key="b.agreementId">
-            <p class="mb-1 flex justify-between gap-3">
+        <ul class="grid gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          <li v-for="b in shownBalances" :key="b.agreementId">
+            <p class="flex justify-between gap-3">
               <span class="truncate font-medium" :title="`${b.clientName}: ${b.agreementName}`">{{ b.clientName }}: {{ b.agreementName }}</span>
               <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : 'estimate' }}</span>
             </p>

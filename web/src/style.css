@@ -69,7 +69,7 @@
     --border: oklch(0.922 0 0);
     --input: oklch(0.922 0 0);
     --ring: oklch(0.708 0 0);
-    --radius: 0.625rem;
+    --radius: 0.5rem;
     --sidebar: oklch(0.985 0 0);
     --sidebar-foreground: oklch(0.145 0 0);
     --sidebar-primary: oklch(0.205 0 0);
@@ -111,6 +111,15 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+}
+
+/* With a mouse, everything sits closer together. Phones keep the room that
+   fingers need. */
+@media screen and (width >= 48rem) {
+  :root {
+    --spacing: 0.21875rem;
+    --text-sm: 0.8125rem;
+  }
 }
 
 @layer base {

@@ -38,7 +38,12 @@ type SCIMGroup struct {
 // any earlier one. It cannot be shown again.
 func (a *App) NewSCIMToken(ctx context.Context) (string, error) {
 	token, now := rand.Text()+rand.Text(), a.now()
-	return token, a.q.SetSCIMToken(ctx, store.SetSCIMTokenParams{ScimToken: hashSecret(token), ScimTokenAt: &now})
+	return token, a.tx(ctx, func(q *store.Queries) error {
+		if err := q.SetSCIMToken(ctx, store.SetSCIMTokenParams{ScimToken: hashSecret(token), ScimTokenAt: &now}); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaAccess, "Made a new SCIM token")
+	})
 }
 
 // CheckSCIMToken reports whether SCIM is on and the token is the current one.
@@ -108,7 +113,10 @@ func (a *App) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) 
 			return err
 		}
 		u.ID = row.ID
-		return saveSCIMUser(ctx, q, u, false)
+		if err := saveSCIMUser(ctx, q, u, false); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPeople, "Added %s (%s)", u.Name, u.Email)
 	})
 	return u, err
 }
@@ -150,7 +158,21 @@ func (a *App) ChangeSCIMUser(ctx context.Context, id int64, change func(*SCIMUse
 		if err := saveSCIMUser(ctx, q, u, false); err != nil {
 			return err
 		}
-		return keepAdmin(ctx, q)
+		if err := keepAdmin(ctx, q); err != nil {
+			return err
+		}
+		if row.Active != u.Active {
+			if err := a.record(ctx, q, AreaPeople, "Turned %s the account of %s", onOff(u.Active), u.Name); err != nil {
+				return err
+			}
+		}
+		var what changes
+		what.add(row.Name != u.Name, "name")
+		what.add(row.Email != u.Email, "email")
+		if len(what) == 0 {
+			return nil
+		}
+		return a.record(ctx, q, AreaPeople, "Changed the %s of %s to %s (%s)", what, row.Name, u.Name, u.Email)
 	})
 	return u, err
 }
@@ -186,7 +208,10 @@ func (a *App) DeleteSCIMUser(ctx context.Context, id int64) error {
 				}
 			}
 		}
-		return keepAdmin(ctx, q)
+		if err := keepAdmin(ctx, q); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPeople, "Removed %s, turning off their account", row.Name)
 	})
 }
 
@@ -261,8 +286,10 @@ func (a *App) CreateSCIMGroup(ctx context.Context, g SCIMGroup) (SCIMGroup, erro
 		if err := saveSCIMGroup(ctx, q, g); err != nil {
 			return err
 		}
-		g, err = getSCIMGroup(ctx, q, g.ID)
-		return err
+		if g, err = getSCIMGroup(ctx, q, g.ID); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPeople, "Added the group %s", g.Name)
 	})
 	return g, err
 }
@@ -279,14 +306,24 @@ func (a *App) ChangeSCIMGroup(ctx context.Context, id int64, change func(*SCIMGr
 		if g, err = getSCIMGroup(ctx, q, id); err != nil {
 			return err
 		}
+		old := g.Name
+		before := slices.Clone(g.Members)
 		if err := change(&g); err != nil {
 			return err
 		}
 		if err := saveSCIMGroup(ctx, q, g); err != nil {
 			return err
 		}
-		g, err = getSCIMGroup(ctx, q, id)
-		return err
+		if g, err = getSCIMGroup(ctx, q, id); err != nil {
+			return err
+		}
+		var what changes
+		what.add(old != g.Name, "name")
+		what.add(!sameMembers(before, g.Members), "people")
+		if len(what) == 0 {
+			return nil
+		}
+		return a.record(ctx, q, AreaPeople, "Changed the %s in the group %s", what, g.Name)
 	})
 	return g, err
 }
@@ -302,7 +339,10 @@ func (a *App) DeleteSCIMGroup(ctx context.Context, id int64) error {
 		if _, err := q.DeleteSCIMGroup(ctx, id); err != nil {
 			return err
 		}
-		return resyncTeam(ctx, q, g.TeamID)
+		if err := resyncTeam(ctx, q, g.TeamID); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPeople, "Deleted the group %s", g.Name)
 	})
 }
 
@@ -319,10 +359,13 @@ func resyncTeam(ctx context.Context, q *store.Queries, team *int64) error {
 // nil.
 func (a *App) LinkSCIMGroup(ctx context.Context, id int64, team *int64) error {
 	return a.tx(ctx, func(q *store.Queries) error {
+		var name string
 		if team != nil {
-			if _, err := q.GetTeam(ctx, *team); err != nil {
+			t, err := q.GetTeam(ctx, *team)
+			if err != nil {
 				return missing(err, "team")
 			}
+			name = t.Name
 		}
 		before, err := getSCIMGroup(ctx, q, id)
 		if err != nil {
@@ -334,6 +377,12 @@ func (a *App) LinkSCIMGroup(ctx context.Context, id int64, team *int64) error {
 		if err := resyncTeam(ctx, q, before.TeamID); err != nil {
 			return err
 		}
-		return syncTeam(ctx, q, team)
+		if err := syncTeam(ctx, q, team); err != nil {
+			return err
+		}
+		if team == nil {
+			return a.record(ctx, q, AreaAccess, "Unlinked the group %s from its team", before.Name)
+		}
+		return a.record(ctx, q, AreaAccess, "Let the group %s decide who is on the team %s", before.Name, name)
 	})
 }

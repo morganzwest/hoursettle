@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -32,6 +33,7 @@ type world struct {
 	t      *testing.T
 	now    time.Time
 	app    *app.App
+	config Config
 	server *httptest.Server
 	routes chi.Routes
 }
@@ -49,7 +51,7 @@ func newWorld(t *testing.T, today string) *world {
 		t.Fatal(err)
 	}
 	w.app = a
-	handler := New(Config{
+	w.config = Config{
 		App:      a,
 		Sessions: scs.New(),
 		Log:      log,
@@ -57,7 +59,8 @@ func newWorld(t *testing.T, today string) *world {
 			"index.html":    {Data: []byte("<title>Hoursettle</title>")},
 			"assets/app.js": {Data: []byte("run()")},
 		},
-	})
+	}
+	handler := New(w.config)
 	w.routes = handler.(chi.Routes)
 	w.server = httptest.NewServer(handler)
 	t.Cleanup(w.server.Close)
@@ -344,7 +347,7 @@ func TestAFullQuarter(t *testing.T) {
 	priya.call("POST", "/api/invoices/"+id+"/issue", nil, 409)
 	priya.call("PUT", "/api/settings", obj{
 		"companyName": "Renamed", "address": "", "paymentDetails": "", "paymentDays": 30,
-		"taxLabel": "VAT", "taxRateBasisPoints": 0, "nextInvoice": 1,
+		"taxLabel": "VAT", "taxRateBasisPoints": 0, "nextInvoice": 2,
 	}, 204)
 	inv = priya.get("/api/invoices/" + id)
 	w.expect("number", at(inv, "number"), 1)
@@ -513,4 +516,38 @@ func TestTooManyLogins(t *testing.T) {
 		w.visitor().call("POST", "/api/login", obj{"email": "a@example.com", "password": "x"}, 422)
 	}
 	w.visitor().call("POST", "/api/login", obj{"email": "a@example.com", "password": "x"}, 429)
+}
+
+// Behind a proxy, one visitor guessing passwords must not lock everyone out,
+// and must not get more guesses by making addresses up.
+func TestBehindAProxy(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	w.config.BehindProxy, w.config.HTTPS = true, true
+	handler := New(w.config)
+	login := func(forwarded ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"email":"a@example.com","password":"x"}`))
+		for _, f := range forwarded {
+			req.Header.Add("X-Forwarded-For", f)
+		}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	for i := range 20 {
+		if res := login(fmt.Sprintf("198.51.100.%d, 203.0.113.7", i)); res.Code != 422 {
+			t.Fatalf("try %d: %d", i, res.Code)
+		}
+	}
+	for _, forwarded := range [][]string{{"203.0.113.7"}, {"8.8.8.8, 203.0.113.7"}, {"8.8.8.8", "203.0.113.7"}} {
+		if res := login(forwarded...); res.Code != 429 {
+			t.Errorf("%v: %d, want 429", forwarded, res.Code)
+		}
+	}
+	res := login("203.0.113.8")
+	if res.Code != 422 {
+		t.Errorf("another visitor: %d, want 422", res.Code)
+	}
+	if res.Header().Get("Strict-Transport-Security") == "" {
+		t.Error("HTTPS is not enforced")
+	}
 }

@@ -109,13 +109,13 @@ func (a *App) CreateAgreement(ctx context.Context, in AgreementInput) (int64, er
 	var id int64
 	err := a.tx(ctx, func(q *store.Queries) error {
 		var err error
-		id, err = createAgreement(ctx, q, in)
+		id, err = a.createAgreement(ctx, q, in)
 		return err
 	})
 	return id, err
 }
 
-func createAgreement(ctx context.Context, q *store.Queries, in AgreementInput) (int64, error) {
+func (a *App) createAgreement(ctx context.Context, q *store.Queries, in AgreementInput) (int64, error) {
 	if err := in.normalise(); err != nil {
 		return 0, err
 	}
@@ -135,14 +135,18 @@ func createAgreement(ctx context.Context, q *store.Queries, in AgreementInput) (
 		return 0, invalid("Check the agreement: %s.", err)
 	}
 
-	if _, err := q.GetClient(ctx, in.ClientID); err != nil {
+	client, err := q.GetClient(ctx, in.ClientID)
+	if err != nil {
 		return 0, missing(err, "client")
 	}
 	id, err := q.CreateAgreement(ctx, p)
 	if err != nil {
 		return 0, err
 	}
-	return id, q.PutTerms(ctx, termsParams(id, in.Terms))
+	if err := q.PutTerms(ctx, termsParams(id, in.Terms)); err != nil {
+		return 0, err
+	}
+	return id, a.record(ctx, q, AreaBilling, "Added the agreement %s, %s, from %s", client.Name, in.Name, formatDate(in.Start))
 }
 
 func termsParams(id int64, t Terms) store.PutTermsParams {
@@ -154,13 +158,15 @@ func termsParams(id int64, t Terms) store.PutTermsParams {
 
 // DeleteAgreement removes an agreement that has never been used.
 func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
-	return a.changeAgreement(ctx, id, func(q *store.Queries, _ *ledger) error {
+	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
 		err := q.DeleteAgreement(ctx, id)
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && (pg.Code == "23503" || pg.Code == "23001") {
 			return conflict("This agreement has projects, time or invoices, so it cannot be deleted. Set an end date instead.")
+		} else if err != nil {
+			return err
 		}
-		return err
+		return a.record(ctx, q, AreaBilling, "Deleted the agreement %s", l)
 	})
 }
 
@@ -174,48 +180,63 @@ type ledger struct {
 	lastClosed *billing.Month
 }
 
+func (l *ledger) String() string { return l.clientName + ", " + l.row.Name }
+
 func loadLedger(ctx context.Context, q *store.Queries, id int64) (*ledger, error) {
 	row, err := q.GetAgreement(ctx, id)
 	if err != nil {
 		return nil, missing(err, "agreement")
 	}
-	l := &ledger{
-		row: row.Agreement, clientName: row.ClientName,
-		overrides: map[billing.Month]billing.Minutes{},
-		used:      map[billing.Month]billing.Minutes{},
+	list, err := loadLedgers(ctx, q, []store.ListAgreementsRow{store.ListAgreementsRow(row)})
+	if err != nil {
+		return nil, err
 	}
-	terms, err := q.ListTerms(ctx, id)
+	return list[0], nil
+}
+
+// loadLedgers fills in several agreements at once.
+func loadLedgers(ctx context.Context, q *store.Queries, rows []store.ListAgreementsRow) ([]*ledger, error) {
+	out, byID, ids := []*ledger{}, map[int64]*ledger{}, []int64{}
+	for _, r := range rows {
+		l := &ledger{
+			row: r.Agreement, clientName: r.ClientName,
+			overrides: map[billing.Month]billing.Minutes{},
+			used:      map[billing.Month]billing.Minutes{},
+		}
+		out, ids = append(out, l), append(ids, r.Agreement.ID)
+		byID[r.Agreement.ID] = l
+	}
+	terms, err := q.ListTerms(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	for _, t := range terms {
+		l := byID[t.AgreementID]
 		l.terms = append(l.terms, Terms{
 			billing.DateOf(t.FromDate), billing.Pence(t.MonthlyFeePence),
 			billing.Minutes(t.AllowanceMinutes), billing.Pence(t.OverageRatePence),
 		})
 	}
-	overrides, err := q.ListOverrides(ctx, id)
+	overrides, err := q.ListOverrides(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	for _, o := range overrides {
-		l.overrides[monthOf(o.Month)] = billing.Minutes(o.Minutes)
+		byID[o.AgreementID].overrides[monthOf(o.Month)] = billing.Minutes(o.Minutes)
 	}
-	used, err := q.UsedByMonth(ctx, &id)
+	used, err := q.UsedByMonth(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	for _, u := range used {
-		l.used[monthOf(u.CountsIn)] = billing.Minutes(u.Minutes)
+		byID[u.AgreementID].used[monthOf(u.CountsIn)] = billing.Minutes(u.Minutes)
 	}
-	closed, err := q.LastClosedMonth(ctx, id)
-	if err == nil {
-		m := monthOf(closed)
-		l.lastClosed = &m
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+	closed, err := q.LastClosedMonths(ctx, ids)
+	for _, c := range closed {
+		m := monthOf(c.Month)
+		byID[c.AgreementID].lastClosed = &m
 	}
-	return l, nil
+	return out, err
 }
 
 // agreement puts the stored settings into the form the calculation uses.
@@ -286,7 +307,20 @@ func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms) error {
 			return conflict("%s is closed. New terms can begin from 1 %s.", formatMonth(t.From.In()), formatMonth(l.firstOpen()))
 		}
 		normaliseTerms(l.row.Kind, &t)
-		return q.PutTerms(ctx, termsParams(id, t))
+		if err := q.PutTerms(ctx, termsParams(id, t)); err != nil {
+			return err
+		}
+		var parts []string
+		if l.row.Kind != PayAsYouGo {
+			parts = append(parts, formatPence(t.MonthlyFee)+" a month")
+		}
+		if l.row.Kind != PayAsYouGo && l.row.Kind != Retainer {
+			parts = append(parts, formatMinutes(t.Allowance))
+		}
+		if l.row.Kind != Retainer {
+			parts = append(parts, formatPence(t.OverageRate)+" an hour")
+		}
+		return a.record(ctx, q, AreaBilling, "Set new terms for %s from %s: %s", l, formatDate(t.From), joinWords(parts))
 	})
 }
 
@@ -307,9 +341,15 @@ func (a *App) OverrideAllowance(ctx context.Context, id int64, m billing.Month, 
 		}
 		month := m.First().Time()
 		if minutes == nil {
-			return q.DeleteOverride(ctx, store.DeleteOverrideParams{AgreementID: id, Month: month})
+			if err := q.DeleteOverride(ctx, store.DeleteOverrideParams{AgreementID: id, Month: month}); err != nil {
+				return err
+			}
+			return a.record(ctx, q, AreaBilling, "Restored the usual hours for %s in %s", l, formatMonth(m))
 		}
-		return q.PutOverride(ctx, store.PutOverrideParams{AgreementID: id, Month: month, Minutes: int64(*minutes)})
+		if err := q.PutOverride(ctx, store.PutOverrideParams{AgreementID: id, Month: month, Minutes: int64(*minutes)}); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaBilling, "Set the hours for %s in %s to %s", l, formatMonth(m), formatMinutes(*minutes))
 	})
 }
 
@@ -333,7 +373,13 @@ func (a *App) EndAgreement(ctx context.Context, id int64, end *billing.Date) err
 				return err
 			}
 		}
-		return q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: id, EndDate: timePtr(end)})
+		if err := q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: id, EndDate: timePtr(end)}); err != nil {
+			return err
+		}
+		if end == nil {
+			return a.record(ctx, q, AreaBilling, "Removed the end date of %s", l)
+		}
+		return a.record(ctx, q, AreaBilling, "Set %s to end on %s", l, formatDate(*end))
 	})
 }
 
@@ -430,19 +476,11 @@ func (a *App) Agreements(ctx context.Context) ([]AgreementSummary, error) {
 // ledgers loads every agreement with the given clients, or with any client if
 // clients is nil.
 func (a *App) ledgers(ctx context.Context, clients []int64) ([]*ledger, error) {
-	rows, err := a.q.ListAgreements(ctx, clients)
+	rows, err := a.q.ListAgreements(ctx, store.ListAgreementsParams{ClientIds: clients})
 	if err != nil {
 		return nil, err
 	}
-	var out []*ledger
-	for _, r := range rows {
-		l, err := loadLedger(ctx, a.q, r.Agreement.ID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, l)
-	}
-	return out, nil
+	return loadLedgers(ctx, a.q, rows)
 }
 
 // Agreement returns one agreement and its history up to this month, to anyone
@@ -505,17 +543,22 @@ func (a *App) Balances(ctx context.Context, u User) ([]Balance, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []Balance{}
-	seen := map[int64]bool{}
+	ids := []int64{}
 	for _, p := range projects {
-		if p.AgreementID == nil || !p.Active || seen[*p.AgreementID] {
-			continue
+		if p.AgreementID != nil && p.Active {
+			ids = append(ids, *p.AgreementID)
 		}
-		seen[*p.AgreementID] = true
-		l, err := loadLedger(ctx, a.q, *p.AgreementID)
-		if err != nil {
-			return nil, err
-		}
+	}
+	rows, err := a.q.ListAgreements(ctx, store.ListAgreementsParams{Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	ledgers, err := loadLedgers(ctx, a.q, rows)
+	if err != nil {
+		return nil, err
+	}
+	out := []Balance{}
+	for _, l := range ledgers {
 		b, ok, err := l.balance(a.today())
 		if err != nil {
 			return nil, err

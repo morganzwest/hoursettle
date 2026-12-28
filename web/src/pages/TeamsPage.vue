@@ -40,7 +40,7 @@ const remove = async () => {
 </script>
 
 <template>
-  <PageHeader title="Teams" :description="can('billing') ? 'Sales and customer success teams, and the clients they look after' : 'Your teams, and the clients they look after'">
+  <PageHeader title="Teams">
     <Button v-if="can('billing')" @click="open()"><PlusIcon />Create team</Button>
   </PageHeader>
   <ErrorNote :message="error" />
@@ -48,10 +48,10 @@ const remove = async () => {
     <EmptyState v-if="!data.teams.length" title="No teams yet" description="People on a team see a dashboard of the clients it looks after. Create one for sales or customer success, then give it clients.">
       <Button @click="open()"><PlusIcon />Create team</Button>
     </EmptyState>
-    <div class="grid gap-4 md:grid-cols-2">
+    <div class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
       <Card v-for="t in data.teams" :key="t.id">
         <CardHeader>
-          <CardTitle class="text-base">{{ t.name }}</CardTitle>
+          <CardTitle>{{ t.name }}</CardTitle>
           <CardDescription>{{ teamKinds[t.kind] }}, {{ t.seesMoney ? 'sees hours and money' : 'sees hours only' }}</CardDescription>
           <CardAction v-if="can('billing')">
             <DropdownMenu>
@@ -64,7 +64,7 @@ const remove = async () => {
           </CardAction>
         </CardHeader>
         <CardContent class="flex-1">
-          <ul class="space-y-3">
+          <ul class="space-y-2">
             <li v-for="m in t.members" :key="m.userId" class="flex items-start gap-2.5" :class="{ 'opacity-60': !m.active }">
               <PersonAvatar :name="m.name" />
               <div class="min-w-0">
@@ -73,10 +73,10 @@ const remove = async () => {
               </div>
             </li>
             <li v-if="!t.members.length" class="text-muted-foreground">Nobody is on this team yet.</li>
-            <li v-if="clientsOf(t.id, null)" class="border-t pt-3 text-xs text-muted-foreground">Without an owner: {{ clientsOf(t.id, null) }}</li>
+            <li v-if="clientsOf(t.id, null)" class="border-t pt-2 text-xs text-muted-foreground">Without an owner: {{ clientsOf(t.id, null) }}</li>
           </ul>
         </CardContent>
-        <CardFooter class="justify-between border-t py-2.5">
+        <CardFooter class="justify-between border-t py-1.5">
           <span class="text-muted-foreground">{{ t.clients }} {{ t.clients === 1 ? 'client' : 'clients' }}{{ t.synced ? ', people synced by SCIM' : '' }}</span>
           <Button variant="ghost" size="sm" as-child><RouterLink :to="`/dashboard?team=${t.id}`">Dashboard</RouterLink></Button>
         </CardFooter>

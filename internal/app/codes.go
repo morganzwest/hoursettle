@@ -122,7 +122,7 @@ func (a *App) FinishCodes(ctx context.Context, u User, code string) ([]string, e
 	if err := a.checkCode(ctx, u.ID, code); err != nil {
 		return nil, err
 	}
-	return a.NewRecoveryCodes(ctx, u)
+	return a.newRecoveryCodes(ctx, u, "Set up an authenticator app")
 }
 
 // CheckCode accepts a code from the user's authenticator app, or one of their
@@ -188,6 +188,10 @@ func (a *App) checkCode(ctx context.Context, user int64, code string) error {
 // NewRecoveryCodes replaces a user's recovery codes. They cannot be shown
 // again.
 func (a *App) NewRecoveryCodes(ctx context.Context, u User) ([]string, error) {
+	return a.newRecoveryCodes(ctx, u, "Made new recovery codes")
+}
+
+func (a *App) newRecoveryCodes(ctx context.Context, u User, summary string) ([]string, error) {
 	if on, err := a.hasCodes(ctx, u.ID); err != nil {
 		return nil, err
 	} else if !on {
@@ -203,7 +207,10 @@ func (a *App) NewRecoveryCodes(ctx context.Context, u User) ([]string, error) {
 		if err := q.DeleteRecoveryCodes(ctx, u.ID); err != nil {
 			return err
 		}
-		return q.AddRecoveryCodes(ctx, store.AddRecoveryCodesParams{UserID: u.ID, Hashes: hashes})
+		if err := q.AddRecoveryCodes(ctx, store.AddRecoveryCodesParams{UserID: u.ID, Hashes: hashes}); err != nil {
+			return err
+		}
+		return a.record(As(ctx, u), q, AreaAccess, "%s", summary)
 	})
 }
 
@@ -217,6 +224,7 @@ func (a *App) RemoveCodes(ctx context.Context, u User) error {
 		return conflict("Everyone must use an authenticator app here. Ask an admin if you need to move to a new phone.")
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
-		return errors.Join(q.DeleteAuthenticator(ctx, u.ID), q.DeleteRecoveryCodes(ctx, u.ID))
+		return errors.Join(q.DeleteAuthenticator(ctx, u.ID), q.DeleteRecoveryCodes(ctx, u.ID),
+			a.record(As(ctx, u), q, AreaAccess, "Removed their authenticator app"))
 	})
 }

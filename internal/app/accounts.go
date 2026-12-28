@@ -61,8 +61,10 @@ func (a *App) Setup(ctx context.Context, in SetupInput) (User, error) {
 		if err != nil {
 			return err
 		}
-		user, err = a.user(ctx, q, row)
-		return err
+		if user, err = a.user(ctx, q, row); err != nil {
+			return err
+		}
+		return a.record(As(ctx, user), q, AreaCompany, "Set up Hoursettle for %s", in.Company)
 	})
 	return user, err
 }
@@ -207,7 +209,8 @@ func (a *App) Invite(ctx context.Context, email, role string, team *int64) (stri
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	return a.createLink(ctx, store.CreateLinkParams{Email: email, Role: role, TeamID: team, ExpiresAt: a.now().Add(inviteLasts)})
+	return a.createLink(ctx, store.CreateLinkParams{Email: email, Role: role, TeamID: team, ExpiresAt: a.now().Add(inviteLasts)},
+		"Invited "+email+" as "+roleName(role))
 }
 
 // ResetPassword returns the secret for a link that lets a user choose a new
@@ -219,17 +222,27 @@ func (a *App) ResetPassword(ctx context.Context, userID int64) (string, error) {
 	}
 	return a.createLink(ctx, store.CreateLinkParams{
 		Email: user.Email, Role: user.Role, UserID: &user.ID, ExpiresAt: a.now().Add(resetLasts),
-	})
+	}, "Made a password reset link for "+user.Name)
 }
 
-func (a *App) createLink(ctx context.Context, p store.CreateLinkParams) (string, error) {
+func roleName(role string) string {
+	if role == Admin {
+		return "an admin"
+	}
+	return "a " + role
+}
+
+func (a *App) createLink(ctx context.Context, p store.CreateLinkParams, summary string) (string, error) {
 	secret := rand.Text()
 	p.TokenHash = hashSecret(secret)
 	return secret, a.tx(ctx, func(q *store.Queries) error {
 		if err := q.DeleteLinksFor(ctx, p.Email); err != nil {
 			return err
 		}
-		return q.CreateLink(ctx, p)
+		if err := q.CreateLink(ctx, p); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPeople, "%s", summary)
 	})
 }
 
@@ -240,11 +253,13 @@ func hashSecret(secret string) []byte {
 
 // CancelInvite stops an invite link from working.
 func (a *App) CancelInvite(ctx context.Context, id int64) error {
-	n, err := a.q.DeleteInvite(ctx, id)
-	if err == nil && n == 0 {
-		err = pgx.ErrNoRows
-	}
-	return missing(err, "invite")
+	return a.tx(ctx, func(q *store.Queries) error {
+		email, err := q.DeleteInvite(ctx, id)
+		if err != nil {
+			return missing(err, "invite")
+		}
+		return a.record(ctx, q, AreaPeople, "Cancelled the invite for %s", email)
+	})
 }
 
 // Link describes a one-time link to the person opening it.
@@ -321,8 +336,14 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 		if err != nil {
 			return err
 		}
-		user, err = a.user(ctx, q, created)
-		return err
+		if user, err = a.user(ctx, q, created); err != nil {
+			return err
+		}
+		summary := "Accepted an invite as " + roleName(user.Role)
+		if row.UserID != nil {
+			summary = "Chose a new password from a reset link"
+		}
+		return a.record(As(ctx, user), q, AreaPeople, "%s", summary)
 	})
 	return user, err
 }
@@ -337,13 +358,25 @@ func (a *App) UpdateAccess(ctx context.Context, id int64, role string, active bo
 		if err := q.LockUsers(ctx); err != nil {
 			return err
 		}
-		if _, err := q.GetUser(ctx, id); err != nil {
+		old, err := q.GetUser(ctx, id)
+		if err != nil {
 			return missing(err, "person")
 		}
 		if err := q.UpdateUserAccess(ctx, store.UpdateUserAccessParams{ID: id, Role: role, Active: active}); err != nil {
 			return err
 		}
-		return keepAdmin(ctx, q)
+		if err := keepAdmin(ctx, q); err != nil {
+			return err
+		}
+		if old.Role != role {
+			if err := a.record(ctx, q, AreaPeople, "Made %s %s instead of %s", old.Name, roleName(role), roleName(old.Role)); err != nil {
+				return err
+			}
+		}
+		if old.Active != active {
+			return a.record(ctx, q, AreaPeople, "Turned %s the account of %s", onOff(active), old.Name)
+		}
+		return nil
 	})
 }
 
@@ -360,9 +393,11 @@ func keepAdmin(ctx context.Context, q *store.Queries) error {
 type Settings struct {
 	CompanyName     string `json:"companyName"`
 	Address         string `json:"address"`
+	CompanyNumber   string `json:"companyNumber"`
 	PaymentDetails  string `json:"paymentDetails"`
 	PaymentDays     int32  `json:"paymentDays"`
 	TaxLabel        string `json:"taxLabel"`
+	TaxNumber       string `json:"taxNumber"`
 	TaxRateBasisPts int32  `json:"taxRateBasisPoints"`
 	NextInvoice     int32  `json:"nextInvoice"`
 }
@@ -370,29 +405,82 @@ type Settings struct {
 // Settings returns the company details.
 func (a *App) Settings(ctx context.Context) (Settings, error) {
 	s, err := a.q.GetSettings(ctx)
-	return Settings{s.CompanyName, s.Address, s.PaymentDetails, s.PaymentDays, s.TaxLabel, s.TaxRateBp, s.NextInvoice}, err
+	return toSettings(s), err
 }
 
-// UpdateSettings changes the company details. Issued invoices keep the old ones.
-func (a *App) UpdateSettings(ctx context.Context, s Settings) error {
-	for _, check := range []error{
+func toSettings(s store.Setting) Settings {
+	return Settings{
+		CompanyName: s.CompanyName, Address: s.Address, CompanyNumber: s.CompanyNumber, PaymentDetails: s.PaymentDetails,
+		PaymentDays: s.PaymentDays, TaxLabel: s.TaxLabel, TaxNumber: s.TaxNumber, TaxRateBasisPts: s.TaxRateBp, NextInvoice: s.NextInvoice,
+	}
+}
+
+var errPaymentDays = invalid("Payment days must be from 0 to 365.")
+
+const maxInvoiceNumber = 99_999_999
+
+func (s *Settings) check() error {
+	for _, err := range []error{
 		text(&s.CompanyName, "your company name", 100),
 		optional(&s.Address, "the address", 500),
+		optional(&s.CompanyNumber, "the company number", 40),
 		optional(&s.PaymentDetails, "the payment details", 1000),
 		text(&s.TaxLabel, "a name for the tax", 20),
+		optional(&s.TaxNumber, "the tax number", 40),
 	} {
-		if check != nil {
-			return check
+		if err != nil {
+			return err
 		}
 	}
 	if s.PaymentDays < 0 || s.PaymentDays > 365 {
-		return invalid("Payment days must be from 0 to 365.")
+		return errPaymentDays
 	}
 	if s.TaxRateBasisPts < 0 || s.TaxRateBasisPts > 100_00 {
 		return invalid("The tax rate must be from 0%% to 100%%.")
 	}
-	return a.q.UpdateSettings(ctx, store.UpdateSettingsParams{
-		CompanyName: s.CompanyName, Address: s.Address, PaymentDetails: s.PaymentDetails,
-		PaymentDays: s.PaymentDays, TaxLabel: s.TaxLabel, TaxRateBp: s.TaxRateBasisPts,
+	if s.NextInvoice < 1 || s.NextInvoice > maxInvoiceNumber {
+		return invalid("The next invoice number must be from 1 to %d.", maxInvoiceNumber)
+	}
+	return nil
+}
+
+// UpdateSettings changes the company details. Issued invoices keep the old ones.
+func (a *App) UpdateSettings(ctx context.Context, s Settings) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	return a.tx(ctx, func(q *store.Queries) error {
+		// Issuing an invoice waits for this lock, so the number stays free.
+		row, err := q.LockSettings(ctx)
+		if err != nil {
+			return err
+		}
+		last, err := q.LastInvoiceNumber(ctx)
+		if err != nil {
+			return err
+		}
+		if s.NextInvoice <= last {
+			return conflict("Invoice %04d has been issued, so the next number must be %d or higher.", last, last+1)
+		}
+		old := toSettings(row)
+		err = q.UpdateSettings(ctx, store.UpdateSettingsParams{
+			CompanyName: s.CompanyName, Address: s.Address, PaymentDetails: s.PaymentDetails, PaymentDays: s.PaymentDays,
+			TaxLabel: s.TaxLabel, TaxRateBp: s.TaxRateBasisPts, CompanyNumber: s.CompanyNumber, TaxNumber: s.TaxNumber, NextInvoice: s.NextInvoice,
+		})
+		if err != nil {
+			return err
+		}
+		var what changes
+		what.add(old.CompanyName != s.CompanyName, "name")
+		what.add(old.Address != s.Address, "address")
+		what.add(old.CompanyNumber != s.CompanyNumber, "company number")
+		what.add(old.PaymentDetails != s.PaymentDetails, "payment details")
+		what.add(old.PaymentDays != s.PaymentDays, "payment days")
+		what.add(old.TaxLabel != s.TaxLabel || old.TaxNumber != s.TaxNumber || old.TaxRateBasisPts != s.TaxRateBasisPts, "tax")
+		what.add(old.NextInvoice != s.NextInvoice, "next invoice number")
+		if len(what) == 0 {
+			return nil
+		}
+		return a.record(ctx, q, AreaCompany, "Changed the company's %s", what)
 	})
 }

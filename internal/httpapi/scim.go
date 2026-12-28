@@ -69,7 +69,7 @@ func (s *server) requireSCIM(next http.Handler) http.Handler {
 			scimError(w, http.StatusUnauthorized, "", "SCIM is off, or the token is wrong.")
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(app.AsProvider(r.Context())))
 	})
 }
 

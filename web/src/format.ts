@@ -64,6 +64,7 @@ const show = (date: string, options: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' }).format(utc(date))
 
 export const longDate = (d: string) => show(d, { day: 'numeric', month: 'long', year: 'numeric' })
+export const mediumDate = (d: string) => show(d, { day: 'numeric', month: 'short', year: 'numeric' })
 export const dayMonth = (d: string) => show(d, { day: 'numeric', month: 'long' })
 export const dayNumber = (d: string) => Number(d.slice(8))
 export const weekday = (d: string) => show(d, { weekday: 'long' })
@@ -81,6 +82,13 @@ export function addDays(date: string, n: number): string {
 
 /** The Monday of the week containing a date. */
 export const monday = (date: string) => addDays(date, -((utc(date).getUTCDay() + 6) % 7))
+
+/** The first and last days of the month a date is in, or of one some months away. */
+export function monthRange(date: string, away = 0, length = 1): [string, string] {
+  const [year, month] = date.split('-').map(Number) as [number, number]
+  const day = (m: number, d: number) => new Date(Date.UTC(year, m, d)).toISOString().slice(0, 10)
+  return [day(month - 1 + away, 1), day(month - 1 + away + length, 0)]
+}
 
 /** Today where the person is, not in UTC. */
 export function today(): string {

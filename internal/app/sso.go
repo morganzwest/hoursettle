@@ -62,12 +62,14 @@ func (a *App) signIn(ctx context.Context, who identity) (User, error) {
 		key := store.GetIdentityParams{Provider: who.Provider, Issuer: who.Issuer, Subject: who.Subject}
 		id, err := q.GetIdentity(ctx, key)
 		var row store.User
+		first := false
 		switch {
 		case err == nil:
 			row, err = q.GetUser(ctx, id)
 		case errors.Is(err, pgx.ErrNoRows):
 			if row, err = a.firstVisit(ctx, q, settings, email, who.Name); err == nil {
 				err = q.CreateIdentity(ctx, store.CreateIdentityParams{Provider: key.Provider, Issuer: key.Issuer, Subject: key.Subject, UserID: row.ID})
+				first = true
 			}
 		}
 		if err != nil {
@@ -76,8 +78,10 @@ func (a *App) signIn(ctx context.Context, who identity) (User, error) {
 		if !row.Active {
 			return errAccountOff
 		}
-		user, err = a.user(ctx, q, row)
-		return err
+		if user, err = a.user(ctx, q, row); err != nil || !first {
+			return err
+		}
+		return a.record(As(ctx, user), q, AreaPeople, "Connected their account to %s", wayIn(who.Provider))
 	})
 	return user, err
 }

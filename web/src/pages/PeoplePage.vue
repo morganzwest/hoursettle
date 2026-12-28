@@ -79,7 +79,7 @@ const cancelInvite = async (id: number) => {
 </script>
 
 <template>
-  <PageHeader title="People" :description="can('admin') ? 'Who can sign in, and what they can reach' : 'Who can sign in. An admin can change this.'">
+  <PageHeader title="People">
     <Button v-if="can('admin')" @click="startInvite"><PlusIcon />Invite someone</Button>
   </PageHeader>
   <ErrorNote class="mb-3" :message="loadError || error" />
@@ -89,21 +89,22 @@ const cancelInvite = async (id: number) => {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Name</TableHead><TableHead>Role</TableHead><TableHead class="max-md:hidden">Teams</TableHead>
+              <TableHead>Name</TableHead><TableHead class="max-xl:hidden">Email</TableHead><TableHead>Role</TableHead><TableHead class="max-md:hidden">Teams</TableHead>
               <TableHead v-if="can('admin')" class="max-lg:hidden">Signs in with</TableHead><TableHead v-if="can('admin')"><span class="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             <TableRow v-for="p in data.users" :key="p.id">
-              <TableCell class="py-2.5">
-                <div class="flex items-center gap-2.5" :class="{ 'opacity-60': !p.active }">
-                  <PersonAvatar :name="p.name" class="max-sm:hidden" />
+              <TableCell>
+                <div class="flex items-center gap-2" :class="{ 'opacity-60': !p.active }">
+                  <PersonAvatar :name="p.name" class="size-6 max-sm:hidden" />
                   <div class="min-w-0">
                     <p class="flex items-center gap-1.5 font-medium">{{ p.name }}<Badge v-if="!p.active" variant="outline">Deactivated</Badge></p>
-                    <p class="truncate text-xs text-muted-foreground max-sm:max-w-32">{{ p.email }}</p>
+                    <p class="max-w-32 truncate text-xs text-muted-foreground sm:max-w-60 xl:hidden">{{ p.email }}</p>
                   </div>
                 </div>
               </TableCell>
+              <TableCell class="text-muted-foreground max-xl:hidden">{{ p.email }}</TableCell>
               <TableCell>
                 <AppSelect v-if="can('admin') && p.active" :key="p.role + data.users.length" :model-value="p.role" :options="roles" size="sm" class="w-28" :disabled="busy" :aria-label="`Role for ${p.name}`" @update:model-value="update(p, { role: $event! })" />
                 <template v-else>{{ roleNames[p.role] }}</template>
@@ -134,11 +135,11 @@ const cancelInvite = async (id: number) => {
       </CardContent>
     </Card>
 
-    <Card v-if="data.invites.length" class="mt-4">
+    <Card v-if="data.invites.length" class="mt-3">
       <CardHeader><CardTitle>Waiting to join</CardTitle></CardHeader>
       <CardContent>
         <ul class="divide-y">
-          <li v-for="i in data.invites" :key="i.id" class="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+          <li v-for="i in data.invites" :key="i.id" class="flex items-center justify-between gap-3 py-1.5 first:pt-0 last:pb-0">
             <div class="min-w-0">
               <p class="truncate font-medium">{{ i.email }}</p>
               <p class="text-xs text-muted-foreground">{{ roleNames[i.role] }}{{ i.team ? `, ${i.team}` : '' }}. Link works until {{ shortDate(i.expiresAt.slice(0, 10)) }}</p>

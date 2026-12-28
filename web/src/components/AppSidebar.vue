@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
-  Building2Icon, CalendarCheckIcon, ChevronsUpDownIcon, ClockIcon, FolderIcon, KeyRoundIcon, LayoutDashboardIcon, LogOutIcon, MonitorIcon,
-  MoonIcon, ReceiptTextIcon, SettingsIcon, SunIcon, UserCogIcon, UsersIcon,
+  Building2Icon, CalendarCheckIcon, ChartColumnIcon, ChevronsUpDownIcon, ClockIcon, FolderIcon, HistoryIcon, KeyRoundIcon, LayoutDashboardIcon,
+  LogOutIcon, MonitorIcon, MoonIcon, ReceiptTextIcon, SettingsIcon, SunIcon, UserCogIcon, UsersIcon,
 } from '@lucide/vue'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
@@ -23,8 +23,8 @@ const groups = computed(() =>
     [
       ['Clients', 'clients', [['/dashboard', 'Dashboard', LayoutDashboardIcon], ['/clients', 'Clients', Building2Icon], ['/teams', 'Teams', UsersIcon]]],
       ['Work', 'work', [['/week', 'Time', ClockIcon], ['/projects', 'Projects', FolderIcon]]],
-      ['Billing', 'billing', [['/month-end', 'Month end', CalendarCheckIcon], ['/invoices', 'Invoices', ReceiptTextIcon]]],
-      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin']]],
+      ['Billing', 'billing', [['/month-end', 'Month end', CalendarCheckIcon], ['/invoices', 'Invoices', ReceiptTextIcon], ['/reports', 'Reports', ChartColumnIcon]]],
+      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin'], ['/activity', 'Activity', HistoryIcon, 'admin']]],
     ] as [string, Scope, [string, string, typeof ClockIcon, Scope?][]][]
   )
     .filter(([, scope]) => can(scope))
@@ -45,10 +45,10 @@ const themes = [
     <SidebarHeader>
       <SidebarMenu>
         <SidebarMenuItem>
-          <SidebarMenuButton as-child size="lg">
+          <SidebarMenuButton as-child class="group-data-[collapsible=icon]:p-1!">
             <RouterLink to="/" @click="setOpenMobile(false)">
-              <img src="/icon.svg" alt="" class="size-8" />
-              <span class="text-base font-semibold">Hoursettle</span>
+              <img src="/icon.svg" alt="" class="-ml-0.5 size-6 group-data-[collapsible=icon]:ml-0" />
+              <span class="font-semibold">Hoursettle</span>
             </RouterLink>
           </SidebarMenuButton>
         </SidebarMenuItem>

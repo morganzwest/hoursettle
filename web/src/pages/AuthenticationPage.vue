@@ -92,7 +92,7 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
 </script>
 
 <template>
-  <PageHeader title="Authentication" description="How people sign in, and who can" />
+  <PageHeader title="Authentication" />
   <ErrorNote :message="loadError" />
   <form v-if="panel && form" class="max-w-3xl" @submit.prevent="save">
     <Alert v-if="!panel.hasKey" class="mb-4">

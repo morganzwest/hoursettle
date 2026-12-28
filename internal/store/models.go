@@ -75,12 +75,23 @@ type Client struct {
 	ContactEmail string
 	Address      string
 	Active       bool
+	Reference    string
+	PaymentDays  *int32
 }
 
 type ClientTeam struct {
 	ClientID int64
 	TeamID   int64
 	OwnerID  *int64
+}
+
+type Event struct {
+	ID      int64
+	At      time.Time
+	ActorID *int64
+	Actor   string
+	Area    string
+	Summary string
 }
 
 type Identity struct {
@@ -91,24 +102,28 @@ type Identity struct {
 }
 
 type Invoice struct {
-	ID             int64
-	ClientID       int64
-	AgreementID    int64
-	Month          *time.Time
-	Status         string
-	Number         *int32
-	IssuedOn       *time.Time
-	DueOn          *time.Time
-	SellerName     string
-	SellerAddress  string
-	PaymentDetails string
-	BuyerName      string
-	BuyerContact   string
-	BuyerAddress   string
-	TaxLabel       string
-	TaxRateBp      int32
-	Statement      []byte
-	CreatedAt      time.Time
+	ID                  int64
+	ClientID            int64
+	AgreementID         int64
+	Month               *time.Time
+	Status              string
+	Number              *int32
+	IssuedOn            *time.Time
+	DueOn               *time.Time
+	SellerName          string
+	SellerAddress       string
+	PaymentDetails      string
+	BuyerName           string
+	BuyerContact        string
+	BuyerAddress        string
+	TaxLabel            string
+	TaxRateBp           int32
+	Statement           []byte
+	CreatedAt           time.Time
+	SellerCompanyNumber string
+	SellerTaxNumber     string
+	BuyerReference      string
+	PaidOn              *time.Time
 }
 
 type InvoiceLine struct {
@@ -201,6 +216,8 @@ type Setting struct {
 	TaxLabel       string
 	TaxRateBp      int32
 	NextInvoice    int32
+	CompanyNumber  string
+	TaxNumber      string
 }
 
 type Settlement struct {

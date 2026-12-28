@@ -34,7 +34,7 @@ function open(p?: Project) {
 </script>
 
 <template>
-  <PageHeader title="Projects" :description="can('billing') ? 'What people log time to' : 'What you can log time to'">
+  <PageHeader title="Projects">
     <Button v-if="can('billing')" @click="open()"><PlusIcon />Add project</Button>
   </PageHeader>
   <ErrorNote :message="error" />
@@ -57,7 +57,7 @@ function open(p?: Project) {
           </TableHeader>
           <TableBody>
             <TableRow v-for="p in listed" :key="p.id">
-              <TableCell class="py-3 font-medium whitespace-normal">{{ p.name }}</TableCell>
+              <TableCell class="font-medium whitespace-normal">{{ p.name }}</TableCell>
               <TableCell>
                 <RouterLink v-if="p.clientId && can('billing')" :to="`/clients/${p.clientId}`" class="hover:underline">{{ p.clientName }}</RouterLink>
                 <template v-else-if="p.clientName">{{ p.clientName }}</template>
@@ -65,11 +65,11 @@ function open(p?: Project) {
               </TableCell>
               <TableCell class="text-muted-foreground max-md:hidden">{{ p.agreementName || 'Not billable' }}</TableCell>
               <TableCell v-if="can('billing')" class="max-w-56 truncate text-muted-foreground max-md:hidden">{{ names(p) }}</TableCell>
-              <TableCell v-if="can('billing')" class="text-right"><Button variant="ghost" size="sm" :aria-label="`Edit ${p.name}`" @click="open(p)">Edit</Button></TableCell>
+              <TableCell v-if="can('billing')" class="text-right"><Button variant="ghost" size="xs" :aria-label="`Edit ${p.name}`" @click="open(p)">Edit</Button></TableCell>
             </TableRow>
           </TableBody>
         </Table>
-        <p v-else class="py-8 text-center text-muted-foreground">No projects match.</p>
+        <p v-else class="py-6 text-center text-muted-foreground">No projects match.</p>
       </CardContent>
     </Card>
   </template>

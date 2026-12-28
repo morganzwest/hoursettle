@@ -108,10 +108,10 @@ const remove = async () => {
 </script>
 
 <template>
+  <PageHeader v-if="!a" title="Agreement" :trail="[['/clients', 'Clients']]" />
   <ErrorNote :message="loadError" />
   <template v-if="a">
-    <PageHeader :title="a.name">
-      <template #above><RouterLink :to="`/clients/${a.clientId}`" class="text-sm text-muted-foreground hover:text-foreground">{{ a.clientName }}</RouterLink></template>
+    <PageHeader :title="a.name" :trail="[['/clients', 'Clients'], [`/clients/${a.clientId}`, a.clientName]]">
       <template #description>{{ describe(a) }}. Started {{ longDate(a.start) }}{{ a.end ? `, ${a.end < today() ? 'ended' : 'ends'} ${longDate(a.end)}` : '' }}.</template>
       <template v-if="can('billing')">
         <Button v-if="a.kind !== 'fixed'" variant="outline" @click="open('terms')">Change terms</Button>
@@ -137,11 +137,11 @@ const remove = async () => {
       </CardContent>
     </Card>
 
-    <div v-else class="space-y-4">
+    <div v-else class="space-y-3">
       <EmptyState v-if="!a.windows.length" title="Not started yet" description="Its months appear here once it starts." />
       <Card v-for="w in a.windows" :key="w.first">
         <CardHeader>
-          <CardTitle class="text-base">{{ title(w) }}</CardTitle>
+          <CardTitle>{{ title(w) }}</CardTitle>
           <CardDescription v-if="measured || w.billedMinutes">{{ result(w) }}</CardDescription>
         </CardHeader>
         <CardContent class="grid items-start gap-x-10 gap-y-6" :class="{ 'md:grid-cols-2': measured }">
