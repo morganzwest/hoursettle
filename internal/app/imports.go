@@ -427,7 +427,7 @@ func (a *App) planClients(ctx context.Context, q *store.Queries, r *reading, row
 
 func sameClient(a, b Client) bool {
 	days := equalPtr(a.PaymentDays, b.PaymentDays)
-	a.PaymentDays, b.PaymentDays = nil, nil
+	a.PaymentDays, b.PaymentDays, a.Name = nil, nil, b.Name
 	return days && a == b
 }
 

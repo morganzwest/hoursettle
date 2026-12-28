@@ -20,7 +20,9 @@ require (
 	github.com/wneessen/go-mail v0.8.2
 	github.com/xuri/excelize/v2 v2.11.1
 	golang.org/x/image v0.49.0
+	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
+	golang.org/x/text v0.45.0
 )
 
 require (
@@ -50,8 +52,6 @@ require (
 	github.com/zeebo/xxh3 v1.0.2 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
-	golang.org/x/text v0.45.0 // indirect
 )
