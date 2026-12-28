@@ -29,7 +29,7 @@ const messages = useTemplateRef<HTMLElement>('messages')
 async function toggleOpen(id: number) {
   openId.value = id === openId.value ? undefined : id
   await nextTick()
-  messages.value?.scrollIntoView({ block: 'nearest' })
+  messages.value?.scrollIntoView({ block: 'start' })
   messages.value?.focus({ preventScroll: true })
 }
 
@@ -129,7 +129,7 @@ const remove = async () => {
     </CardContent>
   </Card>
 
-  <section v-if="opened" ref="messages" tabindex="-1" aria-label="Messages" class="mt-3 scroll-my-3 outline-none">
+  <section v-if="opened" ref="messages" tabindex="-1" aria-label="Messages" class="mt-3 scroll-mt-14 outline-none">
   <Card>
     <CardHeader><CardTitle>Messages in the last 30 days</CardTitle><CardDescription class="wrap-anywhere">{{ opened.url }}</CardDescription></CardHeader>
     <CardContent>

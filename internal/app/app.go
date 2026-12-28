@@ -49,9 +49,10 @@ type App struct {
 	connectionsOff bool
 	connecting     *connecting
 	webhooks       *http.Client
-	anyAddress     bool   // webhooks can go to this computer, for tests
-	booksAt        string // a stand-in for Xero and QuickBooks, for tests
-	renewing       sync.Mutex
+	anyAddress     bool          // webhooks can go to this computer, for tests
+	booksAt        string        // a stand-in for Xero and QuickBooks, for tests
+	renewing       sync.Mutex    // guards renewal
+	renewal        *renewal      // the one going on, if any
 	importing      chan struct{} // holds one for each file being read
 }
 

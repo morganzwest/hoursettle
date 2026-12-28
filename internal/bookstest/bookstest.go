@@ -68,9 +68,10 @@ type Server struct {
 
 	// The organisation. Change them before connecting.
 	OrgID, OrgName, Currency, Country string
-	Numbers, SalesTax                 bool // QuickBooks preferences
-	Deny                              bool // whoever signs in says no
-	Closed                            bool // nothing answers
+	Numbers, SalesTax                 bool  // QuickBooks preferences
+	Deny                              bool  // whoever signs in says no
+	Closed                            bool  // nothing answers
+	Ended                             int64 // a tax rate that is no longer offered
 
 	redirect string
 	event    string
@@ -84,14 +85,14 @@ type Server struct {
 	bodies   map[string]string
 	fail     []Answer
 	creates  int
-	hook     func()
+	hooks    map[string]func() // by what is being asked for
 }
 
 // Handler starts a set of accounts. The address is where it will be served.
 func Handler(provider, address string) *Server {
 	return &Server{
 		URL: address, provider: provider, OrgID: "4620816365", OrgName: "Marlow Consulting Ltd", Currency: "GBP", Country: "GB", Numbers: true, SalesTax: true,
-		codes: map[string]bool{}, access: map[string]bool{}, replies: map[string][]byte{}, bodies: map[string]string{},
+		codes: map[string]bool{}, access: map[string]bool{}, replies: map[string][]byte{}, bodies: map[string]string{}, hooks: map[string]func(){},
 	}
 }
 
@@ -189,11 +190,21 @@ func (s *Server) Fail(how ...Answer) {
 	s.fail = append(s.fail, how...)
 }
 
-// Meanwhile runs something while the next invoice is being created.
-func (s *Server) Meanwhile(f func()) {
+// What Meanwhile can wait for.
+const (
+	Creating   = "an invoice is created"
+	Voiding    = "an invoice is voided"
+	AddingWho  = "a contact is added"
+	SigningOn  = "somebody signs in, or a token is renewed"
+	everything = "anything else"
+)
+
+// Meanwhile runs something the next time that something is asked for, before
+// it is done.
+func (s *Server) Meanwhile(what string, f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hook = f
+	s.hooks[what] = f
 }
 
 // Expire ends the access token, and the refresh token too if all is true.
@@ -231,12 +242,13 @@ type object = map[string]any
 // ServeHTTP answers as the service would.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	hook := func() {}
-	if s.hook != nil && s.creating(r) {
-		hook, s.hook = s.hook, nil
-	}
+	what := kind(r)
+	hook := s.hooks[what]
+	delete(s.hooks, what)
 	s.mu.Unlock()
-	hook()
+	if hook != nil {
+		hook()
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -271,7 +283,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	body, _ := io.ReadAll(r.Body)
 	key := r.Header.Get("Idempotency-Key") + r.URL.Query().Get("requestid")
-	if s.creating(r) {
+	if kind(r) == Creating {
 		s.creates++
 	}
 	how := Answer(-1)
@@ -315,9 +327,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(record.Body.Bytes())
 }
 
-func (s *Server) creating(r *http.Request) bool {
-	return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/Invoices") ||
-		r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/invoice") && r.URL.Query().Get("operation") == ""
+func kind(r *http.Request) string {
+	path := strings.ToLower(r.URL.Path)
+	switch {
+	case path == "/connect/token" || path == "/oauth2/v1/tokens/bearer":
+		return SigningOn
+	case r.Method == http.MethodGet:
+		return everything
+	case strings.HasSuffix(path, "/contacts") || strings.HasSuffix(path, "/customer"):
+		return AddingWho
+	case strings.Contains(path, "/invoices/") || r.URL.Query().Get("operation") == "void":
+		return Voiding
+	case strings.HasSuffix(path, "/invoices") || strings.HasSuffix(path, "/invoice"):
+		return Creating
+	}
+	return everything
 }
 
 func (s *Server) refuse(w http.ResponseWriter, message, code string) {
@@ -498,6 +522,9 @@ func (s *Server) readXero(w http.ResponseWriter, r *http.Request) {
 		}})
 	case "TaxRates":
 		for _, t := range taxes {
+			if t.rate == s.Ended && t.rate > 0 {
+				continue
+			}
 			list = append(list, object{"Name": t.name, "TaxType": t.xero, "Status": "ACTIVE", "CanApplyToRevenue": true, "EffectiveRate": json.Number(big.NewRat(t.rate, 100).FloatString(4))})
 		}
 		list = append(list, object{"Name": "20% (VAT on Expenses)", "TaxType": "INPUT2", "Status": "ACTIVE", "CanApplyToRevenue": false, "EffectiveRate": 20})
@@ -688,6 +715,9 @@ func (s *Server) readQuickBooks(w http.ResponseWriter, r *http.Request) {
 		}
 	case "TaxCode":
 		for _, t := range taxes {
+			if t.rate == s.Ended && t.rate > 0 {
+				continue
+			}
 			list = append(list, object{"Id": t.quickbooks, "Name": t.name, "Active": true, "SalesTaxRateList": object{"TaxRateDetail": []object{{"TaxRateRef": object{"value": "r" + t.quickbooks}}}}})
 		}
 		list = append(list, object{"Id": "2", "Name": "Out of scope", "Active": true, "SalesTaxRateList": object{"TaxRateDetail": []object{}}})

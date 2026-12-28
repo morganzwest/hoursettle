@@ -195,6 +195,10 @@ func TestImportTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// All that is missing is listed at once, even beside somebody unknown.
+	preview = priya.upload("time", leaver, "", 200)
+	w.expect("missing clients", at(preview, "newClients"), []string{"Nobody"})
+	w.expect("missing projects", at(preview, "newProjects"), [][]string{{"Nobody", "Thing"}})
 	leaver = strings.Join(strings.Split(leaver, "\n")[:2], "\n")
 	priya.saveFile("time", leaver, "addPeople=true")
 	w.expect("again", counts(priya.upload("time", leaver, "addPeople=true", 200)), "0 1 0")
@@ -207,7 +211,7 @@ func TestImportTime(t *testing.T) {
 	w.expect("other problems", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Description,Billable\n03/04/2026,Priya,Harbour,Website,1,x,\n"+
 		"04/13/2026,Priya,Harbour,Website,1,x,\n01/04/2026,Priya,Harbour,Website,lots,x,\n01/04/2026,Priya,Harbour,Website,25,x,\n01/04/2026,Priya,Harbour,Website,1,,\n01/04/2026,Priya,Harbour,Website,1,x,maybe\n", "", 200)), []string{
 		"Line 2: 3 April 2026 is in the future.", "Line 3: 04/13/2026 is not a date. Dates are read day first, such as 25/03/2026.",
-		"Line 4: lots is not a length of time. Use 1.5 or 1:30.", "Line 5: Enter a time between 1 minute and 24 hours.", 
+		"Line 4: lots is not a length of time. Use 1.5 or 1:30.", "Line 5: Enter a time between 1 minute and 24 hours.",
 		"Line 7: maybe is not yes or no, for whether time is billable.",
 	})
 }
@@ -221,11 +225,14 @@ func TestImportTimeAsOthersWriteIt(t *testing.T) {
 	file := "Date,Person,Client,Project,Hours,Minutes,Task,Notes,Billable\n" +
 		"02/03/2026,Priya,Harbour,Website,1,30,Design,,No\n" + // hours, and the minutes left over
 		"02/03/2026,Priya,Harbour,Website,1.5,90,Design,Pages,No\n" + // the same in both
-		"02/03/2026,Priya,Harbour,Website,0,45,,,No\n" +
-		"02/03/2026,Priya,Harbour,Website,1.5,20,Design,,No\n"
+		"02/03/2026,Priya,Harbour,Website,0,95,,,No\n" +
+		"02/03/2026,Priya,Harbour,Website,1.5,20,Design,,No\n" +
+		"02/03/2026,Priya,Harbour,Website,1,,Design,Call, with Ana,No\n"
 	preview := priya.upload("time", file, "", 200)
-	w.expect("problems", problems(preview), []string{"Line 5: Hours says 1.5 and Minutes says 20, which do not agree. Leave one of them empty."})
-	w.expect("minutes", at(preview, "minutes"), 225)
+	w.expect("problems", problems(preview), []string{"Line 5: Hours says 1.5 and Minutes says 20, which do not agree. Leave one of them empty.",
+		"Line 6: There are more columns here than headings. Put quotation marks around text with commas in it."})
+	w.expect("minutes", at(preview, "minutes"), 275)
+	w.expect("said", at(preview, "rows", 0, "note"), "Hours and Minutes added together")
 	w.expect("a task", at(preview, "rows", 0, "cells", 5), "Design")
 	w.expect("both", at(preview, "rows", 1, "cells", 5), "Pages")
 	w.expect("neither", []any{at(preview, "rows", 2, "cells", 5), at(preview, "rows", 2, "note")}, []string{"Website", "No description, so it is the project's name"})

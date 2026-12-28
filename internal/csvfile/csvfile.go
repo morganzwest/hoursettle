@@ -19,7 +19,7 @@ import (
 	"github.com/morganzwest/hoursettle/internal/billing"
 )
 
-// Row is one line of a file, by the numbers a spreadsheet would show.
+// Row is one line of a file, by the number a spreadsheet would show beside it.
 type Row struct {
 	Line  int
 	Cells []string
@@ -45,18 +45,16 @@ func Read(raw []byte, most int) (Table, error) {
 	if !strings.Contains(text, "\n") {
 		text = strings.ReplaceAll(text, "\r", "\n") // from an old Mac
 	}
-	line := 0
 	separator := rune(0)
-	if first, rest, _ := strings.Cut(text, "\n"); strings.HasPrefix(strings.ToLower(first), "sep=") && len(strings.TrimSpace(first)) == 5 {
-		separator, text, line = rune(first[4]), rest, 1 // Excel's own note to itself
+	if first, rest, _ := strings.Cut(text, "\n"); strings.HasPrefix(strings.ToLower(first), "sep=") && len(strings.TrimRight(first, "\r")) == 5 {
+		separator, text = rune(first[4]), rest // Excel's own note to itself, which it does not show
 	}
 	if separator == 0 {
 		separator = separatorOf(text)
 	}
 
 	var out Table
-	for r := (reader{text: text, separator: separator, line: line + 1}); r.text != ""; {
-		at := r.line
+	for r := (reader{text: text, separator: separator}); r.text != ""; {
 		cells, err := r.next()
 		if err != nil {
 			return Table{}, err
@@ -77,7 +75,7 @@ func Read(raw []byte, most int) (Table, error) {
 			if len(out.Rows) == most {
 				return Table{}, fmt.Errorf("That file has more than %d lines. Split it into several.", most)
 			}
-			out.Rows = append(out.Rows, Row{at, cells})
+			out.Rows = append(out.Rows, Row{r.line, cells})
 		}
 	}
 	if len(out.Rows) == 0 {
@@ -96,20 +94,19 @@ const mostColumns = 200
 type reader struct {
 	text      string
 	separator rune
-	line      int
+	line      int // the row it is on, from 1
 }
 
 // next reads one row, which may be several lines of the file.
 func (r *reader) next() ([]string, error) {
 	var cells []string
-	for began := r.line; ; {
+	for r.line++; ; {
 		var cell string
 		if quoted := strings.TrimLeft(r.text, " "); strings.HasPrefix(quoted, `"`) {
 			var ok bool
 			if cell, r.text, ok = unquote(quoted[1:]); !ok || r.text != "" && !strings.HasPrefix(r.text, string(r.separator)) && r.text[0] != '\n' && r.text[0] != '\r' {
-				return nil, fmt.Errorf("The quotation marks on line %d do not match. Put two for each one inside a cell, or take them out.", began)
+				return nil, fmt.Errorf("The quotation marks on line %d do not match. Put two for each one inside a cell, or take them out.", r.line)
 			}
-			r.line += strings.Count(cell, "\n")
 		} else {
 			end := strings.IndexFunc(r.text, func(c rune) bool { return c == r.separator || c == '\n' })
 			if end < 0 {
@@ -125,7 +122,6 @@ func (r *reader) next() ([]string, error) {
 			continue
 		}
 		r.text = strings.TrimPrefix(strings.TrimPrefix(r.text, "\r"), "\n")
-		r.line++
 		return cells, nil
 	}
 }

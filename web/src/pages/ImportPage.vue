@@ -13,7 +13,7 @@ import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SwitchField from '../components/SwitchField.vue'
-import { countOf, importSpan, importSummary } from '../connections'
+import { countOf, importBrief, importSpan, importSummary } from '../connections'
 import { longMonth, moment, today, words } from '../format'
 import { can } from '../session'
 import type { ImportKind, ImportPreview, ImportRecord } from '../types'
@@ -117,9 +117,8 @@ const choices = computed(() => !!preview.value && (!!preview.value.unbillable ||
 const most = 200 // of each sort are listed
 const rows = computed(() => preview.value?.rows.filter((r) => r.existing === (show.value === 'there')) ?? [])
 const total = computed(() => (show.value === 'new' ? preview.value?.new : preview.value?.existing) ?? 0)
-/** Cells for a phone, without the ones that are empty. */
-const brief = (cells: string[]) =>
-  (kind.value === 'time' ? [...cells.slice(0, 6), cells[6] === 'No' ? 'not billable' : ''] : cells).filter(Boolean).join(', ')
+/** A line of time for a phone, without what is empty. */
+const brief = (cells: string[]) => [...cells.slice(0, 6), cells[6] === 'No' ? 'not billable' : ''].filter(Boolean).join(', ')
 
 const undoing = ref<ImportRecord>()
 const undo = async () => {
@@ -166,11 +165,11 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     <p class="mt-3 text-sm text-muted-foreground">Columns: <span class="font-medium text-foreground">{{ kinds[kind].columns }}</span>. If you like, also {{ kinds[kind].more }}. They can be in any order.</p>
   </template>
 
-  <div v-else class="space-y-3" :aria-busy="busy">
+  <div v-else class="space-y-3 transition-opacity" :class="{ 'opacity-60': busy }" :aria-busy="busy">
     <div class="rounded-lg border bg-muted/50 px-3 py-2 text-sm">
       <p class="wrap-anywhere">
-        <span class="font-medium">{{ preview.file }}</span> {{ importSummary(preview) }}
-        <span class="text-muted-foreground">{{ importSpan(preview) }}</span>
+        <span class="font-medium">{{ preview.file }}:</span> {{ busy ? 'Checking it again.' : importSummary(preview) }}
+        <span v-if="!busy" class="text-muted-foreground">{{ importSpan(preview) }}</span>
       </p>
       <p v-if="preview.unused.length" class="wrap-anywhere text-muted-foreground">Not used: {{ preview.unused.join(', ') }}.</p>
     </div>
@@ -201,8 +200,8 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
           <DatePicker :id="id" v-model="options.billedTo" :max="today()" :aria-describedby="hintId" optional placeholder="None of it" class="sm:max-w-60" />
         </FormField>
         <SwitchField
-          v-if="preview.unbillable || options.notBillable" v-model="options.notBillable" label="Save time that cannot be billed as not billable"
-          :hint="`${preview.unbillable === 1 ? 'One line is' : `${preview.unbillable.toLocaleString('en-GB')} lines are`} from a closed month, or outside an agreement. Saved this way, it is kept for the record and nobody is charged.`"
+          v-if="preview.unbillable || options.notBillable" v-model="options.notBillable" label="Keep time that can no longer be billed"
+          :hint="`${preview.unbillable === 1 ? 'One line is' : `${preview.unbillable.toLocaleString('en-GB')} lines are`} from a closed month, or outside an agreement. ${preview.unbillable === 1 ? 'It is' : 'They are'} saved as not billable, so nobody is charged.`"
         />
         <SwitchField
           v-if="can('admin') && (preview.canAdd || options.addPeople)" v-model="options.addPeople" label="Add the people who are missing"
@@ -234,7 +233,10 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
           <TableBody>
             <TableRow v-for="r in rows" :key="r.line">
               <TableCell class="align-top text-muted-foreground">{{ r.line }}</TableCell>
-              <TableCell class="align-top wrap-anywhere whitespace-normal lg:hidden">{{ brief(r.cells) }}<p v-if="r.note" class="text-xs text-muted-foreground">{{ r.note }}</p></TableCell>
+              <TableCell class="align-top wrap-anywhere whitespace-normal lg:hidden">
+                <template v-if="kind === 'time'">{{ brief(r.cells) }}</template>
+                <template v-for="b in kind === 'time' ? [] : [importBrief(kind, preview.columns, r.cells)]" :key="b.name"><p class="font-medium">{{ b.name }}</p><p v-for="part in b.rest" :key="part" class="text-xs text-muted-foreground">{{ part }}</p></template>
+                <p v-if="r.note" class="text-xs text-muted-foreground">{{ r.note }}</p></TableCell>
               <TableCell v-for="(c, i) in r.cells" :key="i" class="max-w-72 align-top wrap-anywhere max-lg:hidden" :class="kind === 'time' && (i === 0 || i === 4) ? { 'whitespace-nowrap': true, 'text-right tabular-nums': i === 4 } : 'whitespace-normal'">
                 {{ c }}<p v-if="r.note && i === (kind === 'time' ? 5 : 0)" class="text-xs text-muted-foreground">{{ r.note }}</p>
               </TableCell>

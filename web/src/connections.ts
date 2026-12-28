@@ -24,6 +24,12 @@ export function importSpan(p: ImportPreview): string {
   return `${words(p.minutes)}, ${p.from === p.to ? `on ${longDate(p.from)}` : `from ${longDate(p.from)} to ${longDate(p.to)}`}.`
 }
 
+/** A client or project from a file, for a phone: its name, then the rest with what each part is. */
+export function importBrief(kind: ImportKind, columns: string[], cells: string[]): { name: string; rest: string[] } {
+  const name = kind === 'projects' ? 1 : 0
+  return { name: cells[name] ?? '', rest: cells.flatMap((c, i) => (c && i !== name ? [`${columns[i]}: ${c}`] : [])) }
+}
+
 export interface BookLine {
   text: string
   /** Quieter, after the text. */
@@ -40,13 +46,21 @@ export function bookLine(inv: Pick<Invoice, 'status' | 'totalPence'>, b: Invoice
       return b.canSend && inv.status !== 'void' ? line(`Not in ${b.service}.`) : undefined
     case 'waiting':
     case 'sending':
+      if (inv.status === 'void') return line(`Void here. Hoursettle is finding out whether it is in ${b.service}.`)
       return line(`On its way to ${b.service}.`, b.problem)
     case 'stopped':
       return line(`Not in ${b.service}. ${b.problem}`, '', true)
   }
   const checked = b.seenAt ? `Checked ${moment(b.seenAt, now)}.` : ''
+  if (inv.status === 'void') {
+    if (b.seen === 'void') return line(`Voided in ${b.service} too.`)
+    if (b.paidPence > 0) return line(`Void here, but it has been paid in ${b.service}. Remove the payment there and void it, or issue it again here.`, checked, true)
+    return line(`Void here, but still in ${b.service}. Void it there too.`, checked, true)
+  }
   if (b.seen === 'void') {
-    return inv.status === 'void' ? line(`Voided in ${b.service} too.`) : line(`It has been voided or deleted in ${b.service}, but not here. Void it here too. If it is still owed, choose Draft again after that.`, checked, true)
+    return inv.status === 'paid'
+      ? line(`Paid here, but voided or deleted in ${b.service}. If it was paid, put it back there. If not, mark it as not paid here, then void it.`, checked, true)
+      : line(`It has been voided or deleted in ${b.service}, but not here. Void it here too. If it is still owed, choose Draft again after that.`, checked, true)
   }
   const total = b.differs ? ` The total there is ${money(b.totalPence)}, and here it is ${money(inv.totalPence)}.` : ''
   if (b.seen === 'paid') return line(`Paid in ${b.service}${inv.status === 'issued' ? ', but marked as unpaid here' : ''}.${total}`, checked, b.differs)

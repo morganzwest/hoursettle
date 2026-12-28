@@ -61,7 +61,7 @@ Optional. Hoursettle sends each invoice when you issue it, and marks it as paid 
 You make an app of your own, so that nobody else stands between Hoursettle and your accounts.
 
 1. In Hoursettle, open **Connections**, choose Xero or QuickBooks, and copy the redirect address.
-2. For Xero, sign in at [developer.xero.com](https://developer.xero.com/app/manage) and add a **web app**. For QuickBooks, sign in at [developer.intuit.com](https://developer.intuit.com) and add an app for **accounting**. Paste in the redirect address.
+2. For Xero, sign in at [developer.xero.com](https://developer.xero.com/app/manage) and add a **web app**. For QuickBooks, sign in at [developer.intuit.com](https://developer.intuit.com) and add an app for **accounting**. Paste in the redirect address, for QuickBooks among the **production** settings of the app. Intuit asks some questions about the app before it gives you production keys. The development keys only work with a sandbox.
 3. Copy the app's client ID and secret into Hoursettle, and choose **Sign in**. Pick the company whose accounts to use.
 4. Choose where sales go and which tax rate to use. Nothing is sent before that.
 

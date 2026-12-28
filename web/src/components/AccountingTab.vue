@@ -24,9 +24,14 @@ const app = reactive({ clientId: '', clientSecret: '', sandbox: false })
 const settings = reactive({ account: '', taxes: {} as Record<string, string>, send: true })
 const notice = ref('')
 
+/** What the form was filled in from. Reloading for anything else leaves it as somebody has it. */
+let filled = ''
 const { data: panel, error: loadError, reload } = useLoad(async () => {
   const p = await api.get<AccountingPanel>('/accounting')
   if (p.notice) notice.value = p.notice // it is only told once
+  const from = [p.provider, p.connected, p.signedOut, p.books].join('\n')
+  if (from === filled) return p
+  filled = from
   chosen.value = p.provider
   Object.assign(app, { clientId: p.clientId, clientSecret: '', sandbox: p.sandbox })
   // Sending is what somebody connects for, so it is on until they say not.
@@ -41,8 +46,8 @@ const kept = computed(() => {
 })
 const title = useTemplateRef<{ $el: HTMLElement }>('title')
 const pick = (p: Provider) => {
-  void nextTick(() => title.value?.$el.focus()) // the button that was pressed has gone
   chosen.value = p
+  void nextTick(() => title.value?.$el.focus()) // the button that was pressed has gone
   notice.value = ''
   const same = p === panel.value?.provider
   Object.assign(app, { clientId: same ? panel.value!.clientId : '', clientSecret: '', sandbox: same && panel.value!.sandbox })
@@ -91,6 +96,7 @@ const save = () =>
   saving.run(async () => {
     await api.put('/accounting/settings', settings)
     toast.success('Saved')
+    filled = ''
     await reload()
   })
 </script>
@@ -122,13 +128,16 @@ const save = () =>
                 <p class="font-medium">1. Make an app in {{ name }}</p>
                 <p class="text-muted-foreground">
                   <template v-if="chosen === 'xero'">At <a href="https://developer.xero.com/app/manage" target="_blank" rel="noreferrer" class="underline underline-offset-4">developer.xero.com</a>, add a web app and paste in this redirect address.</template>
-                  <template v-else>At <a href="https://developer.intuit.com" target="_blank" rel="noreferrer" class="underline underline-offset-4">developer.intuit.com</a>, add an app for accounting and paste in this redirect address.</template>
+                  <template v-else>At <a href="https://developer.intuit.com" target="_blank" rel="noreferrer" class="underline underline-offset-4">developer.intuit.com</a>, add an app for accounting. Paste this redirect address into its production settings. Intuit asks some questions about the app before it gives you production keys.</template>
                 </p>
               </div>
               <CopyField label="Redirect address" :value="panel.redirect" />
             </li>
             <li class="space-y-3">
-              <p class="font-medium">2. Enter its details</p>
+              <div>
+                <p class="font-medium">2. Enter its details</p>
+                <p v-if="chosen === 'quickbooks'" class="text-muted-foreground">Use its production keys. The development keys only work with a sandbox.</p>
+              </div>
               <div class="grid items-start gap-4 sm:grid-cols-2">
                 <TextField v-model="app.clientId" label="Client ID" autocomplete="off" spellcheck="false" maxlength="200" required />
                 <TextField v-model="app.clientSecret" label="Client secret" type="password" autocomplete="new-password" maxlength="500" :placeholder="kept ? 'Saved. Type to replace it' : ''" :required="!kept" />

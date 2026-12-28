@@ -188,6 +188,7 @@ func (a *App) UpdateWebhook(ctx context.Context, w Webhook) error {
 	if err := a.checkWebhook(&w); err != nil {
 		return err
 	}
+	defer a.connecting.wake() // for any that were hurried
 	return a.tx(ctx, func(q *store.Queries) error {
 		old, err := q.LockWebhook(ctx, w.ID)
 		if err != nil {
@@ -211,7 +212,6 @@ func (a *App) UpdateWebhook(ctx context.Context, w Webhook) error {
 			if err := q.HurryWebhookMessages(ctx, store.HurryWebhookMessagesParams{WebhookID: w.ID, Now: a.now()}); err != nil {
 				return err
 			}
-			defer a.connecting.wake()
 		}
 		var what changes
 		what.add(old.Url != w.URL, "address")

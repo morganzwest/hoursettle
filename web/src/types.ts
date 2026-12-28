@@ -748,7 +748,7 @@ export interface AccountingChoices {
 }
 
 /** How the invoices in the accounts stand. */
-export interface BookItem { invoiceId: number; number: number; clientName: string; problem: string; remedy: '' | 'contact'; sent: boolean }
+export interface BookItem { invoiceId: number; number: number; clientName: string; problem: string; remedy: '' | 'contact'; sent: boolean; issuedOn?: string; totalPence?: number }
 
 export interface Books {
   id: number
@@ -778,6 +778,7 @@ export interface InvoiceBook {
   problem: string
   remedy: '' | 'contact'
   contact: string
+  contactId: string
   canSend: boolean
   signedOut: boolean
   seen: '' | 'unpaid' | 'paid' | 'void'

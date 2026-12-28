@@ -432,7 +432,9 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		if err != nil {
 			return missing(err, "invoice")
 		}
-		if err := mayMark(ctx, q, inv, status); err != nil {
+		// Once it is void there, it has to be void here, even if somebody has just
+		// marked it as paid.
+		if err := mayMark(ctx, q, inv, status); err != nil && (voided == "" || inv.Status != Paid) {
 			return err
 		}
 		if status == Void {

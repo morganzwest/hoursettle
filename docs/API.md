@@ -39,7 +39,7 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/projects` | Every project |
 | `GET /v1/projects/{id}` | One project |
 | `POST /v1/projects` | Adds one: `name`, and if you like `clientId` and `peopleIds`. A person chooses what it is billed under. |
-| `PATCH /v1/projects/{id}` | Changes `name`, `clientId`, `peopleIds` or `active` |
+| `PATCH /v1/projects/{id}` | Changes `name`, `clientId`, `peopleIds` or `active`. Only internal work can be given a client, and it then stays with that client. |
 | `GET /v1/people` | The numbers and names of people |
 | `GET /v1/time?from=2026-03-01&to=2026-03-31` | Time worked between two days, up to a year apart. Narrow it with `personId`, `projectId` or `clientId`. |
 | `POST /v1/time` | Logs time: `personId`, `projectId`, `date`, `minutes`, `description`, and if you like `billable` |
@@ -48,7 +48,7 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/agreements` | Every agreement, with its terms |
 | `GET /v1/invoices` | Every invoice, without its lines. Narrow it with `status` (`draft`, `issued`, `paid` or `void`) or `clientId`. |
 | `GET /v1/invoices/{id}` | One invoice, with its lines and what it is for |
-| `PUT /v1/invoices/{id}/status` | Marks it: `{"status": "paid"}`, `issued` for not paid, or `void` |
+| `PUT /v1/invoices/{id}/status` | Marks it: `{"status": "paid"}`, `issued` for not paid, or `void`. If it is that already, nothing happens. |
 
 Time logged with a key follows the same rules as time a person logs. Members have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`.
 

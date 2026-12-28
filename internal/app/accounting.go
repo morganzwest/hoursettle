@@ -287,7 +287,15 @@ func (a *App) FinishAccounting(ctx context.Context, flow AccountingFlow, answer 
 			return err
 		}
 		if now.Connection != r.Connection || now.Provider != r.Provider || now.ClientID != r.ClientID {
+			// Ending this one there would end theirs, if it is to the same accounts.
 			changed = true
+			if now.BookID != nil {
+				book, err := q.GetBook(ctx, *now.BookID)
+				if err != nil {
+					return err
+				}
+				changed = book.Provider != r.Provider || book.OrgID != org.ID
+			}
 			return conflict("Somebody else changed this meanwhile. Look again.")
 		}
 		book, err := q.PutBook(ctx, store.PutBookParams{Provider: r.Provider, OrgID: org.ID, Name: org.Name})
@@ -400,58 +408,99 @@ func (a *App) link(ctx context.Context) (*link, error) {
 	return l, nil
 }
 
-// renew gets new tokens. Only one caller does: the rest wait, then use what it
-// got. It finishes even if whoever asked has gone, as the old refresh token
-// may no longer work by then.
+// renewal is new tokens on their way, for all who wait for them.
+type renewal struct {
+	done       chan struct{}
+	connection int64
+	access     string
+	err        error
+}
+
+// renew gets new tokens. The first to ask does it, and the rest wait for what
+// it gets. None of them holds a connection to the database meanwhile, as the
+// service may be slow.
 func (l *link) renew(ctx context.Context) error {
-	a := l.app
-	// Those here wait without holding on to a connection to the database.
-	a.renewing.Lock()
-	defer a.renewing.Unlock()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*books.Patience)
-	defer cancel()
-	var lost *books.Problem
-	err := a.tx(ctx, func(q *store.Queries) error {
-		r, err := q.LockAccounting(ctx)
-		if err != nil {
-			return err
+	a, old := l.app, l.session.Access
+	for {
+		a.renewing.Lock()
+		r := a.renewal
+		first := r == nil
+		if first {
+			r = &renewal{done: make(chan struct{})}
+			a.renewal = r
 		}
-		if r.Connection != l.row.Connection {
+		a.renewing.Unlock()
+		if first {
+			// It finishes even if whoever asked has gone, as the old refresh token
+			// may no longer work by then.
+			always, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*books.Patience)
+			r.connection, r.access, r.err = l.newTokens(always)
+			cancel()
+			a.renewing.Lock()
+			a.renewal = nil
+			a.renewing.Unlock()
+			close(r.done)
+		}
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		switch {
+		case r.err != nil:
+			return r.err
+		case r.connection != l.row.Connection:
 			return errNotConnected
-		}
-		t, err := a.openTokens(r)
-		if err != nil {
-			return err
-		}
-		if t.Access != l.session.Access {
-			l.session.Access = t.Access // somebody else has just done it
+		case first || r.access != old:
+			l.session.Access = r.access
 			return nil
 		}
-		if r.SignedOut {
-			lost = &books.Problem{Reason: books.SignedOut, Message: r.Problem}
-			return nil
-		}
-		c, err := a.bookCredentials(r)
-		if err != nil {
-			return err
-		}
-		t, err = l.service.Renew(ctx, c, t.Refresh)
-		if books.IsReason(err, books.SignedOut) {
-			lost, _ = errors.AsType[*books.Problem](err)
-			return l.signedOut(ctx, q, lost.Message)
-		} else if err != nil {
-			return err
-		}
-		l.session.Access = t.Access
-		return q.SetTokens(ctx, store.SetTokensParams{
-			Connection: r.Connection, AccessUntil: a.lasts(t),
-			AccessToken: a.vault.seal(t.Access, accessPurpose), RefreshToken: a.vault.seal(t.Refresh, refreshPurpose),
-		})
-	})
-	if err == nil && lost != nil {
-		return lost
+		// That was the one before, which has just stopped working.
 	}
-	return err
+}
+
+// newTokens returns an access token that is newer than the one in use, and
+// which connection it is for.
+func (l *link) newTokens(ctx context.Context) (int64, string, error) {
+	a := l.app
+	r, err := a.q.GetAccounting(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	if r.Connection != l.row.Connection {
+		return 0, "", errNotConnected
+	}
+	t, err := a.openTokens(r)
+	if err != nil {
+		return 0, "", err
+	}
+	if t.Access != l.session.Access {
+		return r.Connection, t.Access, nil // somebody else has just done it
+	}
+	if r.SignedOut {
+		return 0, "", &books.Problem{Reason: books.SignedOut, Message: r.Problem}
+	}
+	c, err := a.bookCredentials(r)
+	if err != nil {
+		return 0, "", err
+	}
+	t, err = l.service.Renew(ctx, c, t.Refresh)
+	if books.IsReason(err, books.SignedOut) {
+		if e := l.signedOut(ctx, a.q, err.Error()); e != nil {
+			return 0, "", e
+		}
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	n, err := a.q.SetTokens(ctx, store.SetTokensParams{
+		Connection: r.Connection, AccessUntil: a.lasts(t),
+		AccessToken: a.vault.seal(t.Access, accessPurpose), RefreshToken: a.vault.seal(t.Refresh, refreshPurpose),
+	})
+	if err == nil && n == 0 {
+		err = errNotConnected // it was disconnected meanwhile
+	}
+	return r.Connection, t.Access, err
 }
 
 func (l *link) signedOut(ctx context.Context, q *store.Queries, message string) error {
@@ -549,6 +598,10 @@ func (a *App) UpdateAccountingSettings(ctx context.Context, in AccountingSetting
 	if i < 0 {
 		return invalid("Choose where sales go.")
 	}
+	chosen, err := taxesOf(l.book)
+	if err != nil {
+		return err
+	}
 	taxes := map[int64]BookTax{}
 	for rate, code := range in.Taxes {
 		n, err := strconv.ParseInt(rate, 10, 64)
@@ -560,6 +613,9 @@ func (a *App) UpdateAccountingSettings(ctx context.Context, in AccountingSetting
 		}
 		j := slices.IndexFunc(choices.Taxes, func(t books.Tax) bool { return t.Code == code && t.Rate == n })
 		if j < 0 {
+			if chosen[n].Code == code && n != int64(settings.TaxRateBp) {
+				continue // an earlier rate, which is no longer offered there
+			}
 			return invalid("Choose a tax rate of %s for %s.", percent(n), percent(n))
 		}
 		taxes[n] = BookTax{n, code, choices.Taxes[j].Name}
@@ -622,6 +678,9 @@ type BookItem struct {
 	Problem    string `json:"problem"`
 	Remedy     string `json:"remedy"`
 	Sent       bool   `json:"sent"`
+	// Only for those that were never sent.
+	IssuedOn *billing.Date `json:"issuedOn,omitempty"`
+	Total    billing.Pence `json:"totalPence,omitempty"`
 }
 
 // Books returns nil if nothing is connected.
@@ -644,12 +703,21 @@ func (a *App) Books(ctx context.Context) (*Books, error) {
 	}
 	for _, i := range rows {
 		item := BookItem{InvoiceID: i.BookInvoice.InvoiceID, Number: *i.Number, ClientName: i.BuyerName, Problem: i.BookInvoice.Problem, Remedy: i.BookInvoice.Remedy}
-		switch {
-		case i.BookInvoice.State == "stopped":
+		switch seen := i.BookInvoice.Seen; {
+		case i.BookInvoice.State == bookStopped:
 			out.Items = append(out.Items, item)
-		case i.BookInvoice.State != "sent":
+		case i.BookInvoice.State != bookSent:
 			out.Waiting++
-		case i.BookInvoice.Seen == books.Voided:
+		case i.Status == Void:
+			item.Sent, item.Problem = true, "It is void here, but still in "+out.Service+". Void it there too."
+			if seen == books.Paid || i.BookInvoice.PaidPence > 0 {
+				item.Problem = "It is void here, but has been paid in " + out.Service + ". Remove the payment there and void it, or issue it again here."
+			}
+			out.Items = append(out.Items, item)
+		case seen == books.Voided && i.Status == Paid:
+			item.Sent, item.Problem = true, "It is paid here, but has been voided or deleted in "+out.Service+". If it was paid, put it back there. If not, mark it as not paid here, then void it."
+			out.Items = append(out.Items, item)
+		case seen == books.Voided:
 			item.Sent, item.Problem = true, "It has been voided or deleted in "+out.Service+", but not here. Void it here too. If it is still owed, choose Draft again after that."
 			out.Items = append(out.Items, item)
 		default:
@@ -659,8 +727,14 @@ func (a *App) Books(ctx context.Context) (*Books, error) {
 		}
 	}
 	unsent, err := a.q.ListNotInBook(ctx, book.ID)
-	for _, i := range unsent {
-		out.Unsent = append(out.Unsent, BookItem{InvoiceID: i.ID, Number: *i.Number, ClientName: i.BuyerName})
+	if err != nil || len(unsent) == 0 {
+		return out, err
+	}
+	list, err := a.Invoices(ctx)
+	for _, i := range list {
+		if slices.Contains(unsent, i.ID) {
+			out.Unsent = append(out.Unsent, BookItem{InvoiceID: i.ID, Number: *i.Number, ClientName: i.ClientName, IssuedOn: i.IssuedOn, Total: i.Total})
+		}
 	}
 	return out, err
 }
@@ -675,6 +749,7 @@ type InvoiceBook struct {
 	Problem   string        `json:"problem"`
 	Remedy    string        `json:"remedy"`
 	Contact   string        `json:"contact"` // who it goes to there
+	ContactID string        `json:"contactId"`
 	CanSend   bool          `json:"canSend"`
 	SignedOut bool          `json:"signedOut"`
 	Seen      string        `json:"seen"` // unpaid, paid or void
@@ -718,7 +793,7 @@ func (a *App) InvoiceBook(ctx context.Context, id int64) (InvoiceBook, error) {
 	}
 	out.BookID, out.Service, out.Name, out.SignedOut = book.ID, books.Name(r.Provider), book.Name, r.SignedOut
 	if c, err := a.q.GetBookContact(ctx, store.GetBookContactParams{BookID: book.ID, ClientID: inv.ClientID}); err == nil {
-		out.Contact = c.Name
+		out.Contact, out.ContactID = c.Name, c.RemoteID
 	} else if !noRows(err) {
 		return out, err
 	}

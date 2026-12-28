@@ -221,6 +221,18 @@ func TestChangingClientsWithAKey(t *testing.T) {
 	w.expect("agreement", str(at(find(project), "agreementId")), agreement)
 	w.expect("people", at(find(project), "memberIds"), []int64{priya.id})
 	p.call("PATCH", "/v1/projects/"+project, obj{"clientId": json.RawMessage(added)}, 409)
+	p.call("PATCH", "/v1/projects/"+project, obj{"clientId": nil}, 409)
+	events := func() int { return len(at(priya.get("/api/activity"), "events").([]any)) }
+	n := events()
+	p.call("PATCH", "/v1/projects/"+project, obj{"name": "Web", "peopleIds": []int64{priya.id, priya.id}}, 204)
+	w.expect("nothing changed, so nothing is said", events(), n)
+	w.expect("people", at(find(project), "memberIds"), []int64{priya.id})
+	many := []int64{}
+	for i := range int64(1001) {
+		many = append(many, i+1)
+	}
+	p.call("PATCH", "/v1/projects/"+project, obj{"peopleIds": many}, 422)
+	p.call("GET", "/v1/projects/"+project+"?fields=name", nil, 400)
 	p.call("PATCH", "/v1/projects/"+project, obj{"agreementId": 1}, 400)
 	p.call("PATCH", "/v1/projects/"+project, obj{"peopleIds": []int{999}}, 404)
 	p.call("PATCH", "/v1/projects/"+project, obj{"peopleIds": []int{}, "active": false}, 204)

@@ -38,8 +38,9 @@ const levels = (s: Subject) => [
 const form = reactive({ name: '', lastDay: '', clients: '' as Level, time: '' as Level, invoices: '' as Level })
 const permissions = computed(() => subjects.flatMap(([s]) => (form[s] ? [form[s] === 'change' ? `${s}:change` : s] : [])))
 const may = (k: ApiKey) => {
-  const has = (level: Level) => subjects.filter(([s]) => k.permissions.includes(level === 'change' ? `${s}:change` : s) && (level === 'change' || !k.permissions.includes(`${s}:change`))).map(([, label]) => label.toLowerCase())
-  return [['Change', has('change')], ['See', has('see')]].filter(([, l]) => l!.length).map(([verb, l]) => `${verb} ${(l as string[]).join('; ')}`)
+  const has = (level: Level) => subjects.filter(([s]) => (s !== 'invoices' || level === 'see') && k.permissions.includes(level === 'change' ? `${s}:change` : s) && (level === 'change' || !k.permissions.includes(`${s}:change`))).map(([, label]) => label.toLowerCase())
+  const lines = [['Change', has('change')], ['See', has('see')]].filter(([, l]) => l!.length).map(([verb, l]) => `${verb} ${(l as string[]).join('; ')}`)
+  return k.permissions.includes('invoices:change') ? [...lines, 'See agreements and invoices, and mark invoices as paid or void'] : lines
 }
 
 const { busy, error, run } = useAction()
@@ -105,7 +106,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 
   <AppDialog v-model:open="adding" title="Make a key">
     <form class="space-y-4" @submit.prevent="make">
-      <TextField v-model="form.name" label="Name" hint="What will use it, such as Payroll." maxlength="100" autocomplete="off" required />
+      <TextField v-model="form.name" label="Name" hint="What will use it, such as Payroll." maxlength="60" autocomplete="off" required />
       <FormField v-for="[s, label, hint] in subjects" :key="s" v-slot="{ id, hintId }" :label="label" :hint="hint || undefined">
         <AppSelect :id="id" v-model="form[s]" :options="levels(s)" :aria-describedby="hintId" />
       </FormField>

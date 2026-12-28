@@ -133,6 +133,7 @@ func (a *App) matchContact(ctx context.Context, q *store.Queries, book, client i
 	if err := q.PutBookContact(ctx, store.PutBookContactParams{BookID: book, ClientID: client, RemoteID: contact.ID, Name: contact.Name}); err != nil {
 		return err
 	}
+	// Any that stopped may have done so because of the one before.
 	return q.RequeueForContact(ctx, store.RequeueForContactParams{BookID: book, ClientID: client, NextAt: a.now()})
 }
 
@@ -154,15 +155,26 @@ func (a *App) BookContacts(ctx context.Context, search string) ([]books.Contact,
 
 // CheckBooks looks now for what has been paid.
 func (a *App) CheckBooks(ctx context.Context) error {
-	l, err := a.link(ctx)
+	r, err := a.q.GetAccounting(ctx)
 	if err != nil {
-		return bookFault(err)
-	}
-	if err := a.q.CheckSoon(ctx, new(a.now())); err != nil {
 		return err
 	}
-	defer a.connecting.wake() // for anything that was waiting for the service
-	err = l.check(ctx)
+	if r.BookID != nil && !r.SignedOut && !a.connectionsOff && r.RetryAt != nil && a.now().Before(*r.RetryAt) {
+		// The service may have asked to be left alone until then.
+		wait := r.RetryAt.Sub(a.now())
+		return conflict("%s Hoursettle tries again in %s.", r.Problem, plural(int((wait+time.Minute-1)/time.Minute), "minute"))
+	}
+	l, err := a.link(ctx)
+	if l == nil {
+		return bookFault(err)
+	}
+	if err == nil {
+		if err = a.q.CheckSoon(ctx, new(a.now())); err != nil {
+			return err
+		}
+		defer a.connecting.wake() // for anything that was waiting for the service
+		err = l.check(ctx)
+	}
 	if err != nil && !isProblem(err) {
 		err = bookFault(l.trouble(ctx, err))
 	}
@@ -221,8 +233,8 @@ func (l *link) fine(ctx context.Context) error {
 // error it was given.
 func (l *link) trouble(ctx context.Context, err error) error {
 	p, ok := errors.AsType[*books.Problem](err)
-	if !ok || p.Reason == books.SignedOut { // that has been noted already
-		return err
+	if !ok || p.Reason == books.SignedOut || ctx.Err() != nil {
+		return err // it has been noted, or whoever asked has gone
 	}
 	a := l.app
 	a.log.Warn("accounting service", "problem", p.Message, "error", p.Cause)
@@ -376,10 +388,21 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 		return err
 	}
 	if inv.Status != Issued && inv.Status != Paid || full.Total <= 0 {
-		if item.State == bookWaiting {
-			return a.q.DropBookInvoice(ctx, item.InvoiceID)
+		if item.State == bookSending && full.IssuedOn != nil && full.DueOn != nil {
+			// It was voided here while nothing was connected. If it is there, that
+			// has to be said.
+			asked := books.Invoice{Number: invoiceNumber(*inv.Number), Contact: item.AskedContact, Issued: *full.IssuedOn, Due: *full.DueOn}
+			if done, err := l.find(ctx, item, asked, full.Total, move); err != nil {
+				return later(err)
+			} else if since := a.now().Sub(*item.AskedAt); !done && since < bookSettles {
+				return l.lookAgain(since, move)
+			} else if !done {
+				if err := move(bookStopped, "", "", 0); err != nil {
+					return err
+				}
+			}
 		}
-		return move(bookStopped, "It was voided here while it was being sent. Look for it in "+l.name()+".", "", 0)
+		return a.q.DropBookInvoice(ctx, item.InvoiceID)
 	}
 	if l.book.Account == "" {
 		return move(bookStopped, "An admin has to choose where sales go in "+l.name()+".", "", 0)
@@ -420,8 +443,7 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 	}
 	if item.State == bookSending {
 		if since := a.now().Sub(*item.AskedAt); since < bookSettles {
-			// Look again after twice as long, until it has had its chance.
-			return move(bookSending, l.name()+" has not said whether it has this. Hoursettle is looking for it.", "", min(max(since, time.Minute), bookSettles-since))
+			return l.lookAgain(since, move)
 		}
 	}
 
@@ -475,6 +497,12 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 	return later(err)
 }
 
+// lookAgain has an invoice that was asked for looked for again, after twice as
+// long, until it has had its chance.
+func (l *link) lookAgain(since time.Duration, move func(state, problem, remedy string, wait time.Duration) error) error {
+	return move(bookSending, l.name()+" has not said whether it has this. Hoursettle is looking for it.", "", min(max(since, time.Minute), bookSettles-since))
+}
+
 const numberAdvice = "Void this one and issue it again with a higher number, or change the number there."
 
 // contact finds who an invoice is for there. If a person has to choose, it
@@ -514,7 +542,15 @@ func (l *link) contact(ctx context.Context, item store.BookInvoice, inv store.In
 		}
 		found = []books.Contact{added}
 	}
-	return found[0].ID, "", a.tx(ctx, func(q *store.Queries) error { return a.matchContact(ctx, q, item.BookID, inv.ClientID, found[0]) })
+	// Somebody may have chosen one meanwhile. Then that is the one.
+	if err := a.q.AddBookContact(ctx, store.AddBookContactParams{BookID: item.BookID, ClientID: inv.ClientID, RemoteID: found[0].ID, Name: found[0].Name}); err != nil {
+		return "", "", err
+	}
+	known, err = a.q.GetBookContact(ctx, store.GetBookContactParams{BookID: item.BookID, ClientID: inv.ClientID})
+	if err != nil {
+		return "", "", err
+	}
+	return known.RemoteID, "", a.q.RequeueForContact(ctx, store.RequeueForContactParams{BookID: item.BookID, ClientID: inv.ClientID, NextAt: a.now()})
 }
 
 // find looks for an invoice by its number. It reports whether that settles it:

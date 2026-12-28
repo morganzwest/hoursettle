@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { toast } from 'vue-sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,18 +16,22 @@ const emit = defineEmits<{ tried: [] }>()
 
 interface Page { messages: WebhookMessage[]; more: boolean }
 const path = `/webhooks/${props.hook.id}`
-const older = ref<WebhookMessage[]>([])
-const more = ref(false)
+/** How many times somebody has asked for earlier ones, and one more. */
+let pages = 1
 const loading = useLoad(async () => {
-  const page = await api.get<Page>(path + '/messages')
-  older.value = []
-  more.value = page.more
+  const all: Page = { messages: [], more: true }
+  for (let i = 0; i < pages && all.more; i++) {
+    const last = all.messages.at(-1)
+    const page = await api.get<Page>(`${path}/messages${last ? `?before=${last.id}` : ''}`)
+    all.messages.push(...page.messages)
+    all.more = page.more
+  }
   emit('tried')
-  return page
+  return all
 })
 const { data, error: loadError, reload } = loading
 const again = useWatching(loading, (p) => p.messages.some((m) => m.status === 'waiting' && !m.problem))
-const messages = computed(() => [...(data.value?.messages ?? []), ...older.value])
+const messages = computed(() => data.value?.messages ?? [])
 
 const { busy, error, run } = useAction()
 const send = async (m?: WebhookMessage) => {
@@ -38,10 +42,12 @@ const send = async (m?: WebhookMessage) => {
 }
 const showMore = () =>
   run(async () => {
-    const page = await api.get<Page>(`${path}/messages?before=${messages.value.at(-1)!.id}`)
-    older.value.push(...page.messages)
-    more.value = page.more
+    pages++
+    await reload()
+    keepFocus()
   })
+/** One that is about to be tried anyway needs no button. */
+const soon = (m: WebhookMessage) => m.status === 'waiting' && (!m.problem || !m.nextAt || new Date(m.nextAt).getTime() < Date.now() + 2 * 60_000)
 
 const states: Record<WebhookMessage['status'], string> = { waiting: 'Waiting', accepted: 'Accepted', failed: 'Failed', cancelled: 'Dropped' }
 const answer = (m: WebhookMessage) => {
@@ -65,10 +71,10 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         <TableCell class="align-top whitespace-normal"><span class="font-medium">{{ eventNames[m.event] ?? m.event }}</span><p class="text-xs text-muted-foreground md:hidden">{{ capital(moment(m.at)) }}</p></TableCell>
         <TableCell class="align-top text-muted-foreground max-md:hidden">{{ capital(moment(m.at)) }}</TableCell>
         <TableCell class="align-top whitespace-normal"><Badge :variant="m.status === 'failed' ? 'destructive' : m.status === 'accepted' ? 'secondary' : 'outline'">{{ states[m.status] }}</Badge><p class="mt-0.5 text-xs wrap-anywhere text-muted-foreground">{{ answer(m) }}</p></TableCell>
-        <TableCell class="text-right align-top"><Button v-if="hook.enabled && (m.status !== 'waiting' || m.problem)" variant="outline" size="sm" :aria-disabled="busy" :aria-label="`${m.status === 'waiting' ? 'Try now' : 'Send again'}: ${eventNames[m.event] ?? m.event}, ${moment(m.at)}`" @click="send(m)">{{ m.status === 'waiting' ? 'Try now' : 'Send again' }}</Button></TableCell>
+        <TableCell class="text-right align-top"><Button v-if="hook.enabled && !soon(m)" variant="outline" size="sm" :aria-disabled="busy" :aria-label="`${m.status === 'waiting' ? 'Try now' : 'Send again'}: ${eventNames[m.event] ?? m.event}, ${moment(m.at)}`" @click="send(m)">{{ m.status === 'waiting' ? 'Try now' : 'Send again' }}</Button></TableCell>
       </TableRow>
     </TableBody>
   </Table>
   <p v-else-if="data" class="text-muted-foreground">Nothing yet.</p>
-  <Button v-if="more" variant="ghost" class="w-full" :aria-disabled="busy" @click="showMore">Show earlier</Button>
+  <Button v-if="data?.more" variant="ghost" class="w-full" :aria-disabled="busy" @click="showMore">Show earlier</Button>
 </template>

@@ -26,6 +26,27 @@ func (q *Queries) AcceptCode(ctx context.Context, arg AcceptCodeParams) error {
 	return err
 }
 
+const addBookContact = `-- name: AddBookContact :exec
+INSERT INTO book_contacts (book_id, client_id, remote_id, name) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING
+`
+
+type AddBookContactParams struct {
+	BookID   int64
+	ClientID int64
+	RemoteID string
+	Name     string
+}
+
+func (q *Queries) AddBookContact(ctx context.Context, arg AddBookContactParams) error {
+	_, err := q.db.Exec(ctx, addBookContact,
+		arg.BookID,
+		arg.ClientID,
+		arg.RemoteID,
+		arg.Name,
+	)
+	return err
+}
+
 const addContactReset = `-- name: AddContactReset :exec
 INSERT INTO contact_resets (link_hash, contact_id, expires_at) VALUES ($1, $2, $3)
 `
@@ -424,7 +445,7 @@ func (q *Queries) ChangeDraft(ctx context.Context, arg ChangeDraftParams) error 
 }
 
 const checkSoon = `-- name: CheckSoon :exec
-UPDATE accounting SET next_check_at = $1, retry_at = CASE WHEN signed_out THEN retry_at ELSE NULL END WHERE book_id IS NOT NULL
+UPDATE accounting SET next_check_at = $1 WHERE book_id IS NOT NULL
 `
 
 func (q *Queries) CheckSoon(ctx context.Context, nextCheckAt *time.Time) error {
@@ -739,6 +760,17 @@ SELECT count(*) FROM recovery_codes WHERE user_id = $1
 
 func (q *Queries) CountRecoveryCodes(ctx context.Context, userID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, countRecoveryCodes, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTheseUsers = `-- name: CountTheseUsers :one
+SELECT count(*) FROM users WHERE id = ANY($1::bigint[])
+`
+
+func (q *Queries) CountTheseUsers(ctx context.Context, ids []int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countTheseUsers, ids)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -2899,8 +2931,9 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 }
 
 const listBookInvoices = `-- name: ListBookInvoices :many
-SELECT b.book_id, b.invoice_id, b.state, b.problem, b.remedy, b.add_client, b.attempts, b.next_at, b.asked_at, b.asked_contact, b.remote_id, b.seen, b.total_pence, b.our_pence, b.paid_pence, b.seen_at, i.number, i.buyer_name FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
-WHERE b.book_id = $1 AND i.status <> 'void' AND (b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence)
+SELECT b.book_id, b.invoice_id, b.state, b.problem, b.remedy, b.add_client, b.attempts, b.next_at, b.asked_at, b.asked_contact, b.remote_id, b.seen, b.total_pence, b.our_pence, b.paid_pence, b.seen_at, i.number, i.buyer_name, i.status FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
+WHERE b.book_id = $1 AND CASE WHEN i.status = 'void' THEN b.state = 'sent' AND b.seen <> 'void'
+    ELSE b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence END
 ORDER BY i.number DESC
 `
 
@@ -2908,6 +2941,7 @@ type ListBookInvoicesRow struct {
 	BookInvoice BookInvoice
 	Number      *int32
 	BuyerName   string
+	Status      string
 }
 
 // Those that are not there yet, and those that are not as they should be.
@@ -2939,6 +2973,7 @@ func (q *Queries) ListBookInvoices(ctx context.Context, bookID int64) ([]ListBoo
 			&i.BookInvoice.SeenAt,
 			&i.Number,
 			&i.BuyerName,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -3792,31 +3827,24 @@ func (q *Queries) ListMemberships(ctx context.Context, userID int64) ([]ListMemb
 }
 
 const listNotInBook = `-- name: ListNotInBook :many
-SELECT i.id, i.number, i.buyer_name FROM invoices i
+SELECT i.id FROM invoices i
 WHERE i.status = 'issued' AND NOT EXISTS (SELECT 1 FROM book_invoices b WHERE b.invoice_id = i.id AND b.book_id = $1)
-ORDER BY i.number DESC
 `
 
-type ListNotInBookRow struct {
-	ID        int64
-	Number    *int32
-	BuyerName string
-}
-
 // Invoices that are owed and were never sent, as they were issued before.
-func (q *Queries) ListNotInBook(ctx context.Context, bookID int64) ([]ListNotInBookRow, error) {
+func (q *Queries) ListNotInBook(ctx context.Context, bookID int64) ([]int64, error) {
 	rows, err := q.db.Query(ctx, listNotInBook, bookID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListNotInBookRow{}
+	items := []int64{}
 	for rows.Next() {
-		var i ListNotInBookRow
-		if err := rows.Scan(&i.ID, &i.Number, &i.BuyerName); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -4736,6 +4764,7 @@ const listToCheck = `-- name: ListToCheck :many
 SELECT b.invoice_id, b.remote_id::text AS remote_id FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
 WHERE b.book_id = $1 AND b.state = 'sent' AND i.status IN ('issued', 'paid')
   AND (i.status = 'issued' OR b.seen <> 'paid' OR i.paid_on > $2::date)
+  OR b.book_id = $1 AND b.state = 'sent' AND i.status = 'void' AND b.seen <> 'void'
 ORDER BY b.invoice_id
 `
 
@@ -4750,7 +4779,7 @@ type ListToCheckRow struct {
 }
 
 // Unpaid ones, those paid lately in case a payment is taken back, and any that
-// differ from what is here.
+// differ from what is here, such as those that were voided only here.
 func (q *Queries) ListToCheck(ctx context.Context, arg ListToCheckParams) ([]ListToCheckRow, error) {
 	rows, err := q.db.Query(ctx, listToCheck, arg.BookID, arg.Since)
 	if err != nil {
@@ -5959,7 +5988,7 @@ func (q *Queries) RequeueBookInvoices(ctx context.Context, arg RequeueBookInvoic
 
 const requeueForContact = `-- name: RequeueForContact :exec
 UPDATE book_invoices b SET state = 'waiting', problem = '', remedy = '', next_at = $3 FROM invoices i
-WHERE i.id = b.invoice_id AND b.book_id = $1 AND i.client_id = $2 AND b.state = 'stopped' AND b.remedy = 'contact'
+WHERE i.id = b.invoice_id AND b.book_id = $1 AND i.client_id = $2 AND b.state = 'stopped'
 `
 
 type RequeueForContactParams struct {
@@ -5968,7 +5997,7 @@ type RequeueForContactParams struct {
 	NextAt   time.Time
 }
 
-// Those of one client that waited for a contact, once there is one.
+// Those of one client that stopped, once somebody has said who it is there.
 func (q *Queries) RequeueForContact(ctx context.Context, arg RequeueForContactParams) error {
 	_, err := q.db.Exec(ctx, requeueForContact, arg.BookID, arg.ClientID, arg.NextAt)
 	return err
@@ -6325,7 +6354,7 @@ func (q *Queries) SetSCIMToken(ctx context.Context, arg SetSCIMTokenParams) erro
 	return err
 }
 
-const setTokens = `-- name: SetTokens :exec
+const setTokens = `-- name: SetTokens :execrows
 UPDATE accounting SET access_token = $2, access_until = $3, refresh_token = $4 WHERE connection = $1
 `
 
@@ -6336,14 +6365,17 @@ type SetTokensParams struct {
 	RefreshToken []byte
 }
 
-func (q *Queries) SetTokens(ctx context.Context, arg SetTokensParams) error {
-	_, err := q.db.Exec(ctx, setTokens,
+func (q *Queries) SetTokens(ctx context.Context, arg SetTokensParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTokens,
 		arg.Connection,
 		arg.AccessToken,
 		arg.AccessUntil,
 		arg.RefreshToken,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setWebhookSecret = `-- name: SetWebhookSecret :exec

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
@@ -268,6 +269,17 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 				return invalid("Choose an agreement that belongs to the project's client.")
 			}
 		}
+		people := slices.Compact(slices.Sorted(slices.Values(p.MemberIDs)))
+		if id != 0 {
+			had, err := q.ListProjectMembers(ctx, id)
+			if err != nil {
+				return err
+			}
+			if current.Name == p.Name && current.Active == p.Active && equalPtr(current.ClientID, p.ClientID) &&
+				equalPtr(current.AgreementID, p.AgreementID) && slices.Equal(had, people) {
+				return nil // nothing to say
+			}
+		}
 		var err error
 		if id == 0 {
 			id, err = q.CreateProject(ctx, store.CreateProjectParams{Name: p.Name, ClientID: p.ClientID, AgreementID: p.AgreementID})
@@ -280,7 +292,7 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 		if err := q.ClearProjectMembers(ctx, id); err != nil {
 			return err
 		}
-		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs}); err != nil {
+		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: people}); err != nil {
 			return err
 		}
 		summary, event := "Changed the project %s", ProjectChanged

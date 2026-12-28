@@ -123,7 +123,7 @@ func (s *server) v1Clients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) v1Client(w http.ResponseWriter, r *http.Request) {
-	if id, ok := id(w, r); ok {
+	if id, ok := id(w, r); ok && onlyFilters(w, r) {
 		out, err := s.app.KeyClient(r.Context(), currentKey(r), id)
 		s.reply(w, r, out, err)
 	}
@@ -153,7 +153,7 @@ func (s *server) v1Projects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) v1Project(w http.ResponseWriter, r *http.Request) {
-	if id, ok := id(w, r); ok {
+	if id, ok := id(w, r); ok && onlyFilters(w, r) {
 		out, err := s.app.KeyProject(r.Context(), currentKey(r), id)
 		s.reply(w, r, out, err)
 	}
@@ -241,7 +241,7 @@ func (s *server) v1Invoices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) v1Invoice(w http.ResponseWriter, r *http.Request) {
-	if id, ok := id(w, r); ok {
+	if id, ok := id(w, r); ok && onlyFilters(w, r) {
 		out, err := s.app.KeyInvoice(r.Context(), id)
 		s.reply(w, r, out, err)
 	}
@@ -252,6 +252,6 @@ func (s *server) v1MarkInvoice(w http.ResponseWriter, r *http.Request) {
 		Status string `json:"status"`
 	}
 	if id, ok := id(w, r); ok && read(w, r, &in) {
-		s.reply(w, r, nil, s.app.MarkInvoice(r.Context(), id, in.Status))
+		s.reply(w, r, nil, s.app.KeyMarkInvoice(r.Context(), id, in.Status))
 	}
 }

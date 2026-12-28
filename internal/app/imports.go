@@ -254,7 +254,16 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 		}
 		r.out.Unused = append(r.out.Unused, shorten(h, 60))
 	}
-	return r, table.Rows, nil
+	rows := table.Rows[:0]
+	for _, row := range table.Rows {
+		if n := len(table.Headings); len(row.Cells) > n && slices.ContainsFunc(row.Cells[n:], func(s string) bool { return s != "" }) {
+			// Something has been cut in two, so none of it can be relied on.
+			r.wrong(row.Line, invalid("There are more columns here than headings. Put quotation marks around text with commas in it."))
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return r, rows, nil
 }
 
 func (r *reading) has(key string) bool { _, ok := r.column[key]; return ok }
@@ -733,8 +742,10 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 				l.user, l.person, err = -int64(i)-1, joining[i].name, nil
 			}
 		}
-		if err == nil {
-			err = a.findProject(r, d, row, l, missingClients, missingProjects)
+		// Even if the line is wrong already, so that all that is missing is listed
+		// at once.
+		if other := a.findProject(r, d, row, l, missingClients, missingProjects); err == nil {
+			err = other
 		}
 		if err != nil {
 			r.wrong(row.Line, err)
@@ -813,7 +824,7 @@ func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, 
 		return l, invalid("%s is in the future.", formatDate(l.day))
 	}
 	var err error
-	if l.minutes, err = r.length(row); err != nil {
+	if l.minutes, l.note, err = r.length(row); err != nil {
 		return l, err
 	}
 	in := TimeInput{WorkedOn: l.day, Minutes: l.minutes, Description: cmp.Or(l.said, "-")}
@@ -851,7 +862,8 @@ func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, 
 
 // length reads how long a line was. Some programs put the hours in one column
 // and the minutes left over in another, and some put the same in both.
-func (r *reading) length(row csvfile.Row) (billing.Minutes, error) {
+// The note says so if they were added together.
+func (r *reading) length(row csvfile.Row) (m billing.Minutes, note string, err error) {
 	hours, minutes := r.cell(row, "hours"), r.cell(row, "minutes")
 	bad := func(typed string) error {
 		return invalid("%s is not a length of time. Use 1.5 or 1:30.", orNothing(typed))
@@ -859,20 +871,20 @@ func (r *reading) length(row csvfile.Row) (billing.Minutes, error) {
 	of, ok := csvfile.Minutes(hours, false)
 	if minutes == "" || hours != "" && !ok {
 		if !ok {
-			return 0, bad(hours)
+			return 0, "", bad(hours)
 		}
-		return of, nil
+		return of, "", nil
 	}
 	more, ok := csvfile.Minutes(minutes, true)
 	switch {
 	case !ok:
-		return 0, bad(minutes)
-	case hours == "", more == of, more == 0:
-		return max(of, more), nil
+		return 0, "", bad(minutes)
+	case more == of, more == 0, of == 0: // which it is if it is empty
+		return max(of, more), "", nil
 	case of%60 == 0 && more < 60:
-		return of + more, nil
+		return of + more, "Hours and Minutes added together", nil
 	}
-	return 0, invalid("Hours says %s and Minutes says %s, which do not agree. Leave one of them empty.", shorten(hours, 20), shorten(minutes, 20))
+	return 0, "", invalid("Hours says %s and Minutes says %s, which do not agree. Leave one of them empty.", shorten(hours, 20), shorten(minutes, 20))
 }
 
 func orNothing(s string) string {
@@ -912,7 +924,7 @@ func (a *App) findProject(r *reading, d *directory, row csvfile.Row, l *lineOfTi
 		l.project = found[0]
 	}
 	if l.said == "" {
-		l.description, l.note = l.project.Name, "No description, so it is the project's name"
+		l.description, l.note = l.project.Name, joinNotes(l.note, "No description, so it is the project's name")
 	}
 	switch yes, ok := csvfile.YesNo(r.cell(row, "billable")); {
 	case r.cell(row, "billable") == "":

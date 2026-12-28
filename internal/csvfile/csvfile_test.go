@@ -11,7 +11,7 @@ import (
 )
 
 func TestRead(t *testing.T) {
-	want := "Name|Notes\n2:Café|one, two\n3:Bar|a\nb\n5:Baz|"
+	want := "Name|Notes\n2:Café|one, two\n3:Bar|a\nb\n4:Baz|"
 	utf16, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().String("Name\tNotes\r\nCafé\tone, two\r\nBar\t\"a\nb\"\r\nBaz\t\r\n")
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +27,7 @@ func TestRead(t *testing.T) {
 	} {
 		if name == "a note to itself" {
 			got, err := Read([]byte(raw+"x;y\r\n"), 10)
-			if err != nil || got.Rows[0].Line != 3 || got.Rows[0].Cells[1] != "y" {
+			if err != nil || got.Rows[0].Line != 2 || got.Rows[0].Cells[1] != "y" {
 				t.Errorf("%s: %v %v", name, got, err)
 			}
 			continue
@@ -56,6 +56,10 @@ func TestRead(t *testing.T) {
 	}
 	if got, err := Read([]byte("Name,Notes\n5\" pipe,\"say \"\"hello\"\"\"\n"), 5); err != nil || got.Rows[0].Cells[0] != `5" pipe` || got.Rows[0].Cells[1] != `say "hello"` {
 		t.Errorf("quotes inside cells: %v %v", got.Rows, err)
+	}
+	// The numbers are those that a spreadsheet shows, with its empty lines.
+	if got, err := Read([]byte("sep=\t\r\nName\tNotes\r\n\r\nCaf\u00e9\tx\r\n"), 5); err != nil || got.Rows[0].Line != 3 || got.Rows[0].Cells[1] != "x" {
+		t.Errorf("tabs, and an empty line: %v %v", got, err)
 	}
 	got, _ := Read([]byte("Name\n'=1+1\n'tis\n"), 5)
 	if got.Rows[0].Cells[0] != "=1+1" || got.Rows[1].Cells[0] != "'tis" {

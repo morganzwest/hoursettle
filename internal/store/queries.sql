@@ -1044,6 +1044,9 @@ LOCK TABLE api_keys IN SHARE ROW EXCLUSIVE MODE;
 -- name: LockProject :one
 SELECT * FROM projects WHERE id = $1 FOR UPDATE;
 
+-- name: CountTheseUsers :one
+SELECT count(*) FROM users WHERE id = ANY(sqlc.arg(ids)::bigint[]);
+
 -- name: ListProjectMembers :many
 SELECT user_id FROM project_members WHERE project_id = $1 ORDER BY user_id;
 
@@ -1170,7 +1173,7 @@ UPDATE accounting SET connection = connection + 1, book_id = $1, remote_id = $2,
 UPDATE accounting SET connection = connection + 1, book_id = NULL, remote_id = '', access_token = NULL, access_until = NULL, refresh_token = NULL,
     signed_out = false, checked_at = NULL, next_check_at = NULL, problem = '', retry_at = NULL;
 
--- name: SetTokens :exec
+-- name: SetTokens :execrows
 UPDATE accounting SET access_token = $2, access_until = $3, refresh_token = $4 WHERE connection = $1;
 
 -- Payments are looked for at the next try, which finds out whether the problem
@@ -1183,7 +1186,7 @@ UPDATE accounting SET next_check_at = sqlc.arg(until)::timestamptz
 WHERE connection = $1 AND book_id IS NOT NULL AND next_check_at <= sqlc.arg(now)::timestamptz;
 
 -- name: CheckSoon :exec
-UPDATE accounting SET next_check_at = $1, retry_at = CASE WHEN signed_out THEN retry_at ELSE NULL END WHERE book_id IS NOT NULL;
+UPDATE accounting SET next_check_at = $1 WHERE book_id IS NOT NULL;
 
 -- name: SetChecked :exec
 UPDATE accounting SET checked_at = $2, next_check_at = $3 WHERE connection = $1;
@@ -1194,6 +1197,9 @@ SELECT * FROM book_contacts WHERE book_id = $1 AND client_id = $2;
 -- name: PutBookContact :exec
 INSERT INTO book_contacts (book_id, client_id, remote_id, name) VALUES ($1, $2, $3, $4)
 ON CONFLICT (book_id, client_id) DO UPDATE SET remote_id = excluded.remote_id, name = excluded.name;
+
+-- name: AddBookContact :exec
+INSERT INTO book_contacts (book_id, client_id, remote_id, name) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING;
 
 -- Asking again for one that stopped starts it again. One that is there, or may
 -- be, is left alone.
@@ -1206,10 +1212,10 @@ WHERE book_invoices.state IN ('waiting', 'stopped');
 -- name: RequeueBookInvoices :exec
 UPDATE book_invoices SET state = 'waiting', problem = '', next_at = $2 WHERE book_id = $1 AND state = 'stopped' AND remedy = '';
 
--- Those of one client that waited for a contact, once there is one.
+-- Those of one client that stopped, once somebody has said who it is there.
 -- name: RequeueForContact :exec
 UPDATE book_invoices b SET state = 'waiting', problem = '', remedy = '', next_at = $3 FROM invoices i
-WHERE i.id = b.invoice_id AND b.book_id = $1 AND i.client_id = $2 AND b.state = 'stopped' AND b.remedy = 'contact';
+WHERE i.id = b.invoice_id AND b.book_id = $1 AND i.client_id = $2 AND b.state = 'stopped';
 
 -- name: GetBookInvoice :one
 SELECT * FROM book_invoices WHERE book_id = $1 AND invoice_id = $2;
@@ -1239,24 +1245,25 @@ UPDATE book_invoices SET state = 'sent', remote_id = $4, problem = '', remedy = 
 UPDATE book_invoices SET seen = $3, total_pence = $4, paid_pence = $5, seen_at = $6 WHERE book_id = $1 AND invoice_id = $2;
 
 -- Unpaid ones, those paid lately in case a payment is taken back, and any that
--- differ from what is here.
+-- differ from what is here, such as those that were voided only here.
 -- name: ListToCheck :many
 SELECT b.invoice_id, b.remote_id::text AS remote_id FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
 WHERE b.book_id = $1 AND b.state = 'sent' AND i.status IN ('issued', 'paid')
   AND (i.status = 'issued' OR b.seen <> 'paid' OR i.paid_on > sqlc.arg(since)::date)
+  OR b.book_id = $1 AND b.state = 'sent' AND i.status = 'void' AND b.seen <> 'void'
 ORDER BY b.invoice_id;
 
 -- Those that are not there yet, and those that are not as they should be.
 -- name: ListBookInvoices :many
-SELECT sqlc.embed(b), i.number, i.buyer_name FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
-WHERE b.book_id = $1 AND i.status <> 'void' AND (b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence)
+SELECT sqlc.embed(b), i.number, i.buyer_name, i.status FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
+WHERE b.book_id = $1 AND CASE WHEN i.status = 'void' THEN b.state = 'sent' AND b.seen <> 'void'
+    ELSE b.state <> 'sent' OR b.seen = 'void' OR b.seen <> 'paid' AND b.total_pence <> b.our_pence END
 ORDER BY i.number DESC;
 
 -- Invoices that are owed and were never sent, as they were issued before.
 -- name: ListNotInBook :many
-SELECT i.id, i.number, i.buyer_name FROM invoices i
-WHERE i.status = 'issued' AND NOT EXISTS (SELECT 1 FROM book_invoices b WHERE b.invoice_id = i.id AND b.book_id = $1)
-ORDER BY i.number DESC;
+SELECT i.id FROM invoices i
+WHERE i.status = 'issued' AND NOT EXISTS (SELECT 1 FROM book_invoices b WHERE b.invoice_id = i.id AND b.book_id = $1);
 
 -- Whether some of an invoice, but not all, is paid in the accounts, or it is
 -- void there. A reminder would ask for too much.

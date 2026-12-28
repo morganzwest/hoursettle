@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -259,14 +260,29 @@ type KeyAgreementRef struct {
 	AgreementID *int64 `json:"agreementId"`
 }
 
-// KeyProjectInput is a project to add or change. Whatever is nil stays as it
-// is.
+// KeyProjectInput is a project to add or change. Whatever is left out stays as
+// it is.
 type KeyProjectInput struct {
 	Name      *string  `json:"name"`
-	ClientID  *int64   `json:"clientId"`
+	ClientID  sent     `json:"clientId"`
 	Active    *bool    `json:"active"`
 	PeopleIDs *[]int64 `json:"peopleIds"`
 }
+
+// sent is a number that can be null, or left out.
+type sent struct {
+	There bool
+	Value *int64
+}
+
+// UnmarshalJSON is only called if it was not left out.
+func (s *sent) UnmarshalJSON(raw []byte) error {
+	s.There = true
+	return json.Unmarshal(raw, &s.Value)
+}
+
+// mostProjectPeople is how many people a key can put on a project at once.
+const mostProjectPeople = 1000
 
 func toKeyProject(k Key, r store.ListProjectsRow) KeyProject {
 	out := KeyProject{ID: r.ID, Name: r.Name, ClientID: r.ClientID, Billable: r.AgreementID != nil, Active: r.Active, PeopleIDs: r.MemberIds}
@@ -314,23 +330,26 @@ func (a *App) KeySaveProject(ctx context.Context, id int64, in KeyProjectInput) 
 			if p.MemberIDs, err = q.ListProjectMembers(ctx, id); err != nil {
 				return err
 			}
-			if in.ClientID != nil && old.ClientID != nil && *in.ClientID != *old.ClientID {
-				return conflict("A project cannot move to another client.")
+			if in.ClientID.There && old.ClientID != nil && !equalPtr(in.ClientID.Value, old.ClientID) {
+				return conflict("A project cannot leave its client.")
 			}
 		} else if in.Active != nil && !*in.Active {
 			return invalid("A new project starts active.")
 		}
 		set(&p.Name, in.Name)
 		set(&p.Active, in.Active)
-		if in.ClientID != nil {
-			p.ClientID = in.ClientID
+		if in.ClientID.There {
+			p.ClientID = in.ClientID.Value
 		}
 		if in.PeopleIDs != nil {
-			p.MemberIDs = *in.PeopleIDs
-			for _, person := range p.MemberIDs {
-				if _, err := q.GetUser(ctx, person); err != nil {
-					return missing(err, "person")
-				}
+			p.MemberIDs = slices.Compact(slices.Sorted(slices.Values(*in.PeopleIDs)))
+			if len(p.MemberIDs) > mostProjectPeople {
+				return invalid("A project can have up to %d people.", mostProjectPeople)
+			}
+			if n, err := q.CountTheseUsers(ctx, p.MemberIDs); err != nil {
+				return err
+			} else if int(n) != len(p.MemberIDs) {
+				return missing(pgx.ErrNoRows, "person")
 			}
 		}
 		var err error
@@ -555,6 +574,19 @@ func (a *App) KeyInvoices(ctx context.Context, client *int64, status string) ([]
 		})
 	}
 	return out, err
+}
+
+// KeyMarkInvoice marks an invoice as issued, paid or void. If it is already,
+// that is fine, so that a program can ask again after hearing nothing.
+func (a *App) KeyMarkInvoice(ctx context.Context, id int64, status string) error {
+	inv, err := a.q.GetInvoice(ctx, id)
+	if err != nil {
+		return missing(err, "invoice")
+	}
+	if inv.Status == status && status != Draft {
+		return nil
+	}
+	return a.MarkInvoice(ctx, id, status)
 }
 
 // KeyInvoice returns one invoice with its lines.

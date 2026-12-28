@@ -182,6 +182,17 @@ func TestConnecting(t *testing.T) {
 		if notice := str(at(priya.get("/api/accounting"), "notice")); !strings.Contains(notice, "Somebody else") {
 			t.Errorf("the second of two: %s", notice)
 		}
+		w.expect("hers goes on", o.there.Connected(), true)
+		priya.call("DELETE", "/api/accounting/connection", nil, 204)
+		// Even at the same moment, the first does not lose the connection.
+		mine = o.visitThere(at(priya.call("POST", "/api/accounting/connect", nil, 200), "url").(string))
+		hers = o.visitThere(at(grace.call("POST", "/api/accounting/connect", nil, 200), "url").(string))
+		o.there.Meanwhile(bookstest.SigningOn, func() { grace.call("GET", hers.RequestURI(), nil, 200) })
+		o.back(mine)
+		if notice := str(at(priya.get("/api/accounting"), "notice")); !strings.Contains(notice, "Somebody else") {
+			t.Errorf("at the same moment: %s", notice)
+		}
+		w.expect("still let in", []any{at(priya.get("/api/accounting"), "connected"), o.there.Connected()}, []any{true, true})
 		priya.call("DELETE", "/api/accounting/connection", nil, 204)
 		late := o.visitThere(at(priya.call("POST", "/api/accounting/connect", nil, 200), "url").(string))
 		w.now = w.now.Add(16 * time.Minute)
@@ -373,7 +384,7 @@ func TestTwoAtOnce(t *testing.T) {
 		_, invoice := o.priya.issued(obj{"name": "Harbour"})
 		// While one is waiting for an answer, its claim runs out and another
 		// takes over.
-		o.there.Meanwhile(func() {
+		o.there.Meanwhile(bookstest.Creating, func() {
 			o.now = o.now.Add(6 * time.Minute)
 			o.work()
 		})
@@ -569,6 +580,19 @@ func TestManyVoidsAtOnce(t *testing.T) {
 		o.there.Expire(false) // so that each finds that it has to renew
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
+		// While the service is slow to renew, nobody holds up the rest.
+		o.there.Meanwhile(bookstest.SigningOn, func() {
+			for range 2 {
+				short, cancel := context.WithTimeout(ctx, 5*time.Second)
+				c, err := pool.Acquire(short)
+				cancel()
+				if err != nil {
+					t.Error("renewing keeps the others from the database")
+					return
+				}
+				defer c.Release()
+			}
+		})
 		var voids sync.WaitGroup
 		for _, id := range ids {
 			voids.Go(func() { _ = a.MarkInvoice(ctx, id, "void") }) // one of each two is too late
@@ -597,6 +621,11 @@ func TestTheServiceIsDown(t *testing.T) {
 				t.Errorf("after %d minutes, nothing says so", i)
 			}
 			o.later(time.Minute)
+		}
+		// It is left alone until then, whoever asks.
+		o.priya.call("POST", "/api/books/check", nil, 409)
+		if text := str(o.priya.call("POST", "/api/books/check", nil, 409)); !strings.Contains(text, "tries again in ") {
+			t.Errorf("asked to check: %s", text)
 		}
 		o.there.Shut(false)
 		o.later(5 * time.Minute)
@@ -636,7 +665,7 @@ func TestVoiding(t *testing.T) {
 
 		// On its way, it has to wait.
 		during := issue(false)
-		o.there.Meanwhile(func() { o.mark(during, "void", 409) })
+		o.there.Meanwhile(bookstest.Creating, func() { o.mark(during, "void", 409) })
 		o.work()
 		o.state("sent all the same", during, "issued sent unpaid")
 
@@ -667,6 +696,100 @@ func TestVoiding(t *testing.T) {
 		o.expect("in old books", at(o.book(old), "old", 0, "name"), "Marlow Consulting Ltd")
 		o.mark(old, "void", 204)
 		o.expect("there", o.there.Invoices()[len(o.there.Invoices())-1].Total, 1200_00)
+	})
+}
+
+// Voided here while nothing was connected, it may still be there.
+func TestVoidOnlyHere(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		o.there.AddContact("Harbour", "")
+		o.ready()
+		client, sent := o.priya.issued(obj{"name": "Harbour"})
+		o.work()
+		o.there.Fail(bookstest.Lost) // so it is there, but nobody here knows
+		lost := o.issuedAgain(client)
+		o.work()
+		o.state("lost", lost, "issued sending ")
+		o.there.Fail(bookstest.Down)
+		never := o.issuedAgain(client)
+		o.later(0)
+		o.priya.login("priya@example.com", 200)
+		o.priya.call("DELETE", "/api/accounting/connection", nil, 204)
+		for _, invoice := range []string{sent, lost, never} {
+			o.mark(invoice, "void", 204)
+		}
+		if notice := o.signIn(); notice != "null" {
+			t.Fatal(notice)
+		}
+		o.later(time.Hour)
+		o.later(2 * time.Hour)
+		items := func() []any { return at(o.priya.get("/api/books"), "books", "items").([]any) }
+		o.expect("listed", len(items()), 2)
+		o.expect("why", at(items()[0], "problem"), "It is void here, but still in "+o.name+". Void it there too.")
+		o.expect("there", len(o.there.Invoices()), 2)
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid = i.Total })
+		o.there.Remove("0002")
+		o.later(2 * time.Hour)
+		o.expect("listed", len(items()), 1)
+		if text := str(at(items()[0], "problem")); !strings.Contains(text, "has been paid in "+o.name) {
+			t.Errorf("paid there: %s", text)
+		}
+		o.state("still void", sent, "void sent paid")
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid, i.Status = 0, "void" })
+		o.later(2 * time.Hour)
+		o.expect("listed", len(items()), 0)
+	})
+}
+
+func TestChangesMeanwhile(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		o.ready()
+		// Whoever is chosen while Hoursettle adds one is the one.
+		client, first := o.priya.issued(obj{"name": "Quayside"})
+		o.work()
+		choose := func(id, name string) {
+			o.priya.call("PUT", "/api/invoices/"+first+"/books/contact", obj{"bookId": at(o.book(first), "bookId"), "id": id, "name": name}, 204)
+		}
+		group := o.there.AddContact("Quayside Group", "")
+		o.there.Meanwhile(bookstest.AddingWho, func() { choose(group, "Quayside Group") })
+		o.priya.call("POST", "/api/invoices/"+first+"/books", obj{"addClient": true}, 204)
+		o.work()
+		o.later(time.Hour)
+		o.state("sent", first, "issued sent unpaid")
+		o.expect("for", o.there.Invoices()[0].Contact, group)
+
+		// One that was refused may go through for somebody else.
+		o.there.Fail(bookstest.Refuse)
+		second := o.issuedAgain(client)
+		o.work()
+		o.state("refused", second, "issued stopped ")
+		plc := o.there.AddContact("Quayside PLC", "")
+		choose(plc, "Quayside PLC")
+		o.work()
+		o.state("goes", second, "issued sent unpaid")
+		o.expect("for", o.there.Invoices()[1].Contact, plc)
+
+		// Paid here between being voided there and here.
+		o.there.Meanwhile(bookstest.Voiding, func() { o.mark(second, "paid", 204) })
+		o.mark(second, "void", 204)
+		o.state("void in both", second, "void sent void")
+
+		// Paid here, and voided there.
+		o.mark(first, "paid", 204)
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Status = "void" })
+		o.later(2 * time.Hour)
+		if text := str(at(o.priya.get("/api/books"), "books", "items", 0, "problem")); !strings.Contains(text, "paid here, but has been voided") {
+			t.Errorf("paid here, void there: %s", text)
+		}
+
+		// A rate that was used before, and is no longer offered there.
+		settings := obj{"account": at(o.priya.get("/api/accounting/choices"), "accounts", 0, "code"), "taxes": obj{"2000": o.tax(2000), "500": o.tax(500)}, "send": true}
+		o.priya.login("priya@example.com", 200)
+		o.priya.call("PUT", "/api/accounting/settings", settings, 204)
+		o.there.Ended = 500
+		o.priya.call("PUT", "/api/accounting/settings", settings, 204)
+		o.expect("rates", len(at(o.priya.get("/api/accounting"), "taxes").([]any)), 1)
+		o.priya.call("PUT", "/api/accounting/settings", settings, 422) // it is not chosen any more
 	})
 }
 

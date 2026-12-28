@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
-import { invoiceNumber, moment } from '../format'
+import { invoiceNumber, mediumDate, moment, money } from '../format'
 import { can } from '../session'
 import type { BookItem, Books } from '../types'
 import AppDialog from './AppDialog.vue'
@@ -67,11 +67,14 @@ const check = async () => {
         <p class="text-destructive">{{ what }}</p>
         <Button variant="outline" size="sm" @click="open = true">See why</Button>
       </div>
+      <div v-if="books.ready && !books.signedOut && books.unsent.length" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <p>{{ books.unsent.length === 1 ? 'One unpaid invoice was' : `${books.unsent.length} unpaid invoices were` }} never sent to {{ books.service }}.</p>
+        <Button variant="outline" size="sm" @click="unsent = true">{{ books.unsent.length === 1 ? 'See it' : 'See them' }}</Button>
+      </div>
       <div v-if="books.ready && !books.signedOut" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <p class="text-muted-foreground">
           {{ books.checkedAt ? `Payments in ${books.service} were checked ${moment(books.checkedAt)}.` : `Payments in ${books.service} have not been checked yet.` }}
           {{ books.waiting ? `${books.waiting === 1 ? 'One invoice is' : `${books.waiting} invoices are`} on the way there.` : '' }}
-          <button v-if="books.unsent.length" type="button" class="rounded-sm text-left underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50" @click="unsent = true">{{ books.unsent.length === 1 ? 'One unpaid invoice was never sent' : `${books.unsent.length} unpaid invoices were never sent` }}</button>
         </p>
         <Button variant="outline" size="sm" :aria-disabled="checking.busy.value" @click="check">{{ checking.busy.value ? 'Checking' : 'Check for payments' }}</Button>
       </div>
@@ -99,7 +102,10 @@ const check = async () => {
   <AppDialog v-if="books" v-model:open="unsent" :title="`Not in ${books.service}`" :description="`These were issued before ${books.service} was connected, or while sending was off. Nothing is known there about their payment. If you typed one in there yourself, send it only if it has the same number.`" wide>
     <ul class="divide-y">
       <li v-for="i in books.unsent" :key="i.invoiceId" class="flex items-center justify-between gap-2 py-2">
-        <p class="min-w-0 wrap-anywhere"><RouterLink :to="`/invoices/${i.invoiceId}`" class="font-medium hover:underline">{{ invoiceNumber(i.number) }}</RouterLink>, {{ i.clientName }}</p>
+        <div class="min-w-0">
+          <p class="wrap-anywhere"><RouterLink :to="`/invoices/${i.invoiceId}`" class="font-medium hover:underline">{{ invoiceNumber(i.number) }}</RouterLink>, {{ i.clientName }}</p>
+          <p class="text-xs text-muted-foreground">{{ money(i.totalPence ?? 0) }}, issued {{ mediumDate(i.issuedOn!) }}</p>
+        </div>
         <Button variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Send ${invoiceNumber(i.number)}`" @click="retry(i.invoiceId)">Send</Button>
       </li>
     </ul>

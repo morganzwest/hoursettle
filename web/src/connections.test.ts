@@ -1,5 +1,5 @@
 import { describe as suite, expect, test } from 'vitest'
-import { bookLine, countOf, importSpan, importSummary } from './connections'
+import { bookLine, countOf, importBrief, importSpan, importSummary } from './connections'
 import type { ImportPreview, InvoiceBook } from './types'
 
 const preview = (p: Partial<ImportPreview>) => ({ new: 0, existing: 0, wrong: 0, minutes: 0, from: null, to: null, ...p }) as ImportPreview
@@ -15,10 +15,15 @@ test('what a file holds', () => {
   expect([countOf('time', 1), countOf('clients', 2), countOf('projects', 1)]).toEqual(['1 line of time', '2 clients', '1 project'])
 })
 
+test('a line on a phone', () => {
+  expect(importBrief('projects', ['Client', 'Project', 'Agreement', 'People'], ['Harbour', 'Website', '', 'Sam'])).toEqual({ name: 'Website', rest: ['Client: Harbour', 'People: Sam'] })
+  expect(importBrief('clients', ['Name', 'Contact', 'Days to pay'], ['Harbour', '', '14'])).toEqual({ name: 'Harbour', rest: ['Days to pay: 14'] })
+})
+
 suite('an invoice in the accounts', () => {
   const now = new Date(2026, 2, 5, 12)
   const book = (b: Partial<InvoiceBook>): InvoiceBook => ({
-    bookId: 1, service: 'Xero', name: 'Ridgeline', state: 'sent', problem: '', remedy: '', contact: '', canSend: false, signedOut: false, seen: 'unpaid',
+    bookId: 1, service: 'Xero', name: 'Ridgeline', state: 'sent', problem: '', remedy: '', contact: '', contactId: '', canSend: false, signedOut: false, seen: 'unpaid',
     seenAt: new Date(2026, 2, 5, 10, 42).toISOString(), totalPence: 120000, paidPence: 0, differs: false, waits: false, old: [], ...b,
   })
   const say = (status: 'draft' | 'issued' | 'paid' | 'void', b: Partial<InvoiceBook>) => {
@@ -38,6 +43,10 @@ suite('an invoice in the accounts', () => {
     ['issued', { state: 'waiting' }, ['On its way to Xero.', '', false]],
     ['issued', { state: 'stopped', problem: 'There is no contact called Kestrel in Xero.' }, ['Not in Xero. There is no contact called Kestrel in Xero.', '', true]],
     ['void', { state: '' }, undefined],
+    ['void', {}, ['Void here, but still in Xero. Void it there too.', 'Checked today at 10:42.', true]],
+    ['void', { seen: 'paid', paidPence: 120000 }, ['Void here, but it has been paid in Xero. Remove the payment there and void it, or issue it again here.', 'Checked today at 10:42.', true]],
+    ['void', { state: 'sending' }, ['Void here. Hoursettle is finding out whether it is in Xero.', '', false]],
+    ['paid', { seen: 'void' }, ['Paid here, but voided or deleted in Xero. If it was paid, put it back there. If not, mark it as not paid here, then void it.', 'Checked today at 10:42.', true]],
     ['draft', { state: '' }, undefined],
     ['issued', { service: '' }, undefined],
   ] as const)('%s, %o', (status, b, want) => expect(say(status, b as Partial<InvoiceBook>)).toEqual(want))

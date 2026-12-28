@@ -2,6 +2,7 @@
 import { SearchIcon } from '@lucide/vue'
 import { ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { api, keepFocus, useAction } from '../api'
@@ -14,6 +15,8 @@ const props = defineProps<{
   client: string
   bookId: number
   service: string
+  /** Who it is now, if anybody has said. */
+  current?: string
   /** Whether the invoice waits for this, stays with who it went to, or is not going now. */
   when: 'waiting' | 'sent' | 'later'
 }>()
@@ -61,14 +64,16 @@ const type = () => {
   timer = setTimeout(look, 400)
 }
 
-const choose = (c: Contact) =>
+const finish = (action: () => Promise<unknown>) =>
   run(async () => {
-    await api.put(`/invoices/${props.invoiceId}/books/contact`, { bookId: props.bookId, id: c.id, name: c.name })
+    await action()
     toast.success(props.when === 'waiting' ? `On its way to ${props.service}` : 'Saved for later invoices')
     open.value = false
     emit('done')
     keepFocus()
   })
+const choose = (c: Contact) => finish(() => api.put(`/invoices/${props.invoiceId}/books/contact`, { bookId: props.bookId, id: c.id, name: c.name }))
+const add = () => finish(() => api.post(`/invoices/${props.invoiceId}/books`, { addClient: true }))
 </script>
 
 <template>
@@ -78,9 +83,11 @@ const choose = (c: Contact) =>
     <ul v-if="found?.length" class="max-h-72 divide-y overflow-y-auto" :aria-busy="looking">
       <li v-for="c in found" :key="c.id" class="flex items-center justify-between gap-2 py-2 pr-1">
         <div class="min-w-0"><p class="wrap-anywhere">{{ c.name }}</p><p v-if="c.email" class="text-xs wrap-anywhere text-muted-foreground">{{ c.email }}</p></div>
-        <Button variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Choose ${c.name}`" @click="choose(c)">Choose</Button>
+        <Badge v-if="c.id === current" variant="secondary">Chosen</Badge>
+        <Button v-else variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Choose ${c.name}`" @click="choose(c)">Choose</Button>
       </li>
     </ul>
-    <p role="status" class="text-sm text-muted-foreground">{{ looking && !found ? 'Looking' : found && !found.length ? `Nobody there matches. Try part of the name, or add them in ${service} first.` : '' }}</p>
+    <p role="status" class="text-sm text-muted-foreground">{{ looking && !found ? 'Looking' : found && !found.length ? `Nobody there matches. Try part of the name${when === 'waiting' && !current ? '' : `, or add them in ${service} first`}.` : '' }}</p>
+    <Button v-if="when === 'waiting' && !current" variant="outline" class="max-w-full justify-self-start" :aria-disabled="busy" @click="add"><span class="truncate">Add {{ client }} to {{ service }}</span></Button>
   </AppDialog>
 </template>

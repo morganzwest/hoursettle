@@ -20,14 +20,15 @@ const (
 
 // billingConnections are for whoever runs billing.
 func (s *server) billingConnections(r chi.Router) {
+	files := s.slowDownEach(30) // as each can be large
 	r.Get("/imports", s.imports)
-	r.Post("/imports/{kind}", s.importFile)
+	r.With(files).Post("/imports/{kind}", s.importFile)
 	r.Get("/imports/{kind}/example.csv", s.importExample)
-	r.Post("/imports/{kind}/missing.csv", s.importMissing)
+	r.With(files).Post("/imports/{kind}/missing.csv", s.importMissing)
 	r.Delete("/imports/{id}", s.undoImport)
 
 	r.Get("/books", s.books)
-	r.Post("/books/check", s.checkBooks)
+	r.With(s.slowDownEach(6)).Post("/books/check", s.checkBooks)
 	r.Get("/books/contacts", s.bookContacts)
 	r.Get("/invoices/{id}/books", s.invoiceBook)
 	r.Post("/invoices/{id}/books", s.sendToBooks)
