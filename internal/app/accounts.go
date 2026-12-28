@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net/mail"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -40,7 +41,7 @@ func (a *App) Setup(ctx context.Context, in SetupInput) (User, error) {
 	if err := text(&in.Company, "your company name", 100); err != nil {
 		return User{}, err
 	}
-	params, err := newUser(in.Name, in.Email, in.Password, Admin)
+	params, err := newUser(ctx, in.Name, in.Email, in.Password, Admin)
 	if err != nil {
 		return User{}, err
 	}
@@ -70,7 +71,7 @@ func (a *App) Setup(ctx context.Context, in SetupInput) (User, error) {
 	return user, err
 }
 
-func newUser(name, email, password, role string) (store.CreateUserParams, error) {
+func newUser(ctx context.Context, name, email, password, role string) (store.CreateUserParams, error) {
 	var p store.CreateUserParams
 	if err := text(&name, "your name", 100); err != nil {
 		return p, err
@@ -79,7 +80,7 @@ func newUser(name, email, password, role string) (store.CreateUserParams, error)
 	if err != nil {
 		return p, err
 	}
-	hash, err := hashPassword(password)
+	hash, err := hashPassword(ctx, password)
 	if err != nil {
 		return p, err
 	}
@@ -95,13 +96,65 @@ func checkEmail(email string) (string, error) {
 	return email, nil
 }
 
-func hashPassword(password string) (string, error) {
+func hashPassword(ctx context.Context, password string) (string, error) {
 	if n := utf8.RuneCountInString(password); n < 10 {
 		return "", invalid("Use a password of at least 10 characters.")
 	} else if n > 200 {
 		return "", invalid("Use a password of 200 characters or fewer.")
 	}
+	done, err := hashing.start(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	return argon2id.CreateHash(password, argon2id.DefaultParams)
+}
+
+// hashing is a turn at working on a password. Each takes 64 MB, so many at
+// once would use up the server's memory.
+var hashing = newTurns(min(max(runtime.GOMAXPROCS(0)/2, 2), 4), 40, 5*time.Second)
+
+// turns lets a few run at once and a few more wait, for a short time. Without
+// an end to the waiting, a flood of wrong passwords would keep everyone out
+// long after it stopped.
+type turns struct {
+	running, waiting chan struct{}
+	wait             time.Duration
+}
+
+func newTurns(running, waiting int, wait time.Duration) turns {
+	return turns{make(chan struct{}, running), make(chan struct{}, waiting), wait}
+}
+
+var errBusy = &Error{Unavailable, "Too many people are signing in at the moment. Wait a few seconds, then try again."}
+
+// start waits for a turn. Whoever gets one must call done.
+func (t turns) start(ctx context.Context) (done func(), err error) {
+	select {
+	case t.waiting <- struct{}{}:
+		defer func() { <-t.waiting }()
+	default:
+		return nil, errBusy
+	}
+	timeout := time.NewTimer(t.wait)
+	defer timeout.Stop()
+	select {
+	case t.running <- struct{}{}:
+		return func() { <-t.running }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timeout.C:
+		return nil, errBusy
+	}
+}
+
+func matches(ctx context.Context, password, hash string) (bool, error) {
+	done, err := hashing.start(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	return argon2id.ComparePasswordAndHash(password, hash)
 }
 
 // nobody is a hash to check against when the email is unknown, so that a
@@ -347,10 +400,10 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 	var params store.CreateUserParams
 	if link.Reset {
 		var hash string
-		hash, err = hashPassword(password)
+		hash, err = hashPassword(ctx, password)
 		params.PasswordHash = &hash
 	} else {
-		params, err = newUser(name, link.Email, password, Member)
+		params, err = newUser(ctx, name, link.Email, password, Member)
 	}
 	if err != nil {
 		return User{}, err

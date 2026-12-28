@@ -24,6 +24,7 @@ import InvoiceTable from '../components/InvoiceTable.vue'
 import MonthChart from '../components/MonthChart.vue'
 import OwnerSelect from '../components/OwnerSelect.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import ProjectDialog from '../components/ProjectDialog.vue'
 import { clock, describeKind, longDate, mediumDate, money, monthName, roughMoney, short, shortDate, today, words } from '../format'
 import { can, teamKinds } from '../session'
@@ -43,8 +44,8 @@ const tab = computed({
 
 const agreementOf = (p: Project) => c.value!.agreementList.find((a) => a.id === p.agreementId)
 /** Fixed prices are shown with their project, so only those without one are listed here. */
-const retainers = computed(() => c.value?.agreementList.filter((a) => a.kind !== 'fixed' || !c.value!.projectList.some((p) => p.agreementId === a.id)) ?? [])
-const current = computed(() => retainers.value.filter((a) => a.inForce))
+const agreements = computed(() => c.value?.agreementList.filter((a) => a.kind !== 'fixed' || !c.value!.projectList.some((p) => p.agreementId === a.id)) ?? [])
+const current = computed(() => agreements.value.filter((a) => a.inForce))
 const alertsOf = (a: ClientAgreement) => c.value!.alerts.filter((x) => x.agreementId === a.id)
 const period = (a: ClientAgreement) => (a.end ? `${a.end < today() ? 'Ended' : 'Ends'} ${longDate(a.end)}` : a.start > today() ? `Starts ${longDate(a.start)}` : `Since ${longDate(a.start)}`)
 const price = (a: ClientAgreement) =>
@@ -96,10 +97,10 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
           <DropdownMenuTrigger as-child><Button><PlusIcon />Add<ChevronDownIcon /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-64">
             <DropdownMenuItem class="flex-col items-start gap-0" @select="agreeing = true">
-              Retainer<span class="text-xs text-muted-foreground">Agreed or prepaid hours, a monthly fee or an hourly rate</span>
+              Agreement<span class="text-xs text-muted-foreground">Agreed or prepaid hours, a monthly fee or an hourly rate</span>
             </DropdownMenuItem>
             <DropdownMenuItem class="flex-col items-start gap-0" @select="openProject()">
-              Project<span class="text-xs text-muted-foreground">Work under a retainer, or at a fixed price</span>
+              Project<span class="text-xs text-muted-foreground">Work under an agreement, or at a fixed price</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -107,17 +108,19 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
     </template>
   </PageHeader>
   <ErrorNote :message="error" />
+  <PageLoading v-if="!c && !error" />
   <template v-if="c">
-    <Tabs v-model="tab">
+    <!-- Moving between tabs with the arrow keys does not open them, as one can ask about changes first. -->
+    <Tabs v-model="tab" activation-mode="manual">
       <div class="mb-1 flex max-w-full flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div class="max-w-full overflow-x-auto"><TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="retainers">Retainers {{ retainers.length }}</TabsTrigger>
+          <TabsTrigger value="agreements">Agreements {{ agreements.length }}</TabsTrigger>
           <TabsTrigger value="projects">Projects {{ c.projectList.length }}</TabsTrigger>
           <TabsTrigger v-if="c.invoices" value="invoices">Invoices {{ c.invoices.length }}</TabsTrigger>
           <TabsTrigger v-if="billing" value="portal">Portal</TabsTrigger>
         </TabsList></div>
-        <p class="text-sm text-muted-foreground">{{ details }}</p>
+        <p class="min-w-0 text-sm wrap-anywhere text-muted-foreground">{{ details }}</p>
       </div>
 
       <TabsContent value="overview" class="grid items-start gap-3 lg:grid-cols-3">
@@ -128,7 +131,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
               <ul v-if="current.length" class="space-y-3">
                 <li v-for="a in current" :key="a.id">
                   <p class="flex flex-wrap justify-between gap-x-3">
-                    <span class="font-medium">{{ a.name }}</span>
+                    <span class="font-medium wrap-anywhere">{{ a.name }}</span>
                     <span class="text-muted-foreground">{{ lasts(a) }}</span>
                   </p>
                   <template v-if="a.balance">
@@ -139,7 +142,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
                   <div v-if="alertsOf(a).length" class="mt-2"><ClientAlerts :alerts="alertsOf(a)" @changed="reload" /></div>
                 </li>
               </ul>
-              <p v-else class="text-muted-foreground">No retainer is in force.</p>
+              <p v-else class="text-muted-foreground">No agreement is in force.</p>
               <p v-if="silent[c.alertState] && current.some((a) => a.balance)" class="mt-3 text-xs text-muted-foreground">{{ silent[c.alertState] }}</p>
             </CardContent>
           </Card>
@@ -194,14 +197,14 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
         </div>
       </TabsContent>
 
-      <TabsContent value="retainers">
-        <EmptyState v-if="!retainers.length" title="No retainers yet" description="A retainer is what you have agreed with them: hours each month, a fee, or an hourly rate.">
-          <Button v-if="billing" @click="agreeing = true"><PlusIcon />Add retainer</Button>
+      <TabsContent value="agreements">
+        <EmptyState v-if="!agreements.length" title="No agreements yet" description="An agreement is what you have agreed with them: hours each month, a fee, or an hourly rate.">
+          <Button v-if="billing" @click="agreeing = true"><PlusIcon />Add agreement</Button>
         </EmptyState>
         <div v-else class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
-          <Card v-for="a in retainers" :key="a.id" :class="{ 'opacity-60': !a.inForce }">
+          <Card v-for="a in agreements" :key="a.id" :class="{ 'opacity-60': !a.inForce }">
             <CardHeader>
-              <CardTitle>{{ a.name }}</CardTitle>
+              <CardTitle class="wrap-anywhere">{{ a.name }}</CardTitle>
               <CardDescription>{{ describeKind(a) }}</CardDescription>
               <CardAction v-if="c.monthlyValuePence !== undefined"><Button variant="outline" size="sm" as-child><RouterLink :to="`/agreements/${a.id}`" :aria-label="`Open ${a.name}`">Open</RouterLink></Button></CardAction>
             </CardHeader>
@@ -214,7 +217,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
       </TabsContent>
 
       <TabsContent value="projects">
-        <EmptyState v-if="!c.projectList.length" title="No projects yet" description="A project is what people log time to. It can come out of a retainer, or have a price of its own.">
+        <EmptyState v-if="!c.projectList.length" title="No projects yet" description="A project is what people log time to. It can come under an agreement, or have a price of its own.">
           <Button v-if="billing" @click="openProject()"><PlusIcon />Add project</Button>
         </EmptyState>
         <Card v-else class="py-1">
@@ -250,7 +253,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
     <template v-if="billing">
       <ClientDialog v-model:open="editing" :client="c" @saved="reload" />
       <ProjectDialog v-if="projecting" v-model:open="projecting" :project="project" :client-id="c.id" @saved="((tab = 'projects'), reload())" />
-      <AppDialog v-model:open="agreeing" :title="`Add a retainer for ${c.name}`" wide>
+      <AppDialog v-model:open="agreeing" :title="`Add an agreement for ${c.name}`" wide>
         <AgreementForm :client="c" @saved="(id) => router.push(`/agreements/${id}`)" @cancel="agreeing = false" />
       </AppDialog>
     </template>

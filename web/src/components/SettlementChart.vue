@@ -13,6 +13,7 @@ const outcome = computed(() => {
   if (w.billedMinutes) return 'To bill'
   if (w.absorbedMinutes) return 'Not billed'
   if (w.carriedOutMinutes) return 'Left over'
+  if (w.balanceMinutes > 0) return 'Over' // and charged for somewhere else, if at all
   return w.balanceMinutes < 0 ? 'Unused' : 'Even'
 })
 
@@ -22,7 +23,7 @@ const bars = computed(() => {
   if (w.carriedInMinutes) steps.unshift({ name: 'Before', full: 'Carried in', change: -w.carriedInMinutes })
   let at = 0
   const out = steps.map((s) => ({ ...s, from: at, to: (at += s.change), label: signed(s.change) }))
-  out.push({ name: outcome.value, full: outcome.value, change: at, from: 0, to: at, label: props.window.settled ? short(Math.abs(at)) : signed(at) })
+  out.push({ name: outcome.value, full: outcome.value === 'Over' ? 'Invoiced elsewhere' : outcome.value, change: at, from: 0, to: at, label: props.window.settled ? short(Math.abs(at)) : signed(at) })
 
   const points = out.flatMap((b) => [b.from, b.to])
   const range = Math.max(...points, 0) - Math.min(...points, 0) || 60

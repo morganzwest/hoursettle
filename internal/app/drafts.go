@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -235,6 +236,7 @@ type Drafted struct {
 	Joined bool `json:"joined,omitempty"` // it was there already
 	Fixed  bool `json:"fixed,omitempty"`  // and had a percentage discount, which does not cover them
 	Hidden bool `json:"hidden,omitempty"` // from the portal, as the void invoice before it was
+	Kept   bool `json:"kept,omitempty"`   // discounts of a fixed amount, whatever the month comes to now
 }
 
 // draftCharges puts what an agreement came to on a draft: where its place was
@@ -374,7 +376,8 @@ func (a *App) fillPlace(ctx context.Context, q *store.Queries, client store.Clie
 		return nil, errTooMuch()
 	}
 	i := slices.IndexFunc(s.parts, func(p store.InvoicePart) bool { return p.ID == place.PartID })
-	return &Drafted{InvoiceRef: InvoiceRef{ID: row.ID, Status: Draft}, Joined: true},
+	kept := slices.ContainsFunc(s.lines, func(l store.InvoiceLine) bool { return l.DiscountPence != nil })
+	return &Drafted{InvoiceRef: InvoiceRef{ID: row.ID, Status: Draft}, Joined: true, Kept: kept},
 		a.record(ctx, q, AreaBilling, "Added %s to a draft invoice for %s", partLabel(s.parts[i].Name, monthPtr(s.parts[i].Month)), client.Name)
 }
 
@@ -403,7 +406,13 @@ func (a *App) takeCharges(ctx context.Context, q *store.Queries, l *ledger, m bi
 	if err != nil {
 		return err
 	}
-	if s.plain() {
+	// One that follows a hidden invoice was made visible by somebody, which a
+	// new one would forget.
+	shown, err := q.WasHidden(ctx, store.WasHiddenParams(livePart(l.row.ID, &m)))
+	if err != nil {
+		return err
+	}
+	if s.plain() && !shown {
 		return q.DeleteInvoice(ctx, row.ID)
 	}
 	if err := q.DeletePartLines(ctx, &place.PartID); err != nil {
@@ -586,12 +595,9 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 
 		into := sheets[id]
 		notes, what := []string{into.row.Note}, []string{into.names()}
-		// Where the next part and the next added line go, and how many of
-		// those there are.
-		place, after, added := int32(0), int32(0), 0
-		for _, p := range into.parts {
-			place = max(place, p.Position+1)
-		}
+		parts := slices.Clone(into.parts)
+		// Where the next added line goes, and how many of those there are.
+		after, added := int32(0), 0
 		count := func(s sheet) {
 			last := after
 			for _, l := range s.lines {
@@ -603,11 +609,9 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 		count(into)
 		for _, o := range others {
 			s := sheets[o.ID]
-			for _, p := range s.parts {
-				if err := q.MovePart(ctx, store.MovePartParams{ID: p.ID, InvoiceID: id, Position: place}); err != nil {
-					return err
-				}
-				place++
+			parts = append(parts, s.parts...)
+			if err := placeParts(ctx, q, id, parts); err != nil { // before its old invoice goes
+				return err
 			}
 			// Each keeps its order, after those of the one before.
 			if err := q.MoveAddedLines(ctx, store.MoveAddedLinesParams{IntoInvoice: id, After: after, FromInvoice: o.ID}); err != nil {
@@ -639,6 +643,30 @@ func (a *App) CombineDrafts(ctx context.Context, id int64, revision *int32, othe
 		}
 		return a.record(ctx, q, AreaBilling, "Combined %d draft invoices for %s: %s", len(all), client.Name, joinWords(what))
 	})
+}
+
+// placeParts puts parts on an invoice, with the months of an agreement
+// together and in order, whichever draft each of them was on.
+func placeParts(ctx context.Context, q *store.Queries, invoice int64, parts []store.InvoicePart) error {
+	first := map[int64]int{}
+	for i, p := range parts {
+		if _, ok := first[p.AgreementID]; !ok {
+			first[p.AgreementID] = i
+		}
+	}
+	sorted := slices.Clone(parts)
+	slices.SortStableFunc(sorted, func(a, b store.InvoicePart) int {
+		if n := cmp.Compare(first[a.AgreementID], first[b.AgreementID]); n != 0 || a.Month == nil || b.Month == nil {
+			return n
+		}
+		return a.Month.Compare(*b.Month)
+	})
+	for i, p := range sorted {
+		if err := q.MovePart(ctx, store.MovePartParams{ID: p.ID, InvoiceID: invoice, Position: int32(i)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MoveOut moves one part of a draft to a draft of its own. If its month is
@@ -913,10 +941,23 @@ func (a *App) desk(ctx context.Context, row store.Invoice) (*InvoiceDesk, error)
 	if err != nil {
 		return nil, err
 	}
+	ids := []int64{}
 	for _, o := range others {
-		other, err := loadSheet(ctx, a.q, o)
-		if err != nil {
-			return nil, err
+		ids = append(ids, o.ID)
+	}
+	parts, err := a.q.ListPartsOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := a.q.ListLinesOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range others {
+		other := sheet{
+			row:   o,
+			parts: slices.DeleteFunc(slices.Clone(parts), func(p store.InvoicePart) bool { return p.InvoiceID != o.ID }),
+			lines: slices.DeleteFunc(slices.Clone(lines), func(l store.InvoiceLine) bool { return l.InvoiceID != o.ID }),
 		}
 		if other.topUp() {
 			continue

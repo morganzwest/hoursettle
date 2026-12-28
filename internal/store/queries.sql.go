@@ -1188,8 +1188,8 @@ func (q *Queries) CountWeekEmails(ctx context.Context, arg CountWeekEmailsParams
 
 const createAgreement = `-- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
-    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id
+    carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, replaces_id, replaced_end, invoiced_from)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id
 `
 
 type CreateAgreementParams struct {
@@ -1206,6 +1206,7 @@ type CreateAgreementParams struct {
 	EstimateMinutes *int64
 	ReplacesID      *int64
 	ReplacedEnd     *time.Time
+	InvoicedFrom    *time.Time
 }
 
 func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams) (int64, error) {
@@ -1223,6 +1224,7 @@ func (q *Queries) CreateAgreement(ctx context.Context, arg CreateAgreementParams
 		arg.EstimateMinutes,
 		arg.ReplacesID,
 		arg.ReplacedEnd,
+		arg.InvoicedFrom,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1880,6 +1882,15 @@ func (q *Queries) DeleteEmail(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteEveryContactReset = `-- name: DeleteEveryContactReset :exec
+DELETE FROM contact_resets
+`
+
+func (q *Queries) DeleteEveryContactReset(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteEveryContactReset)
+	return err
+}
+
 const deleteExpectedHours = `-- name: DeleteExpectedHours :exec
 DELETE FROM expected_hours WHERE user_id = $1
 `
@@ -1930,6 +1941,15 @@ func (q *Queries) DeleteKey(ctx context.Context, id int64) (string, error) {
 	var name string
 	err := row.Scan(&name)
 	return name, err
+}
+
+const deleteLinks = `-- name: DeleteLinks :exec
+DELETE FROM links
+`
+
+func (q *Queries) DeleteLinks(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteLinks)
+	return err
 }
 
 const deleteLinksFor = `-- name: DeleteLinksFor :exec
@@ -2062,17 +2082,17 @@ func (q *Queries) DeletePasskeysOf(ctx context.Context, userID int64) error {
 	return err
 }
 
-const deletePeriod = `-- name: DeletePeriod :exec
-DELETE FROM periods WHERE agreement_id = $1 AND month = $2
+const deletePeriodsFrom = `-- name: DeletePeriodsFrom :exec
+DELETE FROM periods WHERE agreement_id = $1 AND month >= $2
 `
 
-type DeletePeriodParams struct {
+type DeletePeriodsFromParams struct {
 	AgreementID int64
 	Month       time.Time
 }
 
-func (q *Queries) DeletePeriod(ctx context.Context, arg DeletePeriodParams) error {
-	_, err := q.db.Exec(ctx, deletePeriod, arg.AgreementID, arg.Month)
+func (q *Queries) DeletePeriodsFrom(ctx context.Context, arg DeletePeriodsFromParams) error {
+	_, err := q.db.Exec(ctx, deletePeriodsFrom, arg.AgreementID, arg.Month)
 	return err
 }
 
@@ -2113,6 +2133,15 @@ func (q *Queries) DeleteSavedReport(ctx context.Context, arg DeleteSavedReportPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteSessions = `-- name: DeleteSessions :exec
+DELETE FROM sessions
+`
+
+func (q *Queries) DeleteSessions(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteSessions)
+	return err
 }
 
 const deleteTeam = `-- name: DeleteTeam :execrows
@@ -2431,21 +2460,22 @@ func (q *Queries) FlagPaymentsOfVoid(ctx context.Context, invoiceID *int64) erro
 
 const flagPaymentsTwice = `-- name: FlagPaymentsTwice :execrows
 UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
-WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' OR problem = ''
-    AND (created_at >= $2::timestamptz OR processing_at < $3::timestamptz AND finished_at >= $2))
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' AND (dealt_with_at IS NULL OR $2::timestamptz IS NULL)
+    OR problem IN ('', 'removed') AND (created_at >= $3::timestamptz OR processing_at < $2::timestamptz AND finished_at >= $3))
 `
 
 type FlagPaymentsTwiceParams struct {
 	InvoiceID *int64
-	DayAfter  *time.Time
 	Day       *time.Time
+	DayAfter  *time.Time
 }
 
 // The accounts say that it was paid. It was paid twice if theirs was removed
 // before, or if the day they give cannot be that of the payment online: before
-// the page was opened, or while the money was on its way.
+// the page was opened, or while the money was on its way. Once somebody has
+// dealt with theirs being removed, only the day counts, if there is one.
 func (q *Queries) FlagPaymentsTwice(ctx context.Context, arg FlagPaymentsTwiceParams) (int64, error) {
-	result, err := q.db.Exec(ctx, flagPaymentsTwice, arg.InvoiceID, arg.DayAfter, arg.Day)
+	result, err := q.db.Exec(ctx, flagPaymentsTwice, arg.InvoiceID, arg.Day, arg.DayAfter)
 	if err != nil {
 		return 0, err
 	}
@@ -2470,6 +2500,15 @@ DELETE FROM hour_alerts h WHERE h.id = $1 AND NOT EXISTS (SELECT 1 FROM emails e
 // nobody had yet. It can go out if it comes true again.
 func (q *Queries) ForgetAlert(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, forgetAlert, id)
+	return err
+}
+
+const forgetContactLinks = `-- name: ForgetContactLinks :exec
+UPDATE contacts SET link_hash = NULL, link_expires_at = NULL WHERE link_hash IS NOT NULL
+`
+
+func (q *Queries) ForgetContactLinks(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, forgetContactLinks)
 	return err
 }
 
@@ -2500,6 +2539,41 @@ UPDATE payments SET problem = '', dealt_with_at = NULL, dealt_with_by = '' WHERE
 func (q *Queries) ForgetPaymentsLeft(ctx context.Context, invoiceID *int64) error {
 	_, err := q.db.Exec(ctx, forgetPaymentsLeft, invoiceID)
 	return err
+}
+
+const forgetWaiver = `-- name: ForgetWaiver :exec
+DELETE FROM past_waivers WHERE agreement_id = $1 AND month = $2
+`
+
+type ForgetWaiverParams struct {
+	AgreementID int64
+	Month       time.Time
+}
+
+func (q *Queries) ForgetWaiver(ctx context.Context, arg ForgetWaiverParams) error {
+	_, err := q.db.Exec(ctx, forgetWaiver, arg.AgreementID, arg.Month)
+	return err
+}
+
+const freeBilledTime = `-- name: FreeBilledTime :execrows
+UPDATE time_entries t SET agreement_id = NULL, counts_in = date_trunc('month', t.worked_on)::date
+WHERE t.billed_before AND t.agreement_id = $1::bigint AND t.worked_on > $2::date AND t.worked_on <= coalesce($3::date, 'infinity')
+  AND t.project_id IN (SELECT p.id FROM projects p WHERE p.agreement_id = $1::bigint)
+`
+
+type FreeBilledTimeParams struct {
+	AgreementID int64
+	LastDay     time.Time
+	NextLast    *time.Time
+}
+
+// For the agreement that replaces another, which its projects move to.
+func (q *Queries) FreeBilledTime(ctx context.Context, arg FreeBilledTimeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, freeBilledTime, arg.AgreementID, arg.LastDay, arg.NextLast)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getAccounting = `-- name: GetAccounting :one
@@ -2533,7 +2607,7 @@ func (q *Queries) GetAccounting(ctx context.Context) (Accounting, error) {
 }
 
 const getAgreement = `-- name: GetAgreement :one
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, a.invoiced_from, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE a.id = $1
 `
@@ -2562,6 +2636,7 @@ func (q *Queries) GetAgreement(ctx context.Context, id int64) (GetAgreementRow, 
 		&i.Agreement.AlertsReady,
 		&i.Agreement.ReplacesID,
 		&i.Agreement.ReplacedEnd,
+		&i.Agreement.InvoicedFrom,
 		&i.ClientName,
 	)
 	return i, err
@@ -3048,6 +3123,27 @@ func (q *Queries) GetLogo(ctx context.Context) (GetLogoRow, error) {
 	return i, err
 }
 
+const getPastWaiver = `-- name: GetPastWaiver :one
+SELECT agreement_id, month, minutes, reason FROM past_waivers WHERE agreement_id = $1 AND month = $2
+`
+
+type GetPastWaiverParams struct {
+	AgreementID int64
+	Month       time.Time
+}
+
+func (q *Queries) GetPastWaiver(ctx context.Context, arg GetPastWaiverParams) (PastWaiver, error) {
+	row := q.db.QueryRow(ctx, getPastWaiver, arg.AgreementID, arg.Month)
+	var i PastWaiver
+	err := row.Scan(
+		&i.AgreementID,
+		&i.Month,
+		&i.Minutes,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const getPayment = `-- name: GetPayment :one
 SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by, undone FROM payments WHERE id = $1
 `
@@ -3200,7 +3296,7 @@ func (q *Queries) GetTeam(ctx context.Context, id int64) (Team, error) {
 }
 
 const getTime = `-- name: GetTime :one
-SELECT id, user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, created_at, import_id, import_key FROM time_entries WHERE id = $1
+SELECT id, user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, created_at, import_id, import_key, billed_before FROM time_entries WHERE id = $1
 `
 
 // Lock its owner first, then its agreement. An agreement that ends can move the
@@ -3220,6 +3316,7 @@ func (q *Queries) GetTime(ctx context.Context, id int64) (TimeEntry, error) {
 		&i.CreatedAt,
 		&i.ImportID,
 		&i.ImportKey,
+		&i.BilledBefore,
 	)
 	return i, err
 }
@@ -3526,13 +3623,13 @@ func (q *Queries) ImportIsLocked(ctx context.Context, importID *int64) (bool, er
 }
 
 const importTime = `-- name: ImportTime :exec
-INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key)
+INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description, import_id, import_key, billed_before)
 SELECT x.user_id, x.project_id, nullif(x.agreement_id, 0), x.worked_on, date_trunc('month', x.worked_on)::date, x.minutes, x.description,
-    $1::bigint, x.key
+    $1::bigint, x.key, x.billed_before
 FROM (SELECT unnest($2::bigint[]) AS user_id, unnest($3::bigint[]) AS project_id,
     unnest($4::bigint[]) AS agreement_id, unnest($5::date[]) AS worked_on,
     unnest($6::bigint[]) AS minutes, unnest($7::text[]) AS description,
-    unnest($8::bytea[]) AS key) x
+    unnest($8::bytea[]) AS key, unnest($9::boolean[]) AS billed_before) x
 `
 
 type ImportTimeParams struct {
@@ -3544,6 +3641,7 @@ type ImportTimeParams struct {
 	Minutes      []int64
 	Descriptions []string
 	Keys         [][]byte
+	BilledBefore []bool
 }
 
 // An agreement of 0 means none.
@@ -3557,6 +3655,7 @@ func (q *Queries) ImportTime(ctx context.Context, arg ImportTimeParams) error {
 		arg.Minutes,
 		arg.Descriptions,
 		arg.Keys,
+		arg.BilledBefore,
 	)
 	return err
 }
@@ -3636,6 +3735,22 @@ func (q *Queries) IssueInvoice(ctx context.Context, arg IssueInvoiceParams) erro
 		arg.SellerTaxNumber,
 		arg.BuyerReference,
 	)
+	return err
+}
+
+const keepWaiver = `-- name: KeepWaiver :exec
+INSERT INTO past_waivers (agreement_id, month, minutes, reason)
+SELECT s.agreement_id, s.month, s.waived_minutes, s.waived_reason FROM settlements s WHERE s.agreement_id = $1 AND s.month = $2 AND s.waived_minutes > 0
+ON CONFLICT (agreement_id, month) DO UPDATE SET minutes = excluded.minutes, reason = excluded.reason
+`
+
+type KeepWaiverParams struct {
+	AgreementID int64
+	Month       time.Time
+}
+
+func (q *Queries) KeepWaiver(ctx context.Context, arg KeepWaiverParams) error {
+	_, err := q.db.Exec(ctx, keepWaiver, arg.AgreementID, arg.Month)
 	return err
 }
 
@@ -3882,7 +3997,7 @@ func (q *Queries) LinksAskedFor(ctx context.Context, arg LinksAskedForParams) (L
 
 const listAgreements = `-- name: ListAgreements :many
 
-SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, c.name AS client_name
+SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, a.alerts_ready, a.replaces_id, a.replaced_end, a.invoiced_from, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
 WHERE ($1::bigint[] IS NULL OR a.client_id = ANY($1::bigint[]))
   AND ($2::bigint[] IS NULL OR a.id = ANY($2::bigint[]))
@@ -3925,6 +4040,7 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 			&i.Agreement.AlertsReady,
 			&i.Agreement.ReplacesID,
 			&i.Agreement.ReplacedEnd,
+			&i.Agreement.InvoicedFrom,
 			&i.ClientName,
 		); err != nil {
 			return nil, err
@@ -5268,6 +5384,40 @@ func (q *Queries) ListLatestPayments(ctx context.Context, invoiceIds []int64) ([
 	return items, nil
 }
 
+const listLinesOf = `-- name: ListLinesOf :many
+SELECT invoice_id, position, description, amount_pence, part_id, kind, percent_bp, discount_pence, id FROM invoice_lines WHERE invoice_id = ANY($1::bigint[])
+`
+
+func (q *Queries) ListLinesOf(ctx context.Context, ids []int64) ([]InvoiceLine, error) {
+	rows, err := q.db.Query(ctx, listLinesOf, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InvoiceLine{}
+	for rows.Next() {
+		var i InvoiceLine
+		if err := rows.Scan(
+			&i.InvoiceID,
+			&i.Position,
+			&i.Description,
+			&i.AmountPence,
+			&i.PartID,
+			&i.Kind,
+			&i.PercentBp,
+			&i.DiscountPence,
+			&i.ID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLinkedTeams = `-- name: ListLinkedTeams :many
 SELECT DISTINCT team_id::bigint AS team_id FROM scim_groups WHERE team_id IS NOT NULL
 `
@@ -5524,6 +5674,41 @@ SELECT id, invoice_id, position, agreement_id, name, month, statement, drafted_a
 
 func (q *Queries) ListParts(ctx context.Context, invoiceID int64) ([]InvoicePart, error) {
 	rows, err := q.db.Query(ctx, listParts, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InvoicePart{}
+	for rows.Next() {
+		var i InvoicePart
+		if err := rows.Scan(
+			&i.ID,
+			&i.InvoiceID,
+			&i.Position,
+			&i.AgreementID,
+			&i.Name,
+			&i.Month,
+			&i.Statement,
+			&i.DraftedAt,
+			&i.Live,
+			&i.TopUp,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPartsOf = `-- name: ListPartsOf :many
+SELECT id, invoice_id, position, agreement_id, name, month, statement, drafted_at, live, top_up FROM invoice_parts WHERE invoice_id = ANY($1::bigint[]) ORDER BY position, id
+`
+
+func (q *Queries) ListPartsOf(ctx context.Context, ids []int64) ([]InvoicePart, error) {
+	rows, err := q.db.Query(ctx, listPartsOf, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -6477,7 +6662,7 @@ func (q *Queries) ListTerms(ctx context.Context, ids []int64) ([]AgreementTerm, 
 
 const listTime = `-- name: ListTime :many
 
-SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, u.name AS user_name, p.name AS project_name, coalesce(c.name, '') AS client_name, p.client_id,
+SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, t.billed_before, u.name AS user_name, p.name AS project_name, coalesce(c.name, '') AS client_name, p.client_id,
     coalesce(a.name, '') AS agreement_name,
     EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in) AS locked
 FROM time_entries t
@@ -6519,6 +6704,7 @@ type ListTimeRow struct {
 	CreatedAt     time.Time
 	ImportID      *int64
 	ImportKey     []byte
+	BilledBefore  bool
 	UserName      string
 	ProjectName   string
 	ClientName    string
@@ -6558,6 +6744,7 @@ func (q *Queries) ListTime(ctx context.Context, arg ListTimeParams) ([]ListTimeR
 			&i.CreatedAt,
 			&i.ImportID,
 			&i.ImportKey,
+			&i.BilledBefore,
 			&i.UserName,
 			&i.ProjectName,
 			&i.ClientName,
@@ -6575,45 +6762,47 @@ func (q *Queries) ListTime(ctx context.Context, arg ListTimeParams) ([]ListTimeR
 	return items, nil
 }
 
-const listTimeForMonth = `-- name: ListTimeForMonth :many
-SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, u.name AS user_name, p.name AS project_name
+const listTimeForMonths = `-- name: ListTimeForMonths :many
+SELECT t.id, t.user_id, t.project_id, t.agreement_id, t.worked_on, t.counts_in, t.minutes, t.description, t.created_at, t.import_id, t.import_key, t.billed_before, u.name AS user_name, p.name AS project_name
 FROM time_entries t
 JOIN users u ON u.id = t.user_id
 JOIN projects p ON p.id = t.project_id
-WHERE t.agreement_id = $1 AND t.counts_in = $2
+WHERE t.agreement_id = $1 AND t.counts_in BETWEEN $2::date AND $3::date
 ORDER BY t.worked_on, t.id
 `
 
-type ListTimeForMonthParams struct {
+type ListTimeForMonthsParams struct {
 	AgreementID *int64
-	CountsIn    time.Time
+	FirstMonth  time.Time
+	LastMonth   time.Time
 }
 
-type ListTimeForMonthRow struct {
-	ID          int64
-	UserID      int64
-	ProjectID   int64
-	AgreementID *int64
-	WorkedOn    time.Time
-	CountsIn    time.Time
-	Minutes     int64
-	Description string
-	CreatedAt   time.Time
-	ImportID    *int64
-	ImportKey   []byte
-	UserName    string
-	ProjectName string
+type ListTimeForMonthsRow struct {
+	ID           int64
+	UserID       int64
+	ProjectID    int64
+	AgreementID  *int64
+	WorkedOn     time.Time
+	CountsIn     time.Time
+	Minutes      int64
+	Description  string
+	CreatedAt    time.Time
+	ImportID     *int64
+	ImportKey    []byte
+	BilledBefore bool
+	UserName     string
+	ProjectName  string
 }
 
-func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthParams) ([]ListTimeForMonthRow, error) {
-	rows, err := q.db.Query(ctx, listTimeForMonth, arg.AgreementID, arg.CountsIn)
+func (q *Queries) ListTimeForMonths(ctx context.Context, arg ListTimeForMonthsParams) ([]ListTimeForMonthsRow, error) {
+	rows, err := q.db.Query(ctx, listTimeForMonths, arg.AgreementID, arg.FirstMonth, arg.LastMonth)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListTimeForMonthRow{}
+	items := []ListTimeForMonthsRow{}
 	for rows.Next() {
-		var i ListTimeForMonthRow
+		var i ListTimeForMonthsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,
@@ -6626,6 +6815,7 @@ func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthPara
 			&i.CreatedAt,
 			&i.ImportID,
 			&i.ImportKey,
+			&i.BilledBefore,
 			&i.UserName,
 			&i.ProjectName,
 		); err != nil {
@@ -6721,14 +6911,15 @@ FROM time_entries t
 JOIN users u ON u.id = t.user_id
 CROSS JOIN LATERAL (SELECT greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day) w
 LEFT JOIN timesheets s ON s.user_id = t.user_id AND s.first_day = w.first_day
-WHERE t.agreement_id = $1 AND t.counts_in = $2
-  AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= $3::date)
+WHERE t.agreement_id = $1 AND t.counts_in BETWEEN $2::date AND $3::date
+  AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= $4::date)
 ORDER BY 3, 2, 1
 `
 
 type ListUnapprovedParams struct {
 	AgreementID *int64
-	Month       time.Time
+	FirstMonth  time.Time
+	LastMonth   time.Time
 	Starts      time.Time
 }
 
@@ -6741,7 +6932,12 @@ type ListUnapprovedRow struct {
 
 // Weeks with time that counts in a month and is not approved.
 func (q *Queries) ListUnapproved(ctx context.Context, arg ListUnapprovedParams) ([]ListUnapprovedRow, error) {
-	rows, err := q.db.Query(ctx, listUnapproved, arg.AgreementID, arg.Month, arg.Starts)
+	rows, err := q.db.Query(ctx, listUnapproved,
+		arg.AgreementID,
+		arg.FirstMonth,
+		arg.LastMonth,
+		arg.Starts,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -6937,49 +7133,60 @@ func (q *Queries) ListUnreached(ctx context.Context, requestID *int64) ([]string
 }
 
 const listUnsubmitted = `-- name: ListUnsubmitted :many
-WITH RECURSIVE later AS (
-    SELECT g.id FROM agreements g WHERE g.id = $1::bigint
-    UNION ALL SELECT g.id FROM agreements g JOIN later ON g.replaces_id = later.id
+WITH RECURSIVE asked AS (
+    SELECT unnest($1::bigint[]) AS id, unnest($2::date[]) AS first_day, unnest($3::date[]) AS last_day
+), later AS (
+    SELECT k.id AS asked, k.id FROM asked k
+    UNION ALL SELECT l.asked, g.id FROM agreements g JOIN later l ON g.replaces_id = l.id
+), weeks AS (
+    SELECT k.id AS asked, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day, max(d.day)::date AS last_workday
+    FROM asked k CROSS JOIN generate_series(k.first_day::timestamp, k.last_day::timestamp, interval '1 day') AS d(day)
+    WHERE extract(isodow FROM d.day) < 6
+    GROUP BY 1, 2
+), expected AS (
+    SELECT DISTINCT l.asked, m.user_id, w.first_day
+    FROM later l
+    JOIN projects p ON p.agreement_id = l.id AND p.active
+    JOIN project_members m ON m.project_id = p.id
+    JOIN users u ON u.id = m.user_id AND u.active
+    JOIN weeks w ON w.asked = l.asked AND w.last_workday >= greatest(u.created_at::date, m.added_on)
+), finished AS (
+    SELECT t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day
+    FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+    WHERE t.agreement_id IS NOT NULL AND t.worked_on BETWEEN (SELECT min(w.first_day) FROM weeks w) AND (SELECT max(w.first_day) + 6 FROM weeks w)
+    GROUP BY 1, 2 HAVING bool_and(x.month IS NOT NULL)
 )
-SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day,
-    coalesce((SELECT s.status FROM timesheets s WHERE s.user_id = u.id
-        AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date), 'open')::text AS status
-FROM projects p
-JOIN project_members m ON m.project_id = p.id
-JOIN users u ON u.id = m.user_id
-CROSS JOIN generate_series($2::date::timestamp, $3::date::timestamp, interval '1 day') AS d(day)
-WHERE p.agreement_id IN (SELECT id FROM later) AND p.active AND u.active AND extract(isodow FROM d.day) < 6
-  AND d.day >= greatest(u.created_at::date, m.added_on)
-  AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
-  AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
-      AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
-  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
-      WHERE t.user_id = u.id AND t.agreement_id IS NOT NULL
-        AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
-            AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
-      HAVING bool_and(x.month IS NOT NULL))
-ORDER BY 1, 2, 4
+SELECT e.asked::bigint AS agreement_id, lower(u.name) AS sorted, u.id, u.name, e.first_day::date AS first_day, coalesce(s.status, 'open')::text AS status
+FROM expected e
+JOIN users u ON u.id = e.user_id
+LEFT JOIN timesheets s ON s.user_id = e.user_id AND s.first_day = e.first_day
+LEFT JOIN finished f ON f.user_id = e.user_id AND f.first_day = e.first_day
+WHERE f.user_id IS NULL AND coalesce(s.status, 'open') NOT IN ('submitted', 'approved')
+  AND NOT EXISTS (SELECT 1 FROM expected_hours h WHERE h.user_id = e.user_id AND h.week_minutes = 0)
+ORDER BY 1, 2, 3, 5
 `
 
 type ListUnsubmittedParams struct {
-	AgreementID int64
-	FirstDay    time.Time
-	LastDay     time.Time
+	AgreementIds []int64
+	FirstDays    []time.Time
+	LastDays     []time.Time
 }
 
 type ListUnsubmittedRow struct {
-	Sorted   string
-	ID       int64
-	Name     string
-	FirstDay time.Time
-	Status   string
+	AgreementID int64
+	Sorted      string
+	ID          int64
+	Name        string
+	FirstDay    time.Time
+	Status      string
 }
 
-// People on an agreement's projects with a week in the month they have not
-// submitted. A week whose billable time is all in closed months is finished.
-// Projects move on to an agreement that takes over, and to any after that.
+// People on the projects of some agreements, each with days to look at, who have
+// not submitted a week in them. A week whose billable time is all in closed
+// months is finished. Projects move on to an agreement that takes over, and to
+// any after that.
 func (q *Queries) ListUnsubmitted(ctx context.Context, arg ListUnsubmittedParams) ([]ListUnsubmittedRow, error) {
-	rows, err := q.db.Query(ctx, listUnsubmitted, arg.AgreementID, arg.FirstDay, arg.LastDay)
+	rows, err := q.db.Query(ctx, listUnsubmitted, arg.AgreementIds, arg.FirstDays, arg.LastDays)
 	if err != nil {
 		return nil, err
 	}
@@ -6988,6 +7195,7 @@ func (q *Queries) ListUnsubmitted(ctx context.Context, arg ListUnsubmittedParams
 	for rows.Next() {
 		var i ListUnsubmittedRow
 		if err := rows.Scan(
+			&i.AgreementID,
 			&i.Sorted,
 			&i.ID,
 			&i.Name,
@@ -8170,6 +8378,64 @@ func (q *Queries) PaidOnline(ctx context.Context, invoiceID *int64) (bool, error
 	return exists, err
 }
 
+const paymentsUndone = `-- name: PaymentsUndone :one
+SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND undone)
+`
+
+// Whether any that arrived was then said not to count.
+func (q *Queries) PaymentsUndone(ctx context.Context, invoiceID *int64) (bool, error) {
+	row := q.db.QueryRow(ctx, paymentsUndone, invoiceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const placeBilledTime = `-- name: PlaceBilledTime :one
+WITH RECURSIVE later AS (
+    SELECT $1::bigint AS id
+    UNION ALL
+    SELECT a.id FROM agreements a JOIN later l ON a.replaces_id = l.id
+), changed AS (
+    UPDATE time_entries t SET agreement_id = CASE WHEN t.agreement_id IS NULL THEN $1::bigint END,
+        counts_in = date_trunc('month', t.worked_on)::date
+    WHERE t.billed_before AND CASE WHEN t.worked_on < $2::date
+        THEN t.agreement_id IS NULL AND t.worked_on BETWEEN $3::date AND coalesce($4::date, 'infinity')
+            AND t.project_id IN (SELECT p.id FROM projects p JOIN later l ON p.agreement_id = l.id)
+        ELSE t.agreement_id = $1::bigint END
+    RETURNING t.minutes, t.agreement_id
+)
+SELECT coalesce(sum(minutes) FILTER (WHERE agreement_id IS NOT NULL), 0)::bigint AS added,
+    coalesce(sum(minutes) FILTER (WHERE agreement_id IS NULL), 0)::bigint AS removed
+FROM changed
+`
+
+type PlaceBilledTimeParams struct {
+	ID           int64
+	InvoicedFrom time.Time
+	FirstDay     time.Time
+	LastDay      *time.Time
+}
+
+type PlaceBilledTimeRow struct {
+	Added   int64
+	Removed int64
+}
+
+// Time that was imported as already billed counts in months before the first
+// that is invoiced here, and in no others. None of them may be closed. Projects
+// that have moved on to a later agreement still have this one for its days.
+func (q *Queries) PlaceBilledTime(ctx context.Context, arg PlaceBilledTimeParams) (PlaceBilledTimeRow, error) {
+	row := q.db.QueryRow(ctx, placeBilledTime,
+		arg.ID,
+		arg.InvoicedFrom,
+		arg.FirstDay,
+		arg.LastDay,
+	)
+	var i PlaceBilledTimeRow
+	err := row.Scan(&i.Added, &i.Removed)
+	return i, err
+}
+
 const portalMonths = `-- name: PortalMonths :many
 SELECT t.counts_in AS month, sum(t.minutes)::bigint AS minutes
 FROM time_entries t
@@ -8179,6 +8445,7 @@ WHERE p.client_id = $1
   AND ($2::boolean OR t.agreement_id IS NOT NULL)
   AND ($3::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+        OR t.counts_in < least(a.invoiced_from, $4::date) AND a.invoiced_from IS NOT NULL
       ELSE t.counts_in < $4::date END)
 GROUP BY t.counts_in ORDER BY t.counts_in
 `
@@ -8231,6 +8498,7 @@ WHERE p.client_id = $1 AND t.counts_in = $2
   AND ($3::boolean OR t.agreement_id IS NOT NULL)
   AND ($4::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+        OR t.counts_in < least(a.invoiced_from, $5::date) AND a.invoiced_from IS NOT NULL
       ELSE t.counts_in < $5::date END)
 ORDER BY t.worked_on, t.id
 `
@@ -8255,6 +8523,7 @@ type PortalTimeRow struct {
 
 // What a client may see of its time. Work under an agreement is settled once
 // its month is closed, and any other work once the month is over.
+// Months that were invoiced elsewhere are as good as closed.
 func (q *Queries) PortalTime(ctx context.Context, arg PortalTimeParams) ([]PortalTimeRow, error) {
 	rows, err := q.db.Query(ctx, portalTime,
 		arg.ClientID,
@@ -8552,6 +8821,23 @@ func (q *Queries) PutTerms(ctx context.Context, arg PutTermsParams) error {
 	return err
 }
 
+const putTimeBack = `-- name: PutTimeBack :exec
+UPDATE time_entries SET counts_in = date_trunc('month', worked_on)::date
+WHERE agreement_id = $1::bigint AND worked_on < $2::date AND counts_in <> date_trunc('month', worked_on)::date
+`
+
+type PutTimeBackParams struct {
+	AgreementID  int64
+	InvoicedFrom time.Time
+}
+
+// Time that was logged late, while its month was closed for a while, does not
+// count in a later one if that month was invoiced elsewhere.
+func (q *Queries) PutTimeBack(ctx context.Context, arg PutTimeBackParams) error {
+	_, err := q.db.Exec(ctx, putTimeBack, arg.AgreementID, arg.InvoicedFrom)
+	return err
+}
+
 const putTimesheet = `-- name: PutTimesheet :exec
 INSERT INTO timesheets (user_id, first_day, status, changed, late, note, submitted_at, reason, decided_by, decided_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -8757,7 +9043,7 @@ func (q *Queries) RenameTopUp(ctx context.Context, arg RenameTopUpParams) error 
 }
 
 const replacementOf = `-- name: ReplacementOf :one
-SELECT id, client_id, name, kind, start_date, end_date, window_months, bill_overage, carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, alerts_ready, replaces_id, replaced_end FROM agreements WHERE replaces_id = $1
+SELECT id, client_id, name, kind, start_date, end_date, window_months, bill_overage, carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes, alerts_ready, replaces_id, replaced_end, invoiced_from FROM agreements WHERE replaces_id = $1
 `
 
 // The agreement that took over from another.
@@ -8780,6 +9066,7 @@ func (q *Queries) ReplacementOf(ctx context.Context, replacesID *int64) (Agreeme
 		&i.AlertsReady,
 		&i.ReplacesID,
 		&i.ReplacedEnd,
+		&i.InvoicedFrom,
 	)
 	return i, err
 }
@@ -9149,6 +9436,20 @@ func (q *Queries) SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusPara
 	return err
 }
 
+const setInvoicedFrom = `-- name: SetInvoicedFrom :exec
+UPDATE agreements SET invoiced_from = $2 WHERE id = $1
+`
+
+type SetInvoicedFromParams struct {
+	ID           int64
+	InvoicedFrom *time.Time
+}
+
+func (q *Queries) SetInvoicedFrom(ctx context.Context, arg SetInvoicedFromParams) error {
+	_, err := q.db.Exec(ctx, setInvoicedFrom, arg.ID, arg.InvoicedFrom)
+	return err
+}
+
 const setLineAmount = `-- name: SetLineAmount :exec
 UPDATE invoice_lines SET amount_pence = $2 WHERE id = $1
 `
@@ -9341,6 +9642,39 @@ func (q *Queries) ShareProjects(ctx context.Context) ([]int64, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const shareProjectsOfBilled = `-- name: ShareProjectsOfBilled :many
+SELECT id, agreement_id FROM projects
+WHERE id IN (SELECT t.project_id FROM time_entries t WHERE t.billed_before AND t.agreement_id = $1::bigint)
+ORDER BY id FOR SHARE
+`
+
+type ShareProjectsOfBilledRow struct {
+	ID          int64
+	AgreementID *int64
+}
+
+// The projects whose time was imported as already billed and counts towards an
+// agreement. They may have moved to others since, which could take it over.
+func (q *Queries) ShareProjectsOfBilled(ctx context.Context, agreementID int64) ([]ShareProjectsOfBilledRow, error) {
+	rows, err := q.db.Query(ctx, shareProjectsOfBilled, agreementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ShareProjectsOfBilledRow{}
+	for rows.Next() {
+		var i ShareProjectsOfBilledRow
+		if err := rows.Scan(&i.ID, &i.AgreementID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -10066,7 +10400,8 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (int64, 
 
 const updateTime = `-- name: UpdateTime :exec
 UPDATE time_entries SET project_id = $2, agreement_id = $3, worked_on = $4, counts_in = $5, minutes = $6,
-    description = $7
+    description = $7,
+    billed_before = billed_before AND project_id = $2 AND agreement_id IS NOT DISTINCT FROM $3 AND worked_on = $4
 WHERE id = $1
 `
 

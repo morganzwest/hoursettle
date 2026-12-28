@@ -9,6 +9,7 @@ services:
     depends_on:
       db: { condition: service_healthy }
     ports: ["127.0.0.1:8080:8080"]
+    networks: [inside]
     environment:
       HOURSETTLE_DATABASE_URL: postgres://hoursettle:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/hoursettle
       HOURSETTLE_URL: ${HOURSETTLE_URL:-http://localhost:8080}
@@ -24,6 +25,7 @@ services:
       POSTGRES_USER: hoursettle
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes: ["db:/var/lib/postgresql"]
+    networks: [inside]
     healthcheck:
       # Over the network, because it accepts that only once it is set up.
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hoursettle"]
@@ -41,6 +43,7 @@ services:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
     volumes: ["caddy:/data"]
+    networks: [inside]
 configs:
   caddyfile:
     content: |
@@ -48,6 +51,11 @@ configs:
         encode
         reverse_proxy app:8080
       }
+networks:
+  inside:
+    # Without this, everyone who visits over IPv6 seems to come from one
+    # address, and shares one limit on signing in. It needs Docker Engine 27.
+    enable_ipv6: true
 volumes:
   db:
   caddy:

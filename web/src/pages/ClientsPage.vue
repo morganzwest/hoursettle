@@ -12,6 +12,7 @@ import ClientTable from '../components/ClientTable.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import { can } from '../session'
 import type { ClientCard } from '../types'
 
@@ -30,7 +31,8 @@ const listed = computed(() =>
     <Button v-if="can('billing')" @click="adding = true"><PlusIcon />Add client</Button>
   </PageHeader>
   <ErrorNote :message="error" />
-  <EmptyState v-if="clients && !clients.length" title="No clients yet" :description="can('billing') ? 'Add your first client, then a retainer or a project for them.' : 'A manager gives clients to your team.'">
+  <PageLoading v-if="!clients && !error" />
+  <EmptyState v-if="clients && !clients.length" title="No clients yet" :description="can('billing') ? 'Add your first client, then an agreement or a project for them.' : 'A manager gives clients to your team.'">
     <Button v-if="can('billing')" @click="adding = true"><PlusIcon />Add client</Button>
   </EmptyState>
   <template v-else-if="clients">

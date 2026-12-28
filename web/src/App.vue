@@ -23,10 +23,12 @@ watch(needsSignIn, (on) => on || keepFocus())
   <SidebarProvider v-if="inside">
     <AppSidebar />
     <SidebarInset class="min-w-0">
-      <header class="sticky top-0 z-20 flex min-h-11 shrink-0 items-start gap-2 border-b bg-background px-3 py-1.5 print:hidden">
+      <!-- On a phone, a timer that is running shares the top row with the title, and
+           the page's buttons get a row of their own. -->
+      <header class="group/top sticky top-0 z-20 flex min-h-11 shrink-0 items-start gap-2 border-b bg-background px-3 py-1.5 max-sm:has-data-running:flex-wrap print:hidden">
         <SidebarTrigger class="mt-0.5" />
         <!-- Each page puts its title and buttons here. See PageHeader. -->
-        <div id="bar" class="flex min-h-8 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2" />
+        <div id="bar" class="flex min-h-8 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2 max-sm:group-has-data-running/top:contents" />
         <LiveTimer v-if="features.timer" />
       </header>
       <div class="mx-auto w-full max-w-[100rem] p-3 pb-12 md:p-4 md:pb-12 print:max-w-none print:p-0">

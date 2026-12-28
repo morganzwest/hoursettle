@@ -71,7 +71,7 @@ const remove = async () => {
       <form v-if="info && (!info.connected || changing)" class="space-y-4" @submit.prevent="save">
         <div class="grid gap-4 text-sm sm:grid-cols-2">
           <section>
-            <h3 class="font-medium">Google Calendar</h3>
+            <h2 class="font-medium">Google Calendar</h2>
             <ol class="mt-1 list-decimal space-y-0.5 pl-4 text-muted-foreground">
               <li>On a computer, open Settings.</li>
               <li>Choose your calendar on the left.</li>
@@ -79,7 +79,7 @@ const remove = async () => {
             </ol>
           </section>
           <section>
-            <h3 class="font-medium">Outlook</h3>
+            <h2 class="font-medium">Outlook</h2>
             <ol class="mt-1 list-decimal space-y-0.5 pl-4 text-muted-foreground">
               <li>On the web, open Settings, then Calendar.</li>
               <li>Choose Shared calendars, and publish yours with all details.</li>

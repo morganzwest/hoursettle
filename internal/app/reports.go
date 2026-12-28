@@ -302,6 +302,8 @@ type AgreementReport struct {
 	Extra   billing.Pence   `json:"extraPence"`
 	Used    billing.Minutes `json:"usedMinutes"`
 	Waived  billing.Minutes `json:"waivedMinutes"`
+	// Elsewhere means that months invoiced somewhere else are left out.
+	Elsewhere bool `json:"elsewhere"`
 }
 
 // AgreementResult is one agreement that runs by the month.
@@ -317,9 +319,10 @@ type AgreementResult struct {
 	Billed     billing.Minutes  `json:"billedMinutes"` // over, and charged
 	Waived     billing.Minutes  `json:"waivedMinutes"`
 	Fees       billing.Pence    `json:"feesPence"`
-	Extra      billing.Pence    `json:"extraPence"`   // charges for hours over
-	PerHour    *billing.Pence   `json:"perHourPence"` // everything charged, for each hour worked
-	Open       int              `json:"openMonths"`   // not closed yet, so not final
+	Extra      billing.Pence    `json:"extraPence"`      // charges for hours over
+	PerHour    *billing.Pence   `json:"perHourPence"`    // everything charged, for each hour worked
+	Open       int              `json:"openMonths"`      // not closed yet, so not final
+	Elsewhere  int              `json:"elsewhereMonths"` // invoiced somewhere else, so left out
 	Months     []AgreementMonth `json:"months"`
 }
 
@@ -438,6 +441,11 @@ func (a *App) ReportAgreements(ctx context.Context, f TimeFilter) (AgreementRepo
 		for _, w := range windows {
 			for _, m := range w.Months {
 				if m.Month.Before(out.From) {
+					continue
+				}
+				if l.agreement().Elsewhere(m.Month) {
+					out.Elsewhere = true // there is nothing to compare its hours with
+					r.Elsewhere++
 					continue
 				}
 				line := AgreementMonth{
@@ -650,7 +658,8 @@ func (a *App) ReportInvoices(ctx context.Context, f TimeFilter) (InvoiceReport, 
 			c.Paid += i.Total
 			out.Paid += i.Total
 			if i.PaidOn != nil {
-				days += int(i.PaidOn.Time().Sub(i.IssuedOn.Time()).Hours() / 24)
+				// A deposit can come before the invoice, which is as quick as it gets.
+				days += max(0, int(i.PaidOn.Time().Sub(i.IssuedOn.Time()).Hours()/24))
 				paid++
 			}
 		}

@@ -31,7 +31,8 @@ func (o Outcome) Total() Pence { return o.Fees + o.Extra }
 // Replay works out what an agreement comes to over the months from and to, as
 // if it had begun and ended with them. Two agreements replayed over the same
 // months can be compared: neither has time carried in, a month's allowance set
-// by hand, hours agreed on top, or a bill that is still to come.
+// by hand, hours agreed on top, or a bill that is still to come. Months that
+// were invoiced elsewhere count like any other.
 func Replay(a Agreement, used map[Month]Minutes, from, to Month) (Outcome, error) {
 	start, end := from.First(), to.Last()
 	if a.Start.After(start) {
@@ -42,7 +43,7 @@ func Replay(a Agreement, used map[Month]Minutes, from, to Month) (Outcome, error
 		end = *a.End
 	}
 	r := a
-	r.Start, r.End, r.Terms, r.AllowanceOverrides, r.Extras = start, &end, nil, nil, nil
+	r.Start, r.End, r.Terms, r.AllowanceOverrides, r.Extras, r.InvoicedFrom = start, &end, nil, nil, nil, nil
 	for _, t := range a.Terms {
 		switch {
 		case t.From.After(end):

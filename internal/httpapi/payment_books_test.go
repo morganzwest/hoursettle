@@ -117,6 +117,58 @@ func TestPaymentTypedInAgain(t *testing.T) {
 	})
 }
 
+// Somebody dealt with the accounts' payment being removed, and the one from
+// Stripe is typed in there since.
+func TestTypedInFromStripeAfterwards(t *testing.T) {
+	for day, want := range map[string][]string{"2026-04-02": {}, "2026-04-01": {"twice"}} {
+		t.Run(day, func(t *testing.T) {
+			eachService(t, "2026-04-02", func(o *office) {
+				ana, invoice := o.owed()
+				ana.pay(invoice)
+				session := o.stripe.Last()
+				o.stripe.Pay(session, "ana@example.com", true)
+				o.event(session, "completed")
+				there := func(day string) {
+					o.there.Change("0001", func(i *bookstest.Invoice) {
+						if i.Paid, i.PaidOn = 0, ""; day != "" {
+							i.Paid, i.PaidOn = i.Total, day
+						}
+					})
+					o.later(61 * time.Minute)
+				}
+				there("2026-04-01")
+				o.stripe.Set(session, obj{"payment_status": "paid"})
+				o.event(session, "async_payment_succeeded")
+				o.dealWith("twice")
+				there("")
+				o.dealWith("removed")
+				there(day)
+				o.state("paid all along", invoice, "paid sent paid")
+				o.expect("to look at", o.priya.problems(), want)
+			})
+		})
+	}
+}
+
+// It was marked as unpaid by mistake, then as paid, and the client paid by bank
+// as well. Nobody can tell which is right, but the log has all of it.
+func TestPaidInTheAccountsAfterAMistake(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		ana, invoice := o.owed()
+		ana.pay(invoice)
+		o.stripe.Pay(o.stripe.Last(), "ana@example.com", false)
+		o.event(o.stripe.Last(), "completed")
+		o.mark(invoice, "issued", 204)
+		o.mark(invoice, "paid", 204)
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid, i.PaidOn = i.Total, "2026-04-02" })
+		o.later(61 * time.Minute)
+		o.state("paid", invoice, "paid sent paid")
+		if log := str(o.priya.get("/api/activity")); !strings.Contains(log, "was marked as not counting before") {
+			t.Errorf("not in the log: %s", log)
+		}
+	})
+}
+
 // It was paid by bank while a slow payment was on its way.
 func TestPaidByBankDuringASlowPayment(t *testing.T) {
 	for day, want := range map[string][]string{"2026-04-02": {}, "2026-04-04": {"twice"}, "2026-04-06": {}} {
@@ -333,4 +385,17 @@ func TestKeysSeeNoCosts(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A deposit can be dated before its invoice. It was paid as fast as can be, and
+// must not make the others look faster.
+func TestADepositBeforeTheInvoice(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		_, invoice := o.owed()
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid, i.PaidOn = i.Total, "2026-03-12" })
+		o.later(61 * time.Minute)
+		o.state("paid", invoice, "paid sent paid")
+		o.expect("its own date", at(o.priya.get("/api/invoices/"+invoice), "paidOn"), "2026-03-12")
+		o.expect("days to pay", at(o.priya.get("/api/reports/invoices?from=2026-04-01&to=2026-04-30"), "daysToPay"), 0)
+	})
 }

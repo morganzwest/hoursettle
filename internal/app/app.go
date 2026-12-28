@@ -159,6 +159,8 @@ const (
 	Conflict
 	// Forbidden means they can see it, but may not do this to it.
 	Forbidden
+	// Unavailable means it cannot be done just now, but could be in a moment.
+	Unavailable
 )
 
 // Error is a problem worth showing to the person who caused it. Any other

@@ -333,6 +333,15 @@ func (s *server) endAgreement(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) setInvoicedFrom(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Month *billing.Month `json:"month"` // null for the first there is
+	}
+	if id, ok := id(w, r); ok && read(w, r, &in) {
+		s.reply(w, r, nil, s.app.SetInvoicedFrom(r.Context(), id, in.Month))
+	}
+}
+
 type invoiceBody struct {
 	Invoice *app.Drafted `json:"invoice"`
 }

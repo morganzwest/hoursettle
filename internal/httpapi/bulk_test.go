@@ -91,7 +91,7 @@ func TestOldTimeUsesPrepaidHours(t *testing.T) {
 	invoice := at(reader.get("/v1/agreements"), "agreements", 0, "prepaid", "topUps", 0, "invoiceId")
 	w.expect("agreement", at(reader.get("/v1/agreements"), "agreements", 0), obj{
 		"id": json.RawMessage(agreement), "clientId": at(reader.get("/v1/agreements"), "agreements", 0, "clientId"), "name": "Support", "kind": "prepaid",
-		"start": "2026-01-01", "end": nil, "lastClosedMonth": nil, "fixedFeePence": nil, "terms": []any{},
+		"start": "2026-01-01", "end": nil, "lastClosedMonth": nil, "invoicedFromMonth": nil, "fixedFeePence": nil, "terms": []any{},
 		"prepaid": obj{"leftMinutes": 2820, "topUps": []obj{{"from": "2026-01-01", "until": "2026-12-31", "minutes": 3000, "leftMinutes": 2820, "pricePence": 4000_00, "invoiceId": invoice}}},
 	})
 	w.expect("invoice", at(reader.get("/v1/invoices/"+str(invoice)), "for"), []obj{{"agreementId": json.RawMessage(agreement), "month": nil, "topUpMinutes": 3000}})

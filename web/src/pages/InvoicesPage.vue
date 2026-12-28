@@ -1,26 +1,39 @@
 <script setup lang="ts">
-import { DownloadIcon, SearchIcon } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { DownloadIcon, RefreshCwIcon, SearchIcon } from '@lucide/vue'
+import { computed, ref, useTemplateRef } from 'vue'
+import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, useLoad } from '../api'
+import { api, useAction, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
-import BookNotices from '../components/BookNotices.vue'
 import DatePicker from '../components/DatePicker.vue'
-import EmailNotices from '../components/EmailNotices.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
+import InvoiceNotices from '../components/InvoiceNotices.vue'
 import InvoiceTable from '../components/InvoiceTable.vue'
 import PageHeader from '../components/PageHeader.vue'
-import PaymentNotices from '../components/PaymentNotices.vue'
-import { invoiceNumber, money, today } from '../format'
-import type { InvoiceSummary } from '../types'
+import PageLoading from '../components/PageLoading.vue'
+import { invoiceNumber, moment, money, today } from '../format'
+import type { Books, InvoiceSummary } from '../types'
 
 const { data: invoices, error, reload } = useLoad(() => api.get<InvoiceSummary[]>('/invoices'))
 const failed = ref<number[]>([])
+/** The list waits for what goes above it, so that it does not move. */
+const ready = ref(false)
+const notices = useTemplateRef<{ reload: () => Promise<void> | undefined }>('notices')
+const books = ref<Books | null>(null)
+const checks = computed(() => !!books.value && !books.value.off && books.value.ready && !books.value.signedOut)
+const checking = useAction()
+const check = async () => {
+  if (await checking.run(() => api.post('/books/check'))) {
+    toast.success('Payments checked')
+    void reload()
+  } else toast.error(checking.error.value)
+  await notices.value?.reload()
+}
 type Show = 'all' | 'draft' | 'unpaid' | 'overdue' | 'paid'
 const tests: [Show, string, (i: InvoiceSummary) => boolean][] = [
   ['all', 'All', () => true],
@@ -46,22 +59,25 @@ const to = ref(today())
 
 <template>
   <PageHeader title="Invoices">
-    <Button v-if="invoices?.length" variant="outline" @click="downloading = true"><DownloadIcon />Download CSV</Button>
+    <Button v-if="checks && ready" variant="outline" :aria-disabled="checking.busy.value" @click="check"><RefreshCwIcon class="max-sm:hidden" />{{ checking.busy.value ? 'Checking' : 'Check payments' }}</Button>
+    <Button v-if="invoices?.length" variant="outline" @click="downloading = true"><DownloadIcon /><span><span class="max-sm:sr-only">Download </span>CSV</span></Button>
   </PageHeader>
   <ErrorNote :message="error" />
-  <PaymentNotices @changed="reload" />
-  <EmailNotices @changed="reload" @failed="failed = $event" />
-  <BookNotices @changed="reload" />
-  <EmptyState v-if="invoices && !invoices.length" title="No invoices yet" description="Closing a month drafts its invoice here.">
+  <PageLoading v-if="!error && !(invoices && ready)" />
+  <div v-show="invoices"><InvoiceNotices ref="notices" @changed="reload" @ready="ready = true" @failed="failed = $event" @books="books = $event" /></div>
+  <EmptyState v-if="invoices && ready && !invoices.length" title="No invoices yet" description="Closing a month drafts its invoice here.">
     <Button as-child><RouterLink to="/month-end">Go to month end</RouterLink></Button>
   </EmptyState>
-  <template v-else-if="invoices">
+  <template v-else-if="invoices && ready">
     <div class="mb-3 flex flex-wrap items-center gap-2">
       <Tabs v-model="show" class="max-w-full overflow-x-auto">
         <TabsList><TabsTrigger v-for="[value, label, test] in tests" :key="value" :value="value">{{ label }} {{ invoices.filter(test).length }}</TabsTrigger></TabsList>
       </Tabs>
       <InputGroup class="max-w-56"><InputGroupInput v-model="search" type="search" placeholder="Search invoices" aria-label="Search invoices" /><InputGroupAddon><SearchIcon /></InputGroupAddon></InputGroup>
-      <p v-if="owed" class="ml-auto text-sm text-muted-foreground"><span class="font-medium text-foreground">{{ money(owed) }}</span> unpaid</p>
+      <p v-if="owed || checks" class="ml-auto text-sm text-muted-foreground">
+        <template v-if="owed"><span class="font-medium text-foreground">{{ money(owed) }}</span> unpaid.</template>
+        <template v-if="owed && checks">{{ ' ' }}</template><template v-if="checks">{{ books!.checkedAt ? `${books!.service} checked ${moment(books!.checkedAt)}.` : `Payments in ${books!.service} are not checked yet.` }}{{ books!.waiting ? ` ${books!.waiting === 1 ? 'One invoice is' : `${books!.waiting} invoices are`} on the way there.` : '' }}</template>
+      </p>
     </div>
     <InvoiceTable v-if="listed.length" :invoices="listed" :not-emailed="failed" show-client />
     <EmptyState v-else title="None match" />

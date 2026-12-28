@@ -334,8 +334,16 @@ func (l *link) see(ctx context.Context, id int64, there books.Remote, read time.
 				twice.Day, twice.DayAfter = &day, new(day.AddDate(0, 0, 1))
 			}
 			n, err := q.FlagPaymentsTwice(ctx, twice)
-			if err != nil || n == 0 {
+			if err != nil {
 				return err
+			}
+			if n == 0 {
+				// Somebody marked it as unpaid after an online payment, and then as
+				// paid. They know best, but this leaves a trace of all of them.
+				if undone, err := q.PaymentsUndone(ctx, &id); err != nil || !undone {
+					return err
+				}
+				return a.record(ctx, q, AreaBilling, "Invoice %04d to %s was paid there too. An online payment of it was marked as not counting before", *inv.Number, inv.BuyerName)
 			}
 			return a.record(ctx, q, AreaBilling, "Invoice %04d to %s was paid there as well as online. There may be money to send back", *inv.Number, inv.BuyerName)
 		case p.Seen == books.Unpaid && b.Seen == books.Paid && inv.Status == Paid:

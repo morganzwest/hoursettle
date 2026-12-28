@@ -21,9 +21,9 @@ type Client struct {
 	Reference string `json:"reference"`
 	// PaymentDays is how long they have to pay. Nil means the company's usual.
 	PaymentDays *int32 `json:"paymentDays"`
-	// InvoiceEmail is where invoices go. Empty means the contact. It,
-	// RemindersPaused, about late invoices, and CombineInvoices, for one
-	// invoice for everything, are only for those who see money.
+	// InvoiceEmail is where invoices go. Empty means the contact.
+	// RemindersPaused is about late invoices, and CombineInvoices is for one
+	// invoice for everything.
 	InvoiceEmail    string `json:"invoiceEmail,omitempty"`
 	RemindersPaused bool   `json:"remindersPaused,omitempty"`
 	CombineInvoices bool   `json:"combineInvoices,omitempty"`
@@ -37,6 +37,11 @@ func toClient(c store.Client) Client {
 		AlertsPaused:    c.AlertsPaused,
 		CombineInvoices: c.CombineInvoices,
 	}
+}
+
+// withoutBilling leaves out how they pay, for those who do not see money.
+func (c *Client) withoutBilling() {
+	c.Reference, c.PaymentDays, c.InvoiceEmail, c.RemindersPaused, c.CombineInvoices = "", nil, "", false, false
 }
 
 func (c *Client) check() error {
@@ -288,6 +293,7 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 			}
 			p.AgreementID = &agreement
 		}
+		var before []int64
 		if p.AgreementID != nil {
 			row, err := q.GetAgreement(ctx, *p.AgreementID)
 			if err != nil {
@@ -295,6 +301,22 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 			}
 			if p.ClientID == nil || row.Agreement.ClientID != *p.ClientID {
 				return invalid("Choose an agreement that belongs to the project's client.")
+			}
+			if id != 0 && !equalPtr(current.AgreementID, p.AgreementID) {
+				// Its old time can be for the ones before, which come first.
+				last := *p.AgreementID
+				for next, err := q.ReplacementOf(ctx, &last); !noRows(err); next, err = q.ReplacementOf(ctx, &last) {
+					if err != nil {
+						return err
+					}
+					last = next.ID
+				}
+				if before, err = withReplaced(ctx, q, map[int64]bool{last: true}); err != nil {
+					return err
+				}
+				if _, err := q.LockAgreements(ctx, before); err != nil {
+					return err
+				}
 			}
 			if p.AgreementID, err = successor(ctx, q, p.AgreementID); err != nil {
 				return err
@@ -338,7 +360,18 @@ func (a *App) saveProject(ctx context.Context, q *store.Queries, id int64, p Pro
 		if err := a.announce(ctx, q, event, about{Project: &id}); err != nil {
 			return err
 		}
-		return a.record(ctx, q, AreaClients, summary, p.Name)
+		also := ""
+		if len(before) > 0 && !slices.Contains(before, *p.AgreementID) {
+			before = append(before, *p.AgreementID)
+		}
+		for _, id := range before {
+			moved, err := a.placeOld(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			also += moved
+		}
+		return a.record(ctx, q, AreaClients, summary+"%s", p.Name, also)
 	}()
 	return id, err
 }
@@ -500,6 +533,14 @@ func (a *App) place(ctx context.Context, q *store.Queries, agreementID *int64, i
 	}
 	if end != nil && in.WorkedOn.After(*end) {
 		return nil, month, invalid("The agreement ended on %s. Log later time as not billable.", formatDate(*end))
+	}
+	if m := in.WorkedOn.In(); l.closed(m) && l.agreement().Elsewhere(m) {
+		// It would count in a later month, and be charged for there.
+		first, open := monthOf(*l.row.InvoicedFrom), ""
+		if open = formatMonth(first); l.lastClosed.After(first) {
+			open = "every month from " + formatMonth(*l.lastClosed) + " back to " + open
+		}
+		return nil, month, conflict("%s was invoiced elsewhere, and is closed. Log this as not billable, or ask a manager to reopen %s first.", formatMonth(m), open)
 	}
 	if l.lastClosed != nil {
 		month = billing.CountingMonth(in.WorkedOn, *l.lastClosed)

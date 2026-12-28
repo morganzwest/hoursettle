@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { CircleAlertIcon, DownloadIcon, UploadIcon } from '@lucide/vue'
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -9,14 +8,16 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyField from '../components/CopyField.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
+import LeaveGuard from '../components/LeaveGuard.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PageLoading from '../components/PageLoading.vue'
 import SwitchField from '../components/SwitchField.vue'
 import TextField from '../components/TextField.vue'
 import { longDate } from '../format'
@@ -42,27 +43,22 @@ const { data: panel, error: loadError, reload } = useLoad(async () => {
 })
 
 const { busy, error, run } = useAction()
-const save = () =>
-  run(async () => {
-    await api.put('/auth', body())
+const save = async () => {
+  if (busy.value) return
+  const ok = await run(async () => {
+    const sent = body()
+    await api.put('/auth', sent)
+    saved.value = JSON.stringify(sent)
     form.value = undefined
     await reload()
     toast.success('Authentication settings saved')
   })
-function discard() {
-  form.value = undefined
-  error.value = ''
-  void reload()
+  // The button is at the top, so an error there may be out of sight.
+  if (!ok) toast.error(error.value)
+  keepFocus()
 }
 
 const tab = ref('methods')
-const leaving = ref(false)
-let leave: ((go: boolean) => void) | undefined
-onBeforeRouteLeave(() => {
-  if (!changed.value) return true
-  leaving.value = true
-  return new Promise<boolean>((resolve) => (leave = resolve))
-})
 
 const codes = computed(() => [
   { value: 'off' as const, label: 'Off', hint: 'A password is enough.' },
@@ -92,9 +88,13 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
 </script>
 
 <template>
-  <PageHeader title="Authentication" />
-  <ErrorNote :message="loadError" />
-  <form v-if="panel && form" class="max-w-3xl" @submit.prevent="save">
+  <PageHeader title="Authentication">
+    <Button v-if="panel" form="authentication" :disabled="!changed" :aria-disabled="busy">Save changes</Button>
+  </PageHeader>
+  <LeaveGuard :changed="changed" />
+  <ErrorNote :message="loadError || error" class="mb-3 max-w-3xl" />
+  <PageLoading v-if="!panel && !loadError" />
+  <form v-if="panel && form" id="authentication" class="max-w-3xl" @submit.prevent="save">
     <Alert v-if="!panel.hasKey" class="mb-4">
       <CircleAlertIcon />
       <AlertTitle>Codes and OpenID Connect need a secret key</AlertTitle>
@@ -213,13 +213,6 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
       </Card>
     </Tabs>
 
-    <div class="sticky bottom-0 mt-2 space-y-3 bg-background py-3">
-      <ErrorNote :message="error" />
-      <div class="flex items-center gap-2">
-        <Button :disabled="busy || !changed">Save changes</Button>
-        <Button v-if="changed" type="button" variant="ghost" :disabled="busy" @click="discard">Discard</Button>
-      </div>
-    </div>
   </form>
 
   <ConfirmDialog
@@ -233,5 +226,4 @@ const teamChoices = computed(() => [{ value: null, label: 'No team' }, ...(panel
     <CopyField label="Token" :value="token.secret" />
     <Button @click="token.open = false">Done</Button>
   </AppDialog>
-  <ConfirmDialog v-model:open="leaving" title="Leave without saving?" description="Your changes to authentication will be lost." confirm="Leave" destructive :action="async () => leave?.(true)" @update:open="$event || leave?.(false)" />
 </template>

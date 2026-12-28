@@ -27,8 +27,8 @@ const perHour = computed(() => (props.report.usedMinutes ? money(Math.round((tot
     </StatStrip>
     <Card v-if="report.rows.length" class="gap-1">
       <CardHeader>
-        <CardTitle>Retainers</CardTitle>
-        <CardDescription>Whole months, {{ months }}. Only the dates, team and client chosen above apply here.{{ open ? ' Some of these months are still open, so their figures can change.' : '' }}</CardDescription>
+        <CardTitle>Agreements</CardTitle>
+        <CardDescription>Whole months, {{ months }}. Only the dates, team and client chosen above apply here.{{ open ? ' Some of these months are still open, so their figures can change.' : '' }}{{ report.elsewhere ? ' Months that were invoiced elsewhere are left out.' : '' }}</CardDescription>
       </CardHeader>
       <CardContent>
         <Table>

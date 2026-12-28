@@ -107,7 +107,7 @@ func New(c Config) http.Handler {
 		// Portal: people at a client, for that client's own work.
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireContact)
-			r.Post("/portal/password", s.portalPassword)
+			r.With(slowDownContact(5)).Post("/portal/password", s.portalPassword) // it checks the old one
 			r.With(s.slowDownEach(20)).Post("/portal/extra/{id}", s.answerExtra)
 			r.With(s.slowDownEach(20)).Post("/portal/invoices/{invoice}/pay", s.payInvoice)
 			r.Route("/portal", func(r chi.Router) { s.portalRoutes(r, ownClient) })
@@ -142,7 +142,7 @@ func New(c Config) http.Handler {
 				r.With(s.slowDownEach(60)).Post("/calendar/restore", s.restoreMeeting)
 
 				r.Get("/account", s.account)
-				r.Post("/account/password", s.changePassword)
+				r.With(slowDownPerson(5)).Post("/account/password", s.changePassword) // it checks the old one
 				r.Group(func(r chi.Router) {
 					r.Use(s.requireRecent)
 					r.Post("/account/passkeys", s.addPasskey)
@@ -204,6 +204,7 @@ func New(c Config) http.Handler {
 				r.Put("/agreements/{id}/allowance", s.overrideAllowance)
 				r.Get("/agreements/{id}/ending", s.ending)
 				r.Put("/agreements/{id}/end", s.endAgreement)
+				r.Put("/agreements/{id}/invoiced-from", s.setInvoicedFrom)
 				r.Post("/agreements/{id}/close", s.closeMonth)
 				r.Post("/agreements/{id}/reopen", s.reopenMonth)
 				r.Post("/agreements/{id}/invoice", s.invoiceFixedFee)
@@ -301,6 +302,10 @@ func (s *server) slowDownEach(limit int) func(http.Handler) http.Handler {
 // slowDownPerson limits a person, however many times they are signed in.
 func slowDownPerson(limit int) func(http.Handler) http.Handler {
 	return limitBy(limit, func(r *http.Request) (string, error) { return strconv.FormatInt(currentUser(r).ID, 10), nil })
+}
+
+func slowDownContact(limit int) func(http.Handler) http.Handler {
+	return limitBy(limit, func(r *http.Request) (string, error) { return strconv.FormatInt(currentContact(r).ID, 10), nil })
 }
 
 func limitBy(limit int, key httprate.KeyFunc) func(http.Handler) http.Handler {
@@ -419,10 +424,11 @@ func (s *server) reply(w http.ResponseWriter, r *http.Request, body any, err err
 		writeJSON(w, http.StatusOK, body)
 	case errors.As(err, &problem):
 		status := map[app.Reason]int{
-			app.Invalid:   http.StatusUnprocessableEntity,
-			app.NotFound:  http.StatusNotFound,
-			app.Conflict:  http.StatusConflict,
-			app.Forbidden: http.StatusForbidden,
+			app.Invalid:     http.StatusUnprocessableEntity,
+			app.NotFound:    http.StatusNotFound,
+			app.Conflict:    http.StatusConflict,
+			app.Forbidden:   http.StatusForbidden,
+			app.Unavailable: http.StatusServiceUnavailable,
 		}[problem.Reason]
 		writeError(w, status, problem.Message)
 	case errors.Is(err, context.Canceled):

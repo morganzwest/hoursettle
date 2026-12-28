@@ -389,7 +389,7 @@ func TestOneInvoiceForEverything(t *testing.T) {
 	// Names have their months when they differ.
 	d.combine(third, 204, id)
 	row := at(d.get("/api/invoices"), 0)
-	w.expect("name", at(row, "agreementName"), "Support February 2026, Advice February 2026, Support January 2026 and Advice January 2026")
+	w.expect("name", at(row, "agreementName"), "Support January 2026, Support February 2026, Advice January 2026 and Advice February 2026")
 	w.expect("month", at(row, "month"), nil)
 	w.expect("hidden", at(row, "hidden"), true)
 
@@ -736,4 +736,32 @@ func TestTheLastInvoiceIsNotTheNewest(t *testing.T) {
 	w.expect("first", at(d.invoice(first), "canRedraft"), nil)
 	d.call("POST", "/api/invoices/"+first+"/redraft", nil, 409)
 	w.expect("still hidden", at(d.invoice(d.bill(brand)), "inPortal"), false)
+}
+
+// Reopening a month forgets nothing about its draft that was decided there.
+func TestReopenedDraftKeepsWhatWasDecided(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	d := w.admin().desk(nil)
+	support := d.retainer("Support", 1000_00)
+	first := d.close(support, "2026-01")
+	d.call("PUT", "/api/invoices/"+first+"/options", obj{"inPortal": false}, 204)
+	d.issue(first, 204)
+	d.mark(first, "void", 204)
+	d.call("POST", "/api/agreements/"+support+"/reopen", nil, 204)
+
+	// The next one starts hidden, until somebody shows it.
+	id := d.close(support, "2026-01")
+	w.expect("hidden", at(d.invoice(id), "inPortal"), false)
+	d.call("PUT", "/api/invoices/"+id+"/options", obj{"inPortal": true}, 204)
+	d.call("POST", "/api/agreements/"+support+"/reopen", nil, 204)
+	w.expect("the same draft", d.close(support, "2026-01"), id)
+	w.expect("still shown", at(d.invoice(id), "inPortal"), true)
+
+	// A discount of a fixed amount stays, and whoever closes it is told.
+	d.edit(id, 204, "", off("Goodwill", 50_00))
+	d.call("POST", "/api/agreements/"+support+"/reopen", nil, 204)
+	item := at(d.get("/api/month-end"), "items", 0)
+	out := d.call("POST", "/api/agreements/"+support+"/close", obj{"month": "2026-01", "usedMinutes": at(item, "line", "usedMinutes"), "balanceMinutes": at(item, "window", "balanceMinutes")}, 200)
+	w.expect("kept", at(out, "invoice", "kept"), true)
+	w.expect("subtotal", at(d.invoice(id), "subtotalPence"), 950_00)
 }

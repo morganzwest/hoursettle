@@ -83,6 +83,8 @@ const headline = computed(() => {
   if (same.value) return 'These are the terms they have'
   // It cannot tell whether a discount would have been given.
   if (sides.value!.discountsPence) return change.value ? `These terms come to ${by(change.value)}, before discounts` : 'These terms come to the same, before discounts'
+  // Nobody here knows what they paid somewhere else.
+  if (sides.value!.elsewhere) return change.value ? `These terms come to ${by(change.value)}` : 'These terms come to the same'
   return change.value ? `${name} would have paid ${by(change.value)}` : `${name} would have paid the same`
 })
 const share = computed(() => {
@@ -112,15 +114,16 @@ const rows = computed(() => {
 })
 /** What to know before relying on it. */
 const notes = computed(() => {
-  const { agreed: a, other: b, charged, closed, from: first, to } = sides.value!
+  const { agreed: a, other: b, charged, closed, elsewhere, from: first, to } = sides.value!
   const last = agreement.value!.end && agreement.value!.end.slice(0, 7) === to ? agreement.value!.end : monthRange(to)[1]
   const out: string[] = []
+  if (elsewhere) out.push(`${elsewhere === first ? `${longMonth(first)} was` : `${longMonth(first)} to ${longMonth(elsewhere)} were`} invoiced elsewhere. What was charged then is not known here, so ${elsewhere === first ? 'it counts' : 'they count'} as the agreed terms have ${elsewhere === first ? 'it' : 'them'}.`)
   if (charged) {
-    const when = charged.to === to ? 'They were' : `Up to ${longMonth(charged.to)} they were`
+    const when = elsewhere ? `With that, ${charged.to === to ? '' : `up to ${longMonth(charged.to)}, `}they were` : charged.to === to ? 'They were' : `Up to ${longMonth(charged.to)} they were`
     out.push(`${when} charged ${money(charged.billedPence)}. That is ${by(charged.billedPence - charged.agreedPence)} than the terms as agreed come to, because hours were waived, set by hand, carried in or agreed at another price.${same.value ? '' : ' The difference above is from what they were charged.'}`)
   }
   if (sides.value!.discountsPence) out.push(`Discounts of ${money(sides.value!.discountsPence)} on the invoices for these months are left out, on both sides.`)
-  if (closed !== to) out.push(closed ? `Months after ${longMonth(closed)} are not settled yet. They count as the agreed terms have them.` : 'The first period is not settled yet, so it counts as the agreed terms have it.')
+  if (closed !== to && elsewhere !== to) out.push(closed ? `Months after ${longMonth(closed)} are not settled yet. They count as the agreed terms have them.` : elsewhere ? 'The months after that are not settled yet, so they count the same way.' : 'The first period is not settled yet, so it counts as the agreed terms have it.')
   if (a.cut || b.cut) {
     const whose = a.cut && b.cut ? 'Both would' : a.cut ? 'The agreed terms would' : 'The other terms would'
     out.push(`${whose} have settled later. Here everything is settled on ${longDate(last)}, so that both sides cover the same time.`)
@@ -216,7 +219,7 @@ const starting = ref(false)
 
     <TermsDialog v-if="tried" v-model:open="changing" :agreement="agreement!" :terms="tried" @saved="router.push(`/agreements/${id}`)" />
     <AppDialog v-model:open="starting" :title="`Start an agreement for ${agreement!.clientName}`" wide>
-      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next, end: agreement!.end, asked: data!.asked }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
+      <AgreementForm v-if="starting" :client="{ id: agreement!.clientId }" :terms="tried" :replaces="{ id: agreement!.id, name: agreement!.name, from: next, end: agreement!.end, asked: data!.asked, invoicedFrom: agreement!.invoicedFrom }" @saved="(n) => router.push(`/agreements/${n}`)" @cancel="starting = false" />
     </AppDialog>
   </div>
 </template>

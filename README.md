@@ -20,7 +20,7 @@ Clients can have a portal under your own logo. You choose what each one sees: ev
 
 ## Try it
 
-You need Docker.
+You need Docker Engine 27 or later, or a current Docker Desktop.
 
 ```sh
 git clone https://github.com/morganzwest/hoursettle.git
@@ -61,7 +61,7 @@ The same hours lead to different bills, depending on two settings in the agreeme
 | 1 month | Carry forward | 4 hours |
 | 3 months | Expire | 2 hours |
 
-Hours can be averaged over 1 to 12 months. Unused hours can expire, or carry forward with or without a cap. Pay as you go, fixed retainers and rollover hours are settings of the same calculation. Fixed-price projects are invoiced once. Prepaid hours are bought in blocks and used until they run out.
+Hours can be averaged over 1 to 12 months. Unused hours can expire, or carry forward with or without a cap. Pay as you go, fixed monthly fees and rollover hours are settings of the same calculation. Fixed-price projects are invoiced once. Prepaid hours are bought in blocks and used until they run out.
 
 It also handles agreements that start or end partway through a month, terms that change partway through a period, and time logged after a month has been closed.
 
@@ -107,7 +107,7 @@ A preview shows what a client sees. You add your logo, a colour and a welcome me
 ## Invoices
 
 - Add lines, discounts and a note to a draft before you issue it. After that, nothing on it changes.
-- Put a client's retainers and projects on one invoice, each with its own hours worked out. Do it when you want, or every time for a client.
+- Put a client's agreements and projects on one invoice, each with its own hours worked out. Do it when you want, or every time for a client.
 - Hide a single invoice from the client portal, for as long as you need.
 
 ## Extra hours, agreed first
@@ -136,7 +136,7 @@ Everything that was sent, or failed, is listed. Without email, invites and passw
 
 ## Connections
 
-- **Import** clients, projects and past time from CSV files. You see what would happen before anything is saved, and time can be undone.
+- **Import** clients, projects and past time from CSV files. You see what would happen before anything is saved, and time can be undone. For an agreement that is already running, say which month is the first to invoice here, and its earlier hours still count.
 - **Xero and QuickBooks Online:** an invoice you issue appears there, and is marked as paid here once it is paid there. It never appears twice.
 - **API keys and webhooks** let other programs ask questions, log time, and hear when an invoice is paid. Each key does only what you choose. [How to use them](docs/API.md).
 
