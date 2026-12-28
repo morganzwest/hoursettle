@@ -317,6 +317,8 @@ export interface ExtraRequest {
   askedAt: string
   /** Why nobody can answer it now. */
   blocked?: NoAnswer
+  /** Who should have had it by email, and did not. */
+  unreached?: string[]
   answeredBy?: string
   answeredByEmail?: string
   note?: string
@@ -525,13 +527,14 @@ export interface Payment {
   payerEmail: string
   reference: string
   at: string
-  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked'
+  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked' | 'unsure'
   invoiceId: number | null
   number: number | null
   clientName: string
   dealtWithBy?: string
   /** The client could pay online after this one. */
   canPay: boolean
+  invoiceStatus: InvoiceStatus | ''
 }
 
 export interface PaymentStatus {
@@ -590,6 +593,8 @@ export interface ProfitRow {
   fixedOverlapPence: number
   /** Agreements over so far, which charge for it after these months. */
   unsettled: number
+  /** Agreements that charged in these months for hours over from before as well. */
+  earlier: number
 }
 
 export interface Profit {

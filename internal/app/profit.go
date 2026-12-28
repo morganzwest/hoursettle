@@ -181,7 +181,10 @@ type ProfitRow struct {
 	// here and invoiced in others, or invoiced here with work in others as well.
 	Elsewhere billing.Pence `json:"fixedElsewherePence"`
 	Overlap   billing.Pence `json:"fixedOverlapPence"`
-	Unsettled int           `json:"unsettled"` // agreements over so far, which charge for it after these months
+	// Agreements that charge for hours over only once a longer period ends:
+	// after these months, or here for hours from before them as well.
+	Unsettled int `json:"unsettled"`
+	Earlier   int `json:"earlier"`
 }
 
 // MissingCost is time by a person with no cost.
@@ -308,6 +311,7 @@ func (a *App) Profit(ctx context.Context, from, to billing.Month) (Profit, error
 		out.Total.Elsewhere += r.Elsewhere
 		out.Total.Overlap += r.Overlap
 		out.Total.Unsettled += r.Unsettled
+		out.Total.Earlier += r.Earlier
 		out.Clients = append(out.Clients, *r)
 	}
 	slices.SortFunc(out.Clients, func(a, b ProfitRow) int {
@@ -337,8 +341,12 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 		agreement int64
 		month     billing.Month
 	}
+	charged := map[key]billing.Pence{}
 	loose, issued := map[key]bool{}, map[int64]billing.Month{} // closed but not invoiced, and fixed prices that are
 	for _, x := range parts {
+		if x.Month != nil {
+			charged[key{x.AgreementID, monthOf(*x.Month)}] = billing.Pence(x.Charged)
+		}
 		switch {
 		case x.Month == nil && x.Status != Draft:
 			issued[x.AgreementID] = billing.DateOf(*x.IssuedOn).In()
@@ -376,15 +384,45 @@ func (a *App) notInvoiced(ctx context.Context, p Profit, worked map[int64]bool, 
 				row(l.row.ClientID).Months++
 			}
 		}
-		if l.row.WindowMonths > 1 && l.row.BillOverage && l.agreement().Covers(p.To) {
-			windows, err := l.settle(p.To)
-			if err != nil {
-				return err
+		if l.row.WindowMonths == 1 || !l.row.BillOverage {
+			continue
+		}
+		over := func(w billing.Window) bool {
+			if l.closed(w.Last) {
+				return charged[key{l.row.ID, w.Last}] > w.Months[len(w.Months)-1].Fee // some may be waived
 			}
-			if w := windows[len(windows)-1]; !w.Settled && w.Balance > 0 {
-				row(l.row.ClientID).Unsettled++
-			}
+			return w.Balance > 0
+		}
+		if w, ok, err := l.windowNow(p.To, p.Today); err != nil {
+			return err
+		} else if ok && w.Last.After(p.To) && over(w) {
+			row(l.row.ClientID).Unsettled++
+		}
+		if w, ok, err := l.windowNow(p.From, p.Today); err != nil {
+			return err
+		} else if ok && w.First.Before(p.From) && !w.Last.After(p.To) && l.closed(w.Last) && over(w) {
+			row(l.row.ClientID).Earlier++
 		}
 	}
 	return nil
+}
+
+// windowNow works out the window that a month is in, as it stands today.
+func (l *ledger) windowNow(m, today billing.Month) (billing.Window, bool, error) {
+	if m.After(today) || !l.agreement().Covers(m) {
+		return billing.Window{}, false, nil
+	}
+	windows, err := l.settle(m)
+	if err != nil {
+		return billing.Window{}, false, err
+	}
+	if last := windows[len(windows)-1].Last; last.After(today) {
+		windows, err = l.settle(today)
+	} else {
+		windows, err = l.settle(last)
+	}
+	if err != nil {
+		return billing.Window{}, false, err
+	}
+	return windows[len(windows)-1], true, nil
 }

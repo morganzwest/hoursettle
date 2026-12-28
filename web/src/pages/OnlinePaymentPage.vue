@@ -28,6 +28,7 @@ const changed = computed(() => !!panel.value && (form.enabled !== panel.value.en
 const again = computed(() => !changed.value && !!panel.value?.enabled && !!panel.value.problem)
 const { busy, error, run } = useAction()
 const save = async () => {
+  if (busy.value) return
   const checked = again.value
   const saved = await run(async () => {
     await api.put('/online-payment', form)
@@ -35,7 +36,10 @@ const save = async () => {
     await reload()
     fill()
   })
+  // The button is at the top, so an error there may be out of sight.
   if (saved) toast.success(checked ? 'The key works' : 'Online payment settings saved')
+  else toast.error(error.value)
+  keepFocus()
 }
 const removing = ref(false)
 const remove = async () => {
@@ -46,7 +50,7 @@ const remove = async () => {
 }
 const status = computed(() => {
   const p = panel.value!
-  if (!p.enabled) return p.unfinished ? `${p.unfinished === 1 ? 'One payment is' : `${p.unfinished} payments are`} not finished. ${p.unfinished === 1 ? 'It is' : 'They are'} still followed to the end.` : ''
+  if (!p.enabled) return p.unfinished && !p.problem && !p.blocked ? `${p.unfinished === 1 ? 'One payment is' : `${p.unfinished} payments are`} not finished. ${p.unfinished === 1 ? 'It is' : 'They are'} still followed to the end.` : ''
   if (!p.heardAt) return 'Nothing has come from Stripe yet. A message should arrive within a minute of saving. If it does not, check the address and the signing secret of the webhook.'
   return `Stripe last sent a message ${moment(p.heardAt)}.`
 })
@@ -56,7 +60,7 @@ const status = computed(() => {
   <PageHeader title="Online payment" description="Lets clients pay an invoice from the portal, through your own Stripe account.">
     <Button v-if="panel" form="payment" :disabled="busy || !(changed || again)">{{ again ? 'Check again' : 'Save changes' }}</Button>
   </PageHeader>
-  <ErrorNote :message="loadError || error" class="mb-3" />
+  <ErrorNote :message="loadError || (error === panel?.problem ? '' : error)" class="mb-3" />
   <template v-if="panel">
     <Alert v-if="panel.blocked" class="mb-3"><CircleAlertIcon /><AlertTitle>{{ panel.enabled ? 'Online payment is stopped' : 'Online payment cannot be turned on yet' }}</AlertTitle><AlertDescription>{{ panel.blocked }}</AlertDescription></Alert>
     <Alert v-else-if="panel.enabled && panel.problem" variant="destructive" class="mb-3"><CircleAlertIcon /><AlertTitle>Clients cannot pay at the moment</AlertTitle><AlertDescription>{{ panel.problem }}</AlertDescription></Alert>
@@ -76,7 +80,7 @@ const status = computed(() => {
             <TextField v-model="form.webhookSecret" label="Webhook signing secret" type="password" autocomplete="off" spellcheck="false" :placeholder="panel.hasSecret ? 'Saved. Type to replace it' : ''" hint="It starts with whsec_." :required="form.enabled && !panel.hasSecret" />
             <p v-if="panel.enabled && !panel.live" class="rounded-lg border bg-muted/50 px-3 py-2"><span class="font-medium">Test mode.</span> This key only tries the connection. Clients see nothing until you use a live one.</p>
             <p v-if="status" role="status" class="text-muted-foreground">{{ status }}</p>
-            <Button v-if="!panel.enabled && panel.hasKey && !panel.unfinished" type="button" variant="outline" size="sm" @click="removing = true">Remove the keys</Button>
+            <Button v-if="!panel.enabled && (panel.hasKey || panel.hasSecret) && !panel.unfinished" type="button" variant="outline" size="sm" @click="removing = true">Remove the keys</Button>
           </form>
         </CardContent>
       </Card>

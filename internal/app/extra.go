@@ -46,7 +46,8 @@ type ExtraRequest struct {
 	AskedAt    time.Time       `json:"askedAt"`
 	AnsweredBy string          `json:"answeredBy,omitempty"`
 	Email      string          `json:"answeredByEmail,omitempty"`
-	Blocked    string          `json:"blocked,omitempty"` // why nobody can answer it now
+	Blocked    string          `json:"blocked,omitempty"`   // why nobody can answer it now
+	Unreached  []string        `json:"unreached,omitempty"` // who should have had it by email, and did not
 	Note       string          `json:"note,omitempty"`
 	EndedAt    *time.Time      `json:"endedAt"` // answered, withdrawn or closed
 }
@@ -181,6 +182,9 @@ func (a *App) toExtraRequests(ctx context.Context, clientID int64, rows []store.
 				return nil, err
 			}
 			if _, _, x.Blocked, err = a.answerers(ctx, a.q, client); err != nil {
+				return nil, err
+			}
+			if x.Unreached, err = a.q.ListUnreached(ctx, &r.ID); err != nil {
 				return nil, err
 			}
 		}

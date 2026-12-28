@@ -251,6 +251,13 @@ func TestExtraHoursByEmail(t *testing.T) {
 	id = priya.add(path, in)
 	priya.call("DELETE", "/api/extra/"+id, nil, 204)
 	w.expect("withdrawn", recipients(w.deliver(smtp)), []string{})
+	// Whoever asked can see that it did not get there.
+	smtp.Answer("RCPT", "550 No such person")
+	id = priya.add(path, in)
+	w.deliver(smtp)
+	smtp.Answer("RCPT", "")
+	w.expect("not reached", at(priya.get("/api/extra"), 0, "unreached"), []string{"rhea@example.com"})
+	priya.call("DELETE", "/api/extra/"+id, nil, 204)
 	// Nor to somebody the portal is off for.
 	priya.add(path, in)
 	priya.call("PUT", "/api/clients/"+client+"/portal", obj{"enabled": false, "view": nil}, 204)

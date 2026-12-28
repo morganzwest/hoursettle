@@ -56,8 +56,8 @@ watch(open, (on) => on || !gone.value || keepFocus())
         <template v-if="r.usedMinutes">{{ words(r.usedMinutes) }} used so far. </template>You pay only for hours that are still over at the end of {{ monthName(r.last) }}. Any beyond these are charged as your agreement says.
       </p>
       <div class="flex gap-2 pt-1 max-sm:grid max-sm:grid-cols-2">
-        <Button variant="outline" :disabled="preview" @click="choose(r, false)">Decline</Button>
-        <Button :disabled="preview" @click="choose(r, true)">Agree</Button>
+        <Button variant="outline" :disabled="preview" :aria-label="`Decline ${extra(r.minutes)} for ${r.agreementName}`" @click="choose(r, false)">Decline</Button>
+        <Button :disabled="preview" :aria-label="`Agree to ${extra(r.minutes)} for ${r.agreementName}`" @click="choose(r, true)">Agree</Button>
       </div>
     </CardContent>
   </Card>

@@ -24,6 +24,9 @@ watch(open, (on) => {
 })
 const person = computed(() => people.value?.find((p) => p.userId === chosen.value))
 const history = computed(() => [...(person.value?.costs ?? [])].reverse())
+/** What they cost now, and from when, which may not be the last figure. */
+const now = (p: PersonCost) => p.costs.findLast((c) => !c.from || c.from <= today())
+const next = (p: PersonCost) => p.costs.find((c) => c.from && c.from > today())
 const since = (from: string | null) => (from ? mediumDate(from) : 'The start')
 
 const amount = ref('')
@@ -96,8 +99,8 @@ const remove = (date: string | null) =>
       <TableBody>
         <TableRow v-for="p in people" :key="p.userId" class="hover:bg-transparent">
           <TableCell class="pl-0 whitespace-normal">{{ p.name }}<p v-if="!p.active" class="text-xs text-muted-foreground">No longer active</p></TableCell>
-          <TableCell class="text-right" :class="{ 'text-muted-foreground': !p.costs.length }">{{ p.costs.length ? money(p.costs.at(-1)!.hourPence) : 'Not set' }}</TableCell>
-          <TableCell class="text-muted-foreground max-sm:hidden">{{ p.costs.length ? since(p.costs.at(-1)!.from) : '' }}</TableCell>
+          <TableCell class="text-right" :class="{ 'text-muted-foreground': !p.costs.length }">{{ p.costs.length ? money(now(p)!.hourPence) : 'Not set' }}<p v-if="next(p)" class="text-xs text-muted-foreground">{{ money(next(p)!.hourPence) }} from {{ mediumDate(next(p)!.from!) }}</p></TableCell>
+          <TableCell class="text-muted-foreground max-sm:hidden">{{ p.costs.length ? since(now(p)!.from) : '' }}</TableCell>
           <TableCell class="pr-0 text-right"><Button variant="outline" size="sm" :data-cost="p.userId" :aria-label="`${p.costs.length ? 'Change' : 'Set'} what ${p.name} costs`" @click="choose(p)">{{ p.costs.length ? 'Change' : 'Set' }}</Button></TableCell>
         </TableRow>
       </TableBody>

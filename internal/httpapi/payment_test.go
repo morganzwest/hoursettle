@@ -432,7 +432,14 @@ func TestStripeOpensNoMorePages(t *testing.T) {
 	w.work()
 	w.expect("asked about the open page", w.stripe.Calls(), []string{"GET"})
 	refused("still", true)
+	w.stripe.SetDown(true)
+	ana.call("POST", "/api/portal/invoices/"+other+"/pay", nil, 409)
+	w.stripe.SetDown(false)
+	w.now = w.now.Add(16 * time.Minute)
+	w.work()
+	refused("after Stripe was away too", true)
 	again := obj{"enabled": true, "key": "", "webhookSecret": ""}
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
 	priya.call("PUT", "/api/online-payment", again, 409)
 	w.stripe.Refuse(false)
 	priya.call("PUT", "/api/online-payment", again, 204)
@@ -466,6 +473,38 @@ func TestSlowPaymentsAfterStripeIsLeft(t *testing.T) {
 	panel := priya.get("/api/online-payment")
 	w.expect("removed", []any{at(panel, "hasKey"), at(panel, "hasSecret"), at(panel, "keyHint")}, []any{false, false, ""})
 	priya.call("PUT", "/api/online-payment", obj{"enabled": true, "key": "", "webhookSecret": ""}, 422)
+}
+
+// The key is deleted in Stripe while somebody has a payment page open.
+func TestAPageThatCannotBeFollowed(t *testing.T) {
+	w, priya, rhea, _, invoice := owing(t)
+	rhea.pay(invoice)
+	w.stripe.Revoke(true)
+	w.now = w.now.Add(3 * time.Minute)
+	w.work()
+	off := obj{"enabled": false, "key": "", "webhookSecret": ""}
+	priya.call("PUT", "/api/online-payment", off, 204)
+	w.expect("known at once", strings.Contains(str(at(priya.get("/api/payment-status"), "unfollowed")), "does not accept the key"), true)
+	w.expect("it could still be paid", priya.problems(), []string{})
+	w.now = w.now.Add(26 * time.Hour)
+	w.work()
+	w.expect("told", priya.problems(), []string{"unsure"})
+	id := at(priya.get("/api/payment-status"), "payments", 0, "id").(string)
+	off["remove"] = true
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.call("PUT", "/api/online-payment", off, 409)
+	priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": "unsure"}, 204)
+	w.expect("nobody is told that it failed", at(rhea.get("/api/portal/home"), "invoices", 0, "paymentFailed"), nil)
+	priya.call("PUT", "/api/online-payment", off, 204)
+
+	// Not if Stripe can say what became of it.
+	w.stripe.Revoke(false)
+	priya.payOnline()
+	rhea.call("POST", "/api/portal/login", obj{"email": "rhea@example.com", "password": password}, 200)
+	rhea.pay(invoice)
+	w.now = w.now.Add(26 * time.Hour)
+	w.work()
+	w.expect("it closed by itself", priya.problems(), []string{})
 }
 
 // A slow payment fails after a manager has marked the invoice as paid.
@@ -665,4 +704,35 @@ func TestPayingAHiddenInvoice(t *testing.T) {
 	w.work()
 	w.expect("status", priya.invoiceStatus(invoice), "paid")
 	w.expect("problems", priya.problems(), []string{})
+}
+
+// Whatever stops payments on the server is said before a client finds out.
+func TestManagersHearThatPaymentIsStopped(t *testing.T) {
+	w, priya, _, _, _ := owing(t)
+	var key []byte
+	if err := w.pool.QueryRow(t.Context(), "SELECT api_key FROM stripe_settings").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	set := func(key []byte) {
+		t.Helper()
+		if _, err := w.pool.Exec(t.Context(), "UPDATE stripe_settings SET api_key = $1", key); err != nil {
+			t.Fatal(err)
+		}
+		w.now = w.now.Add(16 * time.Minute)
+		w.work()
+	}
+	problem := func() string { return str(at(priya.get("/api/payment-status"), "problem")) }
+	set([]byte("sealed with another key"))
+	w.expect("said", strings.Contains(problem(), "HOURSETTLE_SECRET_KEY has changed"), true)
+	set(key)
+	w.expect("mended", problem(), str(nil))
+
+	off, err := app.New(w.pool, app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), StripeOff: true, Stripe: w.stripe, Now: func() time.Time { return w.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := off.PaymentStatus(t.Context())
+	if err != nil || !strings.Contains(status.Problem, "HOURSETTLE_STRIPE is off") {
+		t.Errorf("got %+v, %v", status, err)
+	}
 }

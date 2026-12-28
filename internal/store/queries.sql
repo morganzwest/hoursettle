@@ -983,6 +983,10 @@ WHERE id = $1 AND status = 'waiting';
 -- name: CancelRequestEmails :exec
 UPDATE emails SET status = 'cancelled' WHERE request_id = $1 AND status = 'waiting';
 
+-- Who should have had a request by email, and did not.
+-- name: ListUnreached :many
+SELECT recipient FROM emails WHERE request_id = $1 AND kind = 'extra-hours' AND status = 'failed' ORDER BY id;
+
 -- name: IsClientsRequest :one
 SELECT EXISTS (SELECT 1 FROM extra_requests r JOIN agreements a ON a.id = r.agreement_id WHERE r.id = $1 AND a.client_id = $2);
 
@@ -1005,7 +1009,7 @@ SELECT * FROM stripe_settings FOR UPDATE;
 SELECT * FROM stripe_settings FOR SHARE;
 
 -- name: UpdateStripeSettings :exec
-UPDATE stripe_settings SET enabled = $1, api_key = $2, webhook_secret = $3, key_hint = $4, live = $5, heard_at = $6, problem = '';
+UPDATE stripe_settings SET enabled = $1, api_key = $2, webhook_secret = $3, key_hint = $4, live = $5, heard_at = $6, problem = $7;
 
 -- name: StripeHeard :exec
 UPDATE stripe_settings SET heard_at = $1;
@@ -1037,9 +1041,15 @@ UPDATE payments SET session_id = $2, status = $3, processing_at = $4, finished_a
     received = $8, currency = $9, reference = $10, payer_email = $11, problem = $12, dealt_with_at = $13, dealt_with_by = $14
 WHERE id = $1;
 
--- One that has been on its way for too long, whether or not Stripe answers.
--- name: FlagSlowPayments :exec
-UPDATE payments SET problem = 'slow' WHERE status = 'processing' AND problem = '' AND processing_at < sqlc.arg(before)::timestamptz;
+-- One that has been on its way for too long, or whose page closed long ago,
+-- whether or not Stripe answers.
+-- name: FlagOldPayments :exec
+UPDATE payments SET problem = CASE status WHEN 'open' THEN 'unsure' ELSE 'slow' END
+WHERE problem = '' AND (status = 'processing' AND processing_at < sqlc.arg(slow)::timestamptz OR status = 'open' AND expires_at < sqlc.arg(closed)::timestamptz);
+
+-- Nobody was ever given the address of these.
+-- name: ClosePaymentsNotOpened :exec
+UPDATE payments SET status = 'closed', finished_at = sqlc.arg(now)::timestamptz WHERE status = 'creating' AND created_at < sqlc.arg(before)::timestamptz;
 
 -- Whether anything was paid after Stripe last sent a message, which is noted
 -- just before what the message is about.
@@ -1068,7 +1078,7 @@ UPDATE payments SET next_check_at = sqlc.arg(now)::timestamptz
 WHERE status = 'open' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id = sqlc.narg(invoice));
 
 -- name: ListPaymentProblems :many
-SELECT p.*, i.number, coalesce(i.buyer_name, '') AS buyer_name FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
+SELECT p.*, i.number, coalesce(i.buyer_name, '') AS buyer_name, coalesce(i.status, '') AS invoice_status FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
   -- One that failed matters until somebody marks the invoice, or tries again.
   AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (

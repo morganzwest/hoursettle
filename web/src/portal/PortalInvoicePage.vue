@@ -36,7 +36,11 @@ const note = computed(() => {
   return null
 })
 const { busy, error: failure, run } = useAction()
-const pay = () => run(async () => location.assign((await api.post<{ url: string }>(path + '/pay')).url))
+async function pay() {
+  if (busy.value) return
+  // If a colleague was first, the page is out of date.
+  if (!(await run(async () => location.assign((await api.post<{ url: string }>(path + '/pay')).url)))) await loading.reload()
+}
 </script>
 
 <template>

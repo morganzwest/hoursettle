@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { exactly, extra, money, noAnswer } from '../format'
+import { exactly, extra, listed, money, noAnswer } from '../format'
 import type { ExtraRequest } from '../types'
 
 // What became of a request for extra hours, as the company sees it.
@@ -26,6 +26,7 @@ const said = computed((): [string, string] => {
         <p class="wrap-anywhere"><span class="font-medium">{{ said[0] }}</span>{{ said[1] }}</p>
         <p v-if="request.status === 'waiting'" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.message }}”</p>
         <p v-if="request.status === 'waiting' && request.blocked" class="mt-1 text-over-text">{{ noAnswer(client, request.blocked) }}</p>
+        <p v-if="request.unreached?.length" class="mt-1 wrap-anywhere text-over-text">The email did not reach {{ listed(request.unreached) }}.</p>
         <p v-if="request.status !== 'waiting' && request.note" class="whitespace-pre-line wrap-anywhere text-muted-foreground">“{{ request.note }}”</p>
       </div>
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">

@@ -24,17 +24,31 @@ const said = computed((): [string, string, string] => {
     case 'twice': return [`${a} arrived for`, 'when it was already marked as paid.', 'If it was paid twice, send one back in Stripe. If it was marked because of this payment, there is nothing to send back.']
     case 'mismatch': return [`${a} arrived for`, 'and that is not what was asked for.', 'The invoice is as it was. Look at the payment in Stripe.']
     case 'unknown': return [`${a} arrived in Stripe for`, 'but there is no record of asking for it.', 'This can happen after going back to a backup. Find out in Stripe what it was for, then mark that invoice as paid.']
-    case 'slow': return [`${a} for`, 'has been on its way for over two weeks.', `Look at it in Stripe. If it failed, say so here, and ${then.value}.`]
+    case 'slow': return [`${a} for`, 'has been on its way for over two weeks.', `Look at it in Stripe. If it failed, ${then.value}`]
+    case 'unsure': return [`Nobody can tell whether ${a} arrived for`, 'as Hoursettle lost touch with Stripe while somebody had the payment page open.', 'Look in Stripe. If it arrived and the invoice is not marked as paid, mark it. Then say here that it is dealt with.']
     case 'marked': return [`${a} for`, 'did not go through, but it is marked as paid.', 'If nothing else came, mark it as unpaid.']
     case 'failed': return [`${a} for`, 'did not go through.', props.payment.canPay ? 'Nothing was taken. The client can pay again, but only sees this in the portal, so you may want to tell them.' : 'Nothing was taken. Tell the client, and ask them to pay another way.']
   }
-  return [`Stripe does not know about ${a} for`, 'which somebody began to pay.', `Look in Stripe. If it is not there, say so here, and ${then.value}.`]
+  return [`Stripe does not know about ${a} for`, 'which somebody began to pay.', `Look in Stripe. If it is not there, ${then.value}`]
 })
-/** What the client can do about money that did not come. */
-const then = computed(() => (props.payment.canPay ? 'the client can pay again' : 'ask the client to pay another way'))
+/** What becomes of the invoice if the money did not come. */
+const owed = computed(() => props.payment.invoiceStatus === 'issued')
+const then = computed(() => {
+  if (props.payment.invoiceStatus === 'paid') return 'say so here. The invoice stays marked as paid, so mark it as unpaid if nothing else came.'
+  if (!owed.value) return 'say so here. Nothing more is owed.'
+  return `say so here, and ${props.payment.canPay ? 'the client can pay again' : 'ask the client to pay another way'}.`
+})
+const unsure = computed(() => props.payment.problem === 'unsure')
+const sureOf = computed(() => {
+  if (unsure.value) return `If it arrived, mark the invoice as paid first. ${props.payment.canPay ? 'After this, the client can pay again.' : 'Otherwise it stays as it is.'}`
+  const check = 'Check in Stripe first'
+  if (props.payment.invoiceStatus === 'paid') return `${check}. The invoice stays marked as paid. If nothing else came, mark it as unpaid.`
+  if (!owed.value) return `${check}. Nothing more is owed for this invoice.`
+  return `${check}, so that nobody pays twice. ${props.payment.canPay ? 'The client can then pay again.' : 'Then ask the client to pay another way.'}`
+})
 const details = computed(() => {
   const p = props.payment
-  const by = missing.value || never.value ? 'Begun' : 'Paid'
+  const by = missing.value || never.value || unsure.value ? 'Begun' : 'Paid'
   return [!props.here && p.clientName, p.payerEmail && `${by} by ${p.payerEmail}`, p.reference && `Stripe reference ${p.reference}`].filter(Boolean).join('. ')
 })
 const label = computed(() => (missing.value ? 'It did not arrive' : never.value ? 'Dismiss' : 'Dealt with'))
@@ -55,14 +69,14 @@ async function settle() {
     <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div class="min-w-0 flex-1 basis-72">
         <p>
-          <span class="font-medium">{{ said[0] }} <RouterLink v-if="payment.invoiceId && !here" :to="`/invoices/${payment.invoiceId}`" class="underline underline-offset-4">{{ invoice }}</RouterLink><template v-else>{{ invoice }}</template>{{ ['mismatch', 'unknown', 'lost'].includes(payment.problem ?? '') ? ',' : '' }} {{ said[1] }}</span>
+          <span class="font-medium">{{ said[0] }} <RouterLink v-if="payment.invoiceId && !here" :to="`/invoices/${payment.invoiceId}`" class="underline underline-offset-4">{{ invoice }}</RouterLink><template v-else>{{ invoice }}</template>{{ ['mismatch', 'unknown', 'lost', 'unsure'].includes(payment.problem ?? '') ? ',' : '' }} {{ said[1] }}</span>
           {{ said[2] }}
         </p>
         <p v-if="details" class="text-xs wrap-anywhere">{{ details }}</p>
       </div>
-      <Button variant="outline" size="sm" :aria-disabled="busy" :aria-label="`${label}: ${amount} for ${invoice}`" @click="missing ? (sure = true) : run(settle)">{{ label }}</Button>
+      <Button variant="outline" size="sm" :aria-disabled="busy" :aria-label="`${label}: ${amount} for ${invoice}`" @click="missing || unsure ? (sure = true) : run(settle)">{{ label }}</Button>
     </div>
     <ErrorNote :message="error" class="mt-2" />
-    <ConfirmDialog v-model:open="sure" :title="`Mark ${amount} as not arrived?`" :description="`${payment.canPay ? 'The client can then pay again' : 'The invoice is then unpaid'}. Check in Stripe first, so that nobody pays twice.`" confirm="It did not arrive" :action="settle" />
+    <ConfirmDialog v-model:open="sure" :title="unsure ? 'Have you looked in Stripe?' : `Mark ${amount} as not arrived?`" :description="sureOf" :confirm="label" :action="settle" />
   </div>
 </template>

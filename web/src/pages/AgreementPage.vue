@@ -244,6 +244,7 @@ const remove = async () => {
     <AppDialog v-model:open="end" title="End date" :description="a.kind === 'fixed' ? undefined : 'The agreement settles on its last day, even partway through a month or averaging period.'">
       <form class="space-y-4" @submit.prevent="act(() => api.put(path + '/end', { end: form.end || null }))">
         <FormField v-slot="{ id: field }" label="Last day"><DatePicker :id="field" v-model="form.end" :min="a.start" optional placeholder="No end" /></FormField>
+        <p v-if="a.requests.some((r) => r.status === 'waiting')" class="text-sm text-muted-foreground">A date that changes the period {{ a.clientName }} was asked about withdraws the request for extra hours. You can ask again.</p>
         <ErrorNote :message="error" />
         <DialogFooter><Button :disabled="busy">Save end date</Button></DialogFooter>
       </form>

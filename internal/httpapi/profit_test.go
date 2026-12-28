@@ -166,13 +166,28 @@ func TestProfitOfACombinedInvoice(t *testing.T) {
 func TestProfitPartwayThroughAPeriod(t *testing.T) {
 	w := newWorld(t, "2026-04-10")
 	priya := w.admin()
-	_, project := harbour(priya, obj{}, priya)
+	agreement, project := harbour(priya, obj{}, priya)
 	priya.costs(priya, 40_00)
 	priya.add("/api/time", entry(project, "2026-01-20", 16*60))
 	unsettled := func(from, to string) any {
 		return at(priya.get("/api/profit?from="+from+"&to="+to), "total", "unsettled")
 	}
-	w.expect("over so far", unsettled("2026-01", "2026-01"), 1)
-	w.expect("evened out by February", unsettled("2026-01", "2026-02"), 0)
-	w.expect("settled", unsettled("2026-01", "2026-03"), 0)
+	w.expect("even by the end of March", unsettled("2026-01", "2026-01"), 0)
+	id := priya.add("/api/time", entry(project, "2026-02-20", 16*60))
+	w.expect("over", unsettled("2026-01", "2026-02"), 1)
+	w.expect("charged in the last of these", unsettled("2026-01", "2026-03"), 0)
+	march := func() any { return at(priya.get("/api/profit?from=2026-03&to=2026-03"), "total", "earlier") }
+	w.expect("not charged yet", march(), 0)
+	path := "/api/agreements/" + agreement + "/close"
+	priya.call("POST", path, closing("2026-01", 960, 360), 200)
+	priya.call("POST", path, closing("2026-02", 960, 720), 200)
+	priya.call("POST", path, closing("2026-03", 0, 120), 200)
+	w.expect("for hours before March", march(), 1)
+	w.expect("and after February", unsettled("2026-02", "2026-02"), 1)
+	priya.call("POST", "/api/agreements/"+agreement+"/reopen", nil, 204)
+	waived := closing("2026-03", 0, 120)
+	waived["waiveMinutes"], waived["reason"], waived["amountPence"] = 120, "Our mistake", 200_00
+	priya.call("POST", path, waived, 200)
+	w.expect("all of it waived", []any{march(), unsettled("2026-02", "2026-02")}, []any{0, 0})
+	_ = id
 }

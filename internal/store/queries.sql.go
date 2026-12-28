@@ -555,6 +555,21 @@ func (q *Queries) ClientsOfTeam(ctx context.Context, teamID int64) ([]int64, err
 	return items, nil
 }
 
+const closePaymentsNotOpened = `-- name: ClosePaymentsNotOpened :exec
+UPDATE payments SET status = 'closed', finished_at = $1::timestamptz WHERE status = 'creating' AND created_at < $2::timestamptz
+`
+
+type ClosePaymentsNotOpenedParams struct {
+	Now    time.Time
+	Before time.Time
+}
+
+// Nobody was ever given the address of these.
+func (q *Queries) ClosePaymentsNotOpened(ctx context.Context, arg ClosePaymentsNotOpenedParams) error {
+	_, err := q.db.Exec(ctx, closePaymentsNotOpened, arg.Now, arg.Before)
+	return err
+}
+
 const contactSignedIn = `-- name: ContactSignedIn :exec
 UPDATE contacts SET last_sign_in_at = $2 WHERE id = $1
 `
@@ -1536,13 +1551,20 @@ func (q *Queries) FixDiscount(ctx context.Context, arg FixDiscountParams) error 
 	return err
 }
 
-const flagSlowPayments = `-- name: FlagSlowPayments :exec
-UPDATE payments SET problem = 'slow' WHERE status = 'processing' AND problem = '' AND processing_at < $1::timestamptz
+const flagOldPayments = `-- name: FlagOldPayments :exec
+UPDATE payments SET problem = CASE status WHEN 'open' THEN 'unsure' ELSE 'slow' END
+WHERE problem = '' AND (status = 'processing' AND processing_at < $1::timestamptz OR status = 'open' AND expires_at < $2::timestamptz)
 `
 
-// One that has been on its way for too long, whether or not Stripe answers.
-func (q *Queries) FlagSlowPayments(ctx context.Context, before time.Time) error {
-	_, err := q.db.Exec(ctx, flagSlowPayments, before)
+type FlagOldPaymentsParams struct {
+	Slow   time.Time
+	Closed time.Time
+}
+
+// One that has been on its way for too long, or whose page closed long ago,
+// whether or not Stripe answers.
+func (q *Queries) FlagOldPayments(ctx context.Context, arg FlagOldPaymentsParams) error {
+	_, err := q.db.Exec(ctx, flagOldPayments, arg.Slow, arg.Closed)
 	return err
 }
 
@@ -3483,7 +3505,7 @@ func (q *Queries) ListPasskeys(ctx context.Context, userID int64) ([]Passkey, er
 }
 
 const listPaymentProblems = `-- name: ListPaymentProblems :many
-SELECT p.id, p.invoice_id, p.session_id, p.status, p.amount_pence, p.opened_by_name, p.opened_by_email, p.created_at, p.expires_at, p.processing_at, p.finished_at, p.next_check_at, p.checks_failed, p.received, p.currency, p.reference, p.payer_email, p.problem, p.dealt_with_at, p.dealt_with_by, i.number, coalesce(i.buyer_name, '') AS buyer_name FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
+SELECT p.id, p.invoice_id, p.session_id, p.status, p.amount_pence, p.opened_by_name, p.opened_by_email, p.created_at, p.expires_at, p.processing_at, p.finished_at, p.next_check_at, p.checks_failed, p.received, p.currency, p.reference, p.payer_email, p.problem, p.dealt_with_at, p.dealt_with_by, i.number, coalesce(i.buyer_name, '') AS buyer_name, coalesce(i.status, '') AS invoice_status FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
   -- One that failed matters until somebody marks the invoice, or tries again.
   AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (
@@ -3514,6 +3536,7 @@ type ListPaymentProblemsRow struct {
 	DealtWithBy   string
 	Number        *int32
 	BuyerName     string
+	InvoiceStatus string
 }
 
 func (q *Queries) ListPaymentProblems(ctx context.Context) ([]ListPaymentProblemsRow, error) {
@@ -3548,6 +3571,7 @@ func (q *Queries) ListPaymentProblems(ctx context.Context) ([]ListPaymentProblem
 			&i.DealtWithBy,
 			&i.Number,
 			&i.BuyerName,
+			&i.InvoiceStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -4588,6 +4612,31 @@ func (q *Queries) ListUninvoiced(ctx context.Context, after time.Time) ([]ListUn
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnreached = `-- name: ListUnreached :many
+SELECT recipient FROM emails WHERE request_id = $1 AND kind = 'extra-hours' AND status = 'failed' ORDER BY id
+`
+
+// Who should have had a request by email, and did not.
+func (q *Queries) ListUnreached(ctx context.Context, requestID *int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnreached, requestID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var recipient string
+		if err := rows.Scan(&recipient); err != nil {
+			return nil, err
+		}
+		items = append(items, recipient)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -6220,7 +6269,7 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 }
 
 const updateStripeSettings = `-- name: UpdateStripeSettings :exec
-UPDATE stripe_settings SET enabled = $1, api_key = $2, webhook_secret = $3, key_hint = $4, live = $5, heard_at = $6, problem = ''
+UPDATE stripe_settings SET enabled = $1, api_key = $2, webhook_secret = $3, key_hint = $4, live = $5, heard_at = $6, problem = $7
 `
 
 type UpdateStripeSettingsParams struct {
@@ -6230,6 +6279,7 @@ type UpdateStripeSettingsParams struct {
 	KeyHint       string
 	Live          bool
 	HeardAt       *time.Time
+	Problem       string
 }
 
 func (q *Queries) UpdateStripeSettings(ctx context.Context, arg UpdateStripeSettingsParams) error {
@@ -6240,6 +6290,7 @@ func (q *Queries) UpdateStripeSettings(ctx context.Context, arg UpdateStripeSett
 		arg.KeyHint,
 		arg.Live,
 		arg.HeardAt,
+		arg.Problem,
 	)
 	return err
 }

@@ -46,7 +46,8 @@ const gaps = (r: ProfitRow) =>
     r.fixedPence && `${money(r.fixedPence)} fixed price not invoiced yet`,
     r.fixedElsewherePence && `${money(r.fixedElsewherePence)} fixed price invoiced in other months`,
     r.fixedOverlapPence && `${money(r.fixedOverlapPence)} fixed price also worked on in other months`,
-    r.unsettled && `hours over on ${r.unsettled === 1 ? 'an agreement' : `${r.unsettled} agreements`} to be charged later`,
+    r.unsettled && 'hours over that are charged after these months',
+    r.earlier && 'a charge that also covers hours worked before these months',
   ].filter(Boolean)
 const missing = (r: ProfitRow) => [r.uncostedMinutes && `${words(r.uncostedMinutes)} with no cost`, ...gaps(r)].filter(Boolean).join(', ')
 const noCost = computed(() => profit.value?.noCost ?? [])
@@ -76,7 +77,7 @@ const names = computed(() => listed(noCost.value.length > 3 ? [...noCost.value.s
       <StatTile label="Margin" :value="margin(profit.total) || 'Not known'" />
       <StatTile label="Hours" :value="short(profit.total.minutes)" />
     </StatStrip>
-    <p v-if="gaps(profit.total).length" class="px-0.5 text-sm text-muted-foreground">These months are not complete: {{ listed(gaps(profit.total) as string[]) }}.</p>
+    <p v-if="gaps(profit.total).length" class="px-0.5 text-sm text-muted-foreground">Not everything falls in these months: {{ listed(gaps(profit.total) as string[]) }}.</p>
     <div v-if="uncosted" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border bg-muted/50 py-1.5 pr-1.5 pl-3.5 text-sm">
       <p>{{ words(uncosted) }} by {{ names }} {{ uncosted === 60 || uncosted === 1 ? 'has' : 'have' }} no cost, so profit looks higher than it is.</p>
       <Button size="sm" @click="costing = true">Set the cost</Button>

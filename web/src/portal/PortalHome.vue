@@ -64,7 +64,7 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
       </Card>
     </div>
 
-    <PortalAnswers v-if="answered.length" :requests="answered" />
+    <PortalAnswers v-if="answered.length" :requests="answered" :tax="home.taxLabel" />
 
     <section v-if="home.invoices" aria-labelledby="portal-invoices">
       <div class="mt-5 mb-2 flex flex-wrap items-baseline justify-between gap-2">
