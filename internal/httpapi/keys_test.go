@@ -123,6 +123,7 @@ func TestKeysDoOnlyWhatTheyMay(t *testing.T) {
 	w.expect("total", at(both.get("/v1/invoices/"+invoice), "totalPence"), 1000_00)
 	w.expect("invoices", len(at(both.get("/v1/invoices?status=issued&clientId="+client), "invoices").([]any)), 1)
 	both.call("GET", "/v1/invoices?status=late", nil, 422)
+	both.call("GET", "/v1/invoices?clientId=", nil, 400) // it would have been all of them
 	w.expect("agreements", at(both.get("/v1/agreements"), "agreements", 0, "terms", 0, "monthlyFeePence") != nil, true)
 }
 
@@ -205,6 +206,7 @@ func TestChangingClientsWithAKey(t *testing.T) {
 		p.call("PATCH", "/v1/clients/"+client, obj{field: nil}, 400)
 	}
 	p.call("PATCH", "/v1/clients/"+client, obj{"contactEmail": "nobody"}, 422)
+	p.call("PATCH", "/v1/clients/"+client, obj{"name": "a\u0000b"}, 422)
 	added := str(at(p.call("POST", "/v1/clients", obj{"name": "Northfold"}, 200), "id"))
 	p.call("POST", "/v1/clients", obj{"name": "northfold"}, 409)
 	p.call("PATCH", "/v1/clients/"+added, obj{"contactEmail": "thief@example.com"}, 409) // they would get the invoices

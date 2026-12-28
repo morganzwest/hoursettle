@@ -3424,7 +3424,10 @@ func (q *Queries) ListImportedAgreements(ctx context.Context, importID *int64) (
 const listImports = `-- name: ListImports :many
 SELECT i.id, i.kind, i.file, i.added, i.by_name, i.created_at, i.undone_at, (SELECT count(*) FROM time_entries t WHERE t.import_id = i.id) AS remaining,
     EXISTS (SELECT 1 FROM time_entries t JOIN periods p ON p.agreement_id = t.agreement_id AND p.month = t.counts_in WHERE t.import_id = i.id) AS locked
-FROM imports i ORDER BY i.id DESC LIMIT 20
+FROM imports i
+WHERE i.id IN (SELECT n.id FROM imports n ORDER BY n.id DESC LIMIT 20)
+    OR i.kind = 'time' AND i.undone_at IS NULL AND i.created_at > $1::timestamptz
+ORDER BY i.id DESC
 `
 
 type ListImportsRow struct {
@@ -3439,8 +3442,8 @@ type ListImportsRow struct {
 	Locked    bool
 }
 
-func (q *Queries) ListImports(ctx context.Context) ([]ListImportsRow, error) {
-	rows, err := q.db.Query(ctx, listImports)
+func (q *Queries) ListImports(ctx context.Context, since time.Time) ([]ListImportsRow, error) {
+	rows, err := q.db.Query(ctx, listImports, since)
 	if err != nil {
 		return nil, err
 	}
@@ -3854,7 +3857,7 @@ func (q *Queries) ListNotInBook(ctx context.Context, bookID int64) ([]int64, err
 
 const listOldBooks = `-- name: ListOldBooks :many
 SELECT k.name, k.provider FROM book_invoices b JOIN books k ON k.id = b.book_id
-WHERE b.invoice_id = $1 AND b.state IN ('sending', 'sent') AND b.book_id IS DISTINCT FROM (SELECT a.book_id FROM accounting a) ORDER BY k.id
+WHERE b.invoice_id = $1 AND b.state IN ('sending', 'sent') AND b.seen <> 'void' AND b.book_id IS DISTINCT FROM (SELECT a.book_id FROM accounting a) ORDER BY k.id
 `
 
 type ListOldBooksRow struct {
@@ -5438,6 +5441,21 @@ func (q *Queries) LogoVersion(ctx context.Context) (string, error) {
 	var version string
 	err := row.Scan(&version)
 	return version, err
+}
+
+const lookForVoided = `-- name: LookForVoided :exec
+UPDATE book_invoices SET state = 'sending', problem = '', remedy = '', next_at = $2
+WHERE invoice_id = $1 AND state IN ('waiting', 'stopped') AND asked_at IS NOT NULL
+`
+
+type LookForVoidedParams struct {
+	InvoiceID int64
+	NextAt    time.Time
+}
+
+func (q *Queries) LookForVoided(ctx context.Context, arg LookForVoidedParams) error {
+	_, err := q.db.Exec(ctx, lookForVoided, arg.InvoiceID, arg.NextAt)
+	return err
 }
 
 const moveAddedLines = `-- name: MoveAddedLines :exec

@@ -977,7 +977,10 @@ SELECT * FROM imports WHERE id = $1 FOR UPDATE;
 -- name: ListImports :many
 SELECT i.*, (SELECT count(*) FROM time_entries t WHERE t.import_id = i.id) AS remaining,
     EXISTS (SELECT 1 FROM time_entries t JOIN periods p ON p.agreement_id = t.agreement_id AND p.month = t.counts_in WHERE t.import_id = i.id) AS locked
-FROM imports i ORDER BY i.id DESC LIMIT 20;
+FROM imports i
+WHERE i.id IN (SELECT n.id FROM imports n ORDER BY n.id DESC LIMIT 20)
+    OR i.kind = 'time' AND i.undone_at IS NULL AND i.created_at > sqlc.arg(since)::timestamptz
+ORDER BY i.id DESC;
 
 -- name: LockAgreements :many
 SELECT id FROM agreements WHERE id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY id FOR UPDATE;
@@ -1223,6 +1226,10 @@ SELECT * FROM book_invoices WHERE book_id = $1 AND invoice_id = $2;
 -- name: LockBookInvoice :one
 SELECT * FROM book_invoices WHERE book_id = $1 AND invoice_id = $2 FOR UPDATE;
 
+-- name: LookForVoided :exec
+UPDATE book_invoices SET state = 'sending', problem = '', remedy = '', next_at = $2
+WHERE invoice_id = $1 AND state IN ('waiting', 'stopped') AND asked_at IS NOT NULL;
+
 -- name: DropBookInvoice :exec
 DELETE FROM book_invoices WHERE invoice_id = $1 AND state IN ('waiting', 'stopped');
 
@@ -1276,7 +1283,7 @@ SELECT EXISTS (
 -- An invoice in accounts that are no longer connected.
 -- name: ListOldBooks :many
 SELECT k.name, k.provider FROM book_invoices b JOIN books k ON k.id = b.book_id
-WHERE b.invoice_id = $1 AND b.state IN ('sending', 'sent') AND b.book_id IS DISTINCT FROM (SELECT a.book_id FROM accounting a) ORDER BY k.id;
+WHERE b.invoice_id = $1 AND b.state IN ('sending', 'sent') AND b.seen <> 'void' AND b.book_id IS DISTINCT FROM (SELECT a.book_id FROM accounting a) ORDER BY k.id;
 
 -- name: ListInvoiceTaxRates :many
 SELECT DISTINCT i.tax_rate_bp FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id WHERE b.book_id = $1 AND b.state = 'stopped' ORDER BY 1;

@@ -230,7 +230,7 @@ func TestImportTimeAsOthersWriteIt(t *testing.T) {
 		"02/03/2026,Priya,Harbour,Website,1,,Design,Call, with Ana,No\n"
 	preview := priya.upload("time", file, "", 200)
 	w.expect("problems", problems(preview), []string{"Line 5: Hours says 1.5 and Minutes says 20, which do not agree. Leave one of them empty.",
-		"Line 6: There are more columns here than headings. Put quotation marks around text with commas in it."})
+		"Line 6: There is something in a column without a heading. Put quotation marks around text with commas in it, or give the column a heading."})
 	w.expect("minutes", at(preview, "minutes"), 275)
 	w.expect("said", at(preview, "rows", 0, "note"), "Hours and Minutes added together")
 	w.expect("a task", at(preview, "rows", 0, "cells", 5), "Design")
@@ -241,16 +241,32 @@ func TestImportTimeAsOthersWriteIt(t *testing.T) {
 	priya.saveFile("time", file, "")
 	w.expect("again", counts(priya.upload("time", file, "", 200)), "0 3 0")
 
+	// Empty headings at the end hide nothing.
+	w.expect("empty headings", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Notes,,\n02/03/2026,Priya,Harbour,Website,1,5,Call,\n", "", 200)), []string{
+		"Line 2: There is something in a column without a heading. Put quotation marks around text with commas in it, or give the column a heading.",
+	})
+	// Time may be when it started.
+	preview = priya.upload("time", "Date,Time,Duration,Person,Client,Project,Notes,Billable\n02/03/2026,09:30,1:00,Priya,Harbour,Website,x,No\n", "", 200)
+	w.expect("how long", []any{at(preview, "minutes"), at(preview, "unused", 0)}, []any{60, "Time"})
+	// Somebody who has been invited keeps their invitation.
+	w.expect("counts", counts(preview), "1 0 0")
+	priya.call("POST", "/api/invites", obj{"email": "tom@example.com", "role": "member"}, 200)
+	preview = priya.upload("time", "Date,Person,Client,Project,Hours,Notes,Billable\n02/03/2026,Tom@example.com,Harbour,Website,1,x,No\n", "addPeople=true", 200)
+	w.expect("invited", []any{at(preview, "canAdd"), problems(preview)}, []any{0, []string{
+		"Line 2: Tom@example.com has been invited, but has not joined yet. Import their time once they have, or cancel the invitation."}})
+
 	// A project without an agreement says what to do.
 	w.expect("not billed", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Notes,Billable\n02/03/2026,Priya,Harbour,Website,1,x,Yes\n", "", 200)), []string{
 		"Line 2: Website is not billed under an agreement. Choose one for it in Projects first, if this time is to be billed.",
 	})
 	for kind, text := range map[string]string{
-		"time":     "Date,Person,Client,Project,Hours,Notes\n02/03/2026,Priya,Harbour,Website,1,\"Urgent\" fix\n02/03/2026,Priya,Harbour,Website,2,\"Other\"\n",
-		"clients":  "Date,Client,Project,Hours\n02/03/2026,Harbour,Website,1\n",
-		"projects": "Name" + strings.Repeat(",", 300) + "\nA\n",
+		"time":      "Date,Person,Client,Project,Hours,Notes\n02/03/2026,Priya,Harbour,Website,1,\"Urgent\" fix\n02/03/2026,Priya,Harbour,Website,2,\"Other\"\n",
+		"clients":   "Date,Client,Project,Hours\n02/03/2026,Harbour,Website,1\n",
+		"projects":  "Name,Contact,Email\nHarbour Hotels,Ruth,ruth@harbour.example\n",
+		"clients ":  "Client,Name,Members\nHarbour,Website,Sam\n",
+		"projects ": "Name" + strings.Repeat(",", 300) + "\nA\n",
 	} {
-		priya.upload(kind, text, "", 422)
+		priya.upload(strings.TrimSpace(kind), text, "", 422)
 	}
 }
 

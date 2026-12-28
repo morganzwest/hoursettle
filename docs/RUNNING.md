@@ -89,6 +89,8 @@ This **replaces everything** in Hoursettle with the backup.
 
 **If it uses Xero, QuickBooks or webhooks, add `HOURSETTLE_CONNECTIONS=off` too.** The backup does not know which invoices were sent since. After restoring, look for invoices in the accounts with numbers from after the backup, and set a higher next number under **Company**. Then remove the line and run `docker compose up -d` again. An invoice that is in the accounts already is found by its number, not sent twice. If Xero or QuickBooks says it is signed out, connect it again. For a copy, always keep it `off`: a copy that connects signs out the original.
 
+A restored backup also brings back API keys that were deleted since. Delete them again under **Connections**, **API keys**.
+
 ```sh
 docker compose stop app
 docker compose exec -T db dropdb -U hoursettle --maintenance-db=postgres hoursettle

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -69,6 +70,10 @@ func (s *server) imports(w http.ResponseWriter, r *http.Request) {
 // readImport reads a file and what to do with it. The file is the whole body,
 // so that nothing about it has to be escaped.
 func (s *server) readImport(w http.ResponseWriter, r *http.Request) (app.ImportPreview, error, bool) {
+	// A large file takes longer than anything else that is sent here.
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
+		s.log.Warn("no more time for a file", "error", err)
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, app.MostImported))
 	if _, big := errors.AsType[*http.MaxBytesError](err); big {
 		writeError(w, http.StatusRequestEntityTooLarge, "That file is larger than 5 MB. Split it into several.")

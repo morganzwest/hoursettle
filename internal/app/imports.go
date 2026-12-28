@@ -151,7 +151,7 @@ var importColumns = map[string][]struct {
 		{"email", []string{"Email", "Email address", "User email"}, false},
 		{"client", []string{"Client", "Client name", "Customer", "Company"}, false},
 		{"project", []string{"Project", "Project name"}, true},
-		{"hours", []string{"Hours", "Time", "Duration", "Duration (h)", "Duration (decimal)", "Time (h)", "Time (decimal)", "Hours worked"}, false},
+		{"hours", []string{"Hours", "Hours worked", "Duration (decimal)", "Duration (h)", "Duration", "Time (decimal)", "Time (h)", "Time"}, false},
 		{"minutes", []string{"Minutes", "Mins"}, false},
 		{"description", []string{"Description", "Notes", "Note", "Details", "What", "Work done"}, false},
 		{"task", []string{"Task", "Task name", "Activity"}, false}, // for lines without a description
@@ -231,6 +231,12 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 	} else if kind == ImportClients && has("project", "project name") {
 		return nil, nil, invalid("This looks like a file of projects. Choose Projects first.")
 	}
+	clients := has("client", "client name", "customer", "company", "company name")
+	if kind == ImportClients && clients && has("name") {
+		return nil, nil, invalid("This file has two names on each line. If Name is a person, call that column Contact. If it is a project, choose Projects first.")
+	} else if kind == ImportProjects && !clients && !has("project", "project name") && has("contact", "contact name", "email", "contact email", "address") {
+		return nil, nil, invalid("This looks like a file of clients. Choose Clients first.")
+	}
 	used := map[int]bool{}
 	for _, c := range columns {
 		// The best name first, so that "Name" is only used if nothing fits better.
@@ -256,9 +262,13 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 	}
 	rows := table.Rows[:0]
 	for _, row := range table.Rows {
-		if n := len(table.Headings); len(row.Cells) > n && slices.ContainsFunc(row.Cells[n:], func(s string) bool { return s != "" }) {
-			// Something has been cut in two, so none of it can be relied on.
-			r.wrong(row.Line, invalid("There are more columns here than headings. Put quotation marks around text with commas in it."))
+		// If something has been cut in two, none of the line can be relied on.
+		stray := false
+		for i, cell := range row.Cells {
+			stray = stray || cell != "" && (i >= len(table.Headings) || table.Headings[i] == "")
+		}
+		if stray {
+			r.wrong(row.Line, invalid("There is something in a column without a heading. Put quotation marks around text with commas in it, or give the column a heading."))
 			continue
 		}
 		rows = append(rows, row)
@@ -713,6 +723,14 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 	if err != nil {
 		return nil, err
 	}
+	invites, err := q.ListInvites(ctx, a.now())
+	if err != nil {
+		return nil, err
+	}
+	invited := map[string]bool{}
+	for _, i := range invites {
+		invited[strings.ToLower(i.Email)] = true
+	}
 	r.out.Columns = []string{"Day", "Person", "Client", "Project", "Time", "Description", "Billable"}
 
 	var lines []*lineOfTime
@@ -721,7 +739,10 @@ func (a *App) planTime(ctx context.Context, q *store.Queries, r *reading, rows [
 	missingClients, missingProjects, missingPeople := map[string]string{}, map[string][2]string{}, map[string]bool{}
 	for _, row := range rows {
 		l, err := a.readTime(r, d, row)
-		if who, ok := errors.AsType[*stranger](err); ok {
+		if who, ok := errors.AsType[*stranger](err); ok && invited[strings.ToLower(who.email)] {
+			// An account would break their invitation.
+			err = invalid("%s has been invited, but has not joined yet. Import their time once they have, or cancel the invitation.", who.email)
+		} else if ok {
 			if who.email != "" {
 				missingPeople[strings.ToLower(who.email)] = true
 			}
@@ -1128,7 +1149,7 @@ func (a *App) saveTime(ctx context.Context, q *store.Queries, id int64, joining 
 
 // Imports lists the latest files.
 func (a *App) Imports(ctx context.Context) ([]ImportRecord, error) {
-	rows, err := a.q.ListImports(ctx)
+	rows, err := a.q.ListImports(ctx, a.now().AddDate(0, -3, 0))
 	out := []ImportRecord{}
 	for _, r := range rows {
 		i := ImportRecord{ID: r.ID, Kind: r.Kind, File: r.File, Added: r.Added, By: r.ByName, At: r.CreatedAt, UndoneAt: r.UndoneAt, Locked: r.Locked}
@@ -1144,6 +1165,10 @@ func (a *App) Imports(ctx context.Context) ([]ImportRecord, error) {
 // closed month.
 func (a *App) UndoImport(ctx context.Context, id int64) error {
 	return busy(a.tx(ctx, func(q *store.Queries) error {
+		// Nothing is imported meanwhile that would count on this being there.
+		if err := q.LockImports(ctx); err != nil {
+			return err
+		}
 		i, err := q.LockImport(ctx, id)
 		if err != nil {
 			return missing(err, "import")

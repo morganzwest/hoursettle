@@ -23,7 +23,7 @@ test('a line on a phone', () => {
 suite('an invoice in the accounts', () => {
   const now = new Date(2026, 2, 5, 12)
   const book = (b: Partial<InvoiceBook>): InvoiceBook => ({
-    bookId: 1, service: 'Xero', name: 'Ridgeline', state: 'sent', problem: '', remedy: '', contact: '', contactId: '', canSend: false, signedOut: false, seen: 'unpaid',
+    bookId: 1, service: 'Xero', name: 'Ridgeline', state: 'sent', problem: '', remedy: '', contact: '', contactId: '', canSend: false, signedOut: false, off: false, seen: 'unpaid',
     seenAt: new Date(2026, 2, 5, 10, 42).toISOString(), totalPence: 120000, paidPence: 0, differs: false, waits: false, old: [], ...b,
   })
   const say = (status: 'draft' | 'issued' | 'paid' | 'void', b: Partial<InvoiceBook>) => {

@@ -110,6 +110,10 @@ func onlyFilters(w http.ResponseWriter, r *http.Request, names ...string) bool {
 			writeError(w, http.StatusBadRequest, message)
 			return false
 		}
+		if r.URL.Query().Get(name) == "" {
+			writeError(w, http.StatusBadRequest, "Give "+name+" a value, or leave it out.")
+			return false
+		}
 	}
 	return true
 }

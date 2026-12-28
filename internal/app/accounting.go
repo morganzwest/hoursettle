@@ -752,6 +752,7 @@ type InvoiceBook struct {
 	ContactID string        `json:"contactId"`
 	CanSend   bool          `json:"canSend"`
 	SignedOut bool          `json:"signedOut"`
+	Off       bool          `json:"off"`  // HOURSETTLE_CONNECTIONS is
 	Seen      string        `json:"seen"` // unpaid, paid or void
 	SeenAt    *time.Time    `json:"seenAt"`
 	Total     billing.Pence `json:"totalPence"`
@@ -791,7 +792,7 @@ func (a *App) InvoiceBook(ctx context.Context, id int64) (InvoiceBook, error) {
 	if err != nil {
 		return out, err
 	}
-	out.BookID, out.Service, out.Name, out.SignedOut = book.ID, books.Name(r.Provider), book.Name, r.SignedOut
+	out.BookID, out.Service, out.Name, out.SignedOut, out.Off = book.ID, books.Name(r.Provider), book.Name, r.SignedOut, a.connectionsOff
 	if c, err := a.q.GetBookContact(ctx, store.GetBookContactParams{BookID: book.ID, ClientID: inv.ClientID}); err == nil {
 		out.Contact, out.ContactID = c.Name, c.RemoteID
 	} else if !noRows(err) {

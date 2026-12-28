@@ -43,9 +43,8 @@ const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] :
 /** What else voiding it does. */
 const voidThere = computed(() => {
   const b = data.value?.book
-  if (booked.value) return `It is voided in ${b!.service} too. `
-  if (b?.old.length) return `It stays in ${listed(b.old.map((o) => o.service))}, which is no longer connected. Void it there yourself. `
-  return ''
+  const there = !booked.value ? '' : b!.off ? `It stays in ${b!.service}, as connections are turned off on the server. Void it there yourself. ` : `It is voided in ${b!.service} too. `
+  return there + (b?.old.length ? `It stays in ${listed(b.old.map((o) => `${o.service} for ${o.name}`))}, which is no longer connected. Void it there yourself. ` : '')
 })
 
 const { busy, error, run } = useAction()

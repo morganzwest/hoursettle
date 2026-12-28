@@ -41,7 +41,7 @@ const check = () => act(() => api.post('/books/check'))
         </template>
         <Button v-else-if="book.state === 'stopped' || !book.state" variant="outline" size="sm" :aria-disabled="busy" @click="send()">{{ book.state ? 'Try again' : `Send to ${book.service}` }}</Button>
       </div>
-      <Button v-else-if="book.state === 'sent' && book.seen !== 'void' && !book.signedOut" variant="outline" size="sm" :aria-disabled="busy" @click="check">{{ busy ? 'Checking' : 'Check now' }}</Button>
+      <Button v-else-if="book.state === 'sent' && book.seen !== 'void' && !book.signedOut && !book.off" variant="outline" size="sm" :aria-disabled="busy" @click="check">{{ busy ? 'Checking' : 'Check now' }}</Button>
     </div>
     <div v-if="contact" class="flex flex-wrap items-center gap-x-2 text-muted-foreground">
       <p class="min-w-0 wrap-anywhere">{{ invoice.status === 'draft' || invoice.status === 'void' ? `Invoices to ${invoice.buyerName} go to ${contact} in ${book.service}.` : book.state === 'stopped' ? `It is for ${contact} there.` : `The contact there is ${contact}.` }}</p>

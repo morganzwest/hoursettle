@@ -781,6 +781,8 @@ export interface InvoiceBook {
   contactId: string
   canSend: boolean
   signedOut: boolean
+  /** Connections are turned off on the server. */
+  off: boolean
   seen: '' | 'unpaid' | 'paid' | 'void'
   seenAt: string | null
   totalPence: number

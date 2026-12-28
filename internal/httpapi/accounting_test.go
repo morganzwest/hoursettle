@@ -741,6 +741,61 @@ func TestVoidOnlyHere(t *testing.T) {
 	})
 }
 
+// An invoice that was asked for is not lost track of, whatever happens before
+// anybody finds out what came of it.
+func TestAskedForAndNotHeardOf(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		o.there.AddContact("Harbour", "")
+		o.ready()
+		client, first := o.priya.issued(obj{"name": "Harbour"})
+		o.there.Fail(bookstest.Lost)
+		o.work()
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Due = "2026-06-30" }) // corrected there
+		o.later(2 * time.Minute)
+		o.state("found, with another date", first, "issued sent unpaid")
+
+		// Its contact there and its total are not what they were, so it is taken
+		// for another. After it is voided, it is looked for once more.
+		o.there.Fail(bookstest.Lost)
+		second := o.issuedAgain(client)
+		o.work()
+		other := o.there.AddContact("Someone else", "")
+		var was bookstest.Invoice
+		o.there.Change("0002", func(i *bookstest.Invoice) { was = *i; i.Contact, i.Total = other, 5 })
+		o.later(2 * time.Minute)
+		o.state("another", second, "issued stopped ")
+		o.there.Change("0002", func(i *bookstest.Invoice) { *i = was })
+		o.mark(second, "void", 204)
+		o.later(time.Minute)
+		o.state("still there", second, "void sent unpaid")
+		o.expect("listed", at(o.priya.get("/api/books"), "books", "items", 0, "problem"), "It is void here, but still in "+o.name+". Void it there too.")
+		o.expect("there", len(o.there.Invoices()), 2)
+	})
+}
+
+// Settings that are changed while invoices are going out count for the rest.
+func TestSettingsChangedMeanwhile(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		o.there.AddContact("Harbour", "")
+		o.ready()
+		client, first := o.priya.issued(obj{"name": "Harbour"})
+		o.taxed(500)
+		second := o.issuedAgain(client)
+		o.taxed(2000)
+		settings := obj{"account": at(o.priya.get("/api/accounting/choices"), "accounts", 0, "code"), "taxes": obj{"2000": o.tax(2000)}, "send": true}
+		o.work()
+		o.state("goes", first, "issued sent unpaid")
+		o.state("no rate for it", second, "issued stopped ")
+		third := o.issuedAgain(client)
+		settings["taxes"] = obj{"2000": o.tax(2000), "500": o.tax(500)}
+		o.priya.login("priya@example.com", 200)
+		o.there.Meanwhile(bookstest.Creating, func() { o.priya.call("PUT", "/api/accounting/settings", settings, 204) })
+		o.work()
+		o.state("goes", third, "issued sent unpaid")
+		o.state("goes with the new rate", second, "issued sent unpaid")
+	})
+}
+
 func TestChangesMeanwhile(t *testing.T) {
 	eachService(t, "2026-04-02", func(o *office) {
 		o.ready()

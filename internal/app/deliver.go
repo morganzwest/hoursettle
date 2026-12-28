@@ -208,6 +208,16 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 	} else if !fit {
 		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "cancelled"})
 	}
+	if e.Kind == mailReminder {
+		// It may have been paid in the accounts.
+		if wait, err := a.reminderWaits(ctx, a.q, *e.InvoiceID); err != nil {
+			return err
+		} else if wait {
+			return a.q.PostponeEmail(ctx, store.PostponeEmailParams{
+				ID: e.ID, Attempts: e.Attempts, NextAt: a.now().Add(15 * time.Minute), Problem: "It waits until the accounts have been checked for payments.",
+			})
+		}
+	}
 	if e.Kind == mailReminder && !a.reminderHours() {
 		open := a.nextReminderDay().Time()
 		at := time.Date(open.Year(), open.Month(), open.Day(), remindersOpen, 0, 0, 0, a.now().Location())
@@ -303,9 +313,6 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	}
 	if e.Kind != mailReminder {
 		return inv.Status == Issued || inv.Status == Paid, nil
-	}
-	if wait, err := a.reminderWaits(ctx, a.q, inv.ID); err != nil || wait {
-		return false, err
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)
 	return s.Reminders && inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err

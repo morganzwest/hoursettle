@@ -191,6 +191,9 @@ func text(value *string, what string, limit int) error {
 
 func optional(value *string, what string, limit int) error {
 	*value = strings.TrimSpace(*value)
+	if strings.ContainsRune(*value, 0) {
+		return invalid("There is a character in %s that cannot be saved.", what)
+	}
 	if utf8.RuneCountInString(*value) > limit {
 		return invalid("Shorten %s to %d characters or fewer.", what, limit)
 	}

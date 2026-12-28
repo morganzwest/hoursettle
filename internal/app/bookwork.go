@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -387,22 +388,32 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 	if err != nil {
 		return err
 	}
-	if inv.Status != Issued && inv.Status != Paid || full.Total <= 0 {
-		if item.State == bookSending && full.IssuedOn != nil && full.DueOn != nil {
-			// It was voided here while nothing was connected. If it is there, that
-			// has to be said.
-			asked := books.Invoice{Number: invoiceNumber(*inv.Number), Contact: item.AskedContact, Issued: *full.IssuedOn, Due: *full.DueOn}
-			if done, err := l.find(ctx, item, asked, full.Total, move); err != nil {
-				return later(err)
-			} else if since := a.now().Sub(*item.AskedAt); !done && since < bookSettles {
-				return l.lookAgain(since, move)
-			} else if !done {
-				if err := move(bookStopped, "", "", 0); err != nil {
-					return err
-				}
+	gone := inv.Status != Issued && inv.Status != Paid || full.Total <= 0
+	if item.AskedAt != nil && full.IssuedOn != nil && full.DueOn != nil {
+		// Whatever else has changed since, find out what came of asking first.
+		asked := books.Invoice{Number: invoiceNumber(*inv.Number), Contact: item.AskedContact, Issued: *full.IssuedOn, Due: *full.DueOn}
+		if done, err := l.find(ctx, item, asked, full.Total, move); err != nil {
+			return later(err)
+		} else if done && !gone {
+			return nil
+		} else if since := a.now().Sub(*item.AskedAt); !done && since < bookSettles {
+			// Look again after twice as long, until it has had its chance.
+			return move(bookSending, l.name()+" has not said whether it has this. Hoursettle is looking for it.", "", min(max(since, time.Minute), bookSettles-since))
+		} else if !done {
+			item.State, item.AskedAt, item.AskedContact = bookWaiting, nil, "" // it never arrived
+		}
+	}
+	if gone {
+		if item.AskedAt == nil {
+			if err := move(bookWaiting, "", "", 0); err != nil {
+				return err
 			}
 		}
-		return a.q.DropBookInvoice(ctx, item.InvoiceID)
+		return a.q.DropBookInvoice(ctx, item.InvoiceID) // unless it is there
+	}
+	// The settings may have been changed since the last one went.
+	if l.book, err = a.q.GetBook(ctx, l.book.ID); err != nil {
+		return err
 	}
 	if l.book.Account == "" {
 		return move(bookStopped, "An admin has to choose where sales go in "+l.name()+".", "", 0)
@@ -441,21 +452,19 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 	} else if done {
 		return nil
 	}
-	if item.State == bookSending {
-		if since := a.now().Sub(*item.AskedAt); since < bookSettles {
-			return l.lookAgain(since, move)
-		}
-	}
-
 	// Say that it is about to be asked for, so that if nothing more is heard,
 	// it is looked for and not sent again. From here it cannot be voided.
-	went := false
+	went, changed := false, false
 	err = a.tx(ctx, func(q *store.Queries) error {
 		inv, err := q.LockInvoice(ctx, item.InvoiceID)
 		if err != nil || inv.Status != Issued && inv.Status != Paid {
 			return err // it is dropped by whoever voided it
 		}
 		if r, err := q.ShareAccounting(ctx); err != nil || r.Connection != l.row.Connection {
+			return err
+		}
+		book, err := q.GetBook(ctx, l.book.ID)
+		if changed = err == nil && (book.Account != l.book.Account || !bytes.Equal(book.Taxes, l.book.Taxes)); err != nil || changed {
 			return err
 		}
 		item.AskedAt, item.AskedContact = new(a.now()), contact
@@ -465,6 +474,9 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 		went = n == 1
 		return err
 	})
+	if changed {
+		return move(item.State, "", "", 0) // to begin again with the new settings
+	}
 	if err != nil || !went {
 		return err
 	}
@@ -495,12 +507,6 @@ func (l *link) send(ctx context.Context, item store.BookInvoice) error {
 		return err
 	}
 	return later(err)
-}
-
-// lookAgain has an invoice that was asked for looked for again, after twice as
-// long, until it has had its chance.
-func (l *link) lookAgain(since time.Duration, move func(state, problem, remedy string, wait time.Duration) error) error {
-	return move(bookSending, l.name()+" has not said whether it has this. Hoursettle is looking for it.", "", min(max(since, time.Minute), bookSettles-since))
 }
 
 const numberAdvice = "Void this one and issue it again with a higher number, or change the number there."
@@ -571,10 +577,14 @@ func (l *link) find(ctx context.Context, item store.BookInvoice, want books.Invo
 		contact = item.AskedContact // somebody may have chosen another since
 	}
 	for _, r := range found {
-		same := r.Status != books.Draft && r.Contact.ID == contact && r.Issued == want.Issued && r.Due == want.Due && r.Currency == "GBP"
-		// One that was asked for from here is this one, even if the service
-		// worked out another total. The page says so.
-		if same && (r.Total == total || item.AskedAt != nil) {
+		same := r.Contact.ID == contact && r.Issued == want.Issued && r.Due == want.Due && r.Total == total
+		if item.AskedAt != nil {
+			// The number was free when it was asked for from here, so this is that
+			// one, even if the service worked out another total or somebody there
+			// has corrected it since. The page says if the total differs.
+			same = r.Contact.ID == contact || r.Total == total
+		}
+		if same && r.Status != books.Draft && r.Currency == "GBP" {
 			return true, l.arrived(ctx, item, r, total)
 		}
 	}
@@ -665,6 +675,10 @@ func (a *App) noteVoided(ctx context.Context, q *store.Queries, inv store.Invoic
 				return err
 			}
 		}
+	}
+	// One that was asked for may be there after all. That is found out first.
+	if err := q.LookForVoided(ctx, store.LookForVoidedParams{InvoiceID: inv.ID, NextAt: a.now()}); err != nil {
+		return err
 	}
 	return q.DropBookInvoice(ctx, inv.ID)
 }
