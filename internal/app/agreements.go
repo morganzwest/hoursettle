@@ -406,7 +406,7 @@ func stillElsewhere(ctx context.Context, q *store.Queries, in AgreementInput, en
 	if err != nil {
 		return nil, missing(err, "agreement")
 	}
-	if m := monthPtr(old.Agreement.InvoicedFrom); m != nil && (end == nil || *m != end.In().Add(1)) && hasMonths(in.Kind) && (in.InvoicedFrom == nil || m.After(*in.InvoicedFrom)) {
+	if m := monthPtr(old.Agreement.InvoicedFrom); m != nil && (end == nil || !end.Before(in.Start) || *m != end.In().Add(1)) && hasMonths(in.Kind) && (in.InvoicedFrom == nil || m.After(*in.InvoicedFrom)) {
 		in.InvoicedFrom = m
 	}
 	m, err := invoicedFrom(in.InvoicedFrom, in.Start)
@@ -452,9 +452,9 @@ func (a *App) endForNext(ctx context.Context, q *store.Queries, id int64, next A
 		return l.row.EndDate, nil // it ends by then anyway
 	}
 	was := l.row.EndDate
-	if hasMonths(l.row.Kind) && hasMonths(next.Kind) && next.End == nil && l.lastClosed == nil {
+	if hasMonths(l.row.Kind) && hasMonths(next.Kind) && l.lastClosed == nil {
 		// Time that was imported as already billed goes along with its project.
-		if n, err := q.FreeBilledTime(ctx, store.FreeBilledTimeParams{AgreementID: id, LastDay: last.Time()}); err != nil {
+		if n, err := q.FreeBilledTime(ctx, store.FreeBilledTimeParams{AgreementID: id, LastDay: last.Time(), NextLast: timePtr(next.End)}); err != nil {
 			return nil, err
 		} else if n > 0 {
 			if l, err = loadLedger(ctx, q, id); err != nil {

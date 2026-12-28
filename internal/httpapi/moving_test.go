@@ -427,6 +427,12 @@ func TestReplacingFromBeforeOldTime(t *testing.T) {
 	w.expect("not by itself", at(refused, "error"), "Time has been logged up to 2 October 2026. Move it, or choose a later date.")
 	b := m.agreement("B", obj{"start": "2026-10-01", "invoicedFrom": nil, "replaces": json.RawMessage(a)})
 	w.expect("each has its days", []any{m.used(a), m.used(b)}, []any{840, 840})
+	priya.call("DELETE", "/api/agreements/"+b, nil, 204)
+	w.expect("back again", m.used(a), 1680)
+	short := obj{"clientId": json.RawMessage(m.client), "name": "B", "kind": "monthly", "start": "2026-10-01", "end": "2026-10-01", "replaces": json.RawMessage(a), "billOverage": true, "terms": obj{"monthlyFeePence": 1000_00, "allowanceMinutes": 600, "overageRatePence": 100_00}}
+	priya.call("POST", "/api/agreements", short, 409) // the second of October would be under neither
+	b = m.agreement("B", obj{"start": "2026-10-01", "end": "2027-09-30", "invoicedFrom": nil, "replaces": json.RawMessage(a)})
+	w.expect("one for a year", []any{m.used(a), m.used(b)}, []any{840, 840})
 	c := m.agreement("C", obj{"start": "2026-11-01", "invoicedFrom": nil, "replaces": json.RawMessage(b)})
 	w.expect("all three", []any{m.used(a), m.used(b), m.used(c)}, []any{840, 840, 0})
 }
@@ -454,6 +460,11 @@ func TestReplacingOneThatEndedPartwayThroughAMonth(t *testing.T) {
 	a := m.agreement("A", obj{"end": "2026-09-15", "invoicedFrom": "2026-10"})
 	b := m.agreement("B", obj{"start": "2026-09-16", "invoicedFrom": nil, "replaces": json.RawMessage(a)})
 	w.expect("from its start", at(priya.get("/api/agreements/"+b), "invoicedFrom"), nil)
+
+	// If the new one cuts it short, the months it had left were invoiced too.
+	c := m.agreement("C", obj{"end": "2026-12-31", "invoicedFrom": "2027-01"})
+	d := m.agreement("D", obj{"start": "2026-11-01", "invoicedFrom": nil, "replaces": json.RawMessage(c)})
+	w.expect("not again", at(priya.get("/api/agreements/"+d), "invoicedFrom"), "2027-01")
 }
 
 // Whatever the order, hours that were already billed count if their project's
@@ -490,6 +501,12 @@ SELECT (SELECT count(*) FROM time_entries t JOIN chain c ON c.project = t.projec
 			}
 			return status < 300
 		}
+		lastID := func() (id string) {
+			if err := w.pool.QueryRow(t.Context(), "SELECT max(id)::text FROM agreements").Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
 		month := func(from, to int) string { return fmt.Sprintf("2026-%02d", from+r.IntN(to-from+1)) }
 		for step := range 40 {
 			ids := []string{}
@@ -513,14 +530,32 @@ SELECT (SELECT count(*) FROM time_entries t JOIN chain c ON c.project = t.projec
 				if r.IntN(3) > 0 {
 					in["invoicedFrom"] = month(8, 12)
 				}
+				if r.IntN(3) == 0 {
+					in["end"] = month(10, 11) + "-30"
+				}
 				if step > 1 && r.IntN(2) == 0 {
 					in["replaces"] = json.RawMessage(a)
 				}
-				do("POST", "/api/agreements", in)
+				var before any
+				if in["replaces"] != nil && a != "0" {
+					before = priya.get("/api/agreements/" + a)
+				}
+				if !do("POST", "/api/agreements", in) || before == nil || at(before, "invoicedFrom") == nil {
+					break
+				}
+				// The last day of the old one that was invoiced elsewhere.
+				first, _ := time.Parse("2006-01", at(before, "invoicedFrom").(string))
+				last := first.AddDate(0, 0, -1).Format(time.DateOnly)
+				if end := at(before, "end"); end != nil {
+					last = min(last, end.(string))
+				}
+				if now := at(priya.get("/api/agreements/"+lastID()), "invoicedFrom"); last >= in["start"].(string) && (now == nil || now.(string) <= last[:7]) {
+					t.Fatalf("seed %d: invoiced again from %v, after %s\n%s", seed, now, last, strings.Join(log, "\n"))
+				}
 			case n < 10:
 				do("PUT", "/api/projects/"+m.project, obj{"name": "Website", "clientId": json.RawMessage(m.client), "agreementId": json.RawMessage(a), "active": true, "memberIds": []int{}})
 			case n < 13:
-				do("PUT", "/api/agreements/"+a+"/invoiced-from", obj{"month": month(7, 12)})
+				do("PUT", "/api/agreements/"+a+"/invoiced-from", obj{"month": month(7, 12)}) // which can be all of it
 			case n < 15:
 				do("DELETE", "/api/agreements/"+a, obj{})
 			case n < 16:

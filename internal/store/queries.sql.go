@@ -2557,18 +2557,19 @@ func (q *Queries) ForgetWaiver(ctx context.Context, arg ForgetWaiverParams) erro
 
 const freeBilledTime = `-- name: FreeBilledTime :execrows
 UPDATE time_entries t SET agreement_id = NULL, counts_in = date_trunc('month', t.worked_on)::date
-WHERE t.billed_before AND t.agreement_id = $1::bigint AND t.worked_on > $2::date
+WHERE t.billed_before AND t.agreement_id = $1::bigint AND t.worked_on > $2::date AND t.worked_on <= coalesce($3::date, 'infinity')
   AND t.project_id IN (SELECT p.id FROM projects p WHERE p.agreement_id = $1::bigint)
 `
 
 type FreeBilledTimeParams struct {
 	AgreementID int64
 	LastDay     time.Time
+	NextLast    *time.Time
 }
 
 // For the agreement that replaces another, which its projects move to.
 func (q *Queries) FreeBilledTime(ctx context.Context, arg FreeBilledTimeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, freeBilledTime, arg.AgreementID, arg.LastDay)
+	result, err := q.db.Exec(ctx, freeBilledTime, arg.AgreementID, arg.LastDay, arg.NextLast)
 	if err != nil {
 		return 0, err
 	}

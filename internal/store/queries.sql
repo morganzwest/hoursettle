@@ -1083,7 +1083,7 @@ ORDER BY id FOR SHARE;
 -- For the agreement that replaces another, which its projects move to.
 -- name: FreeBilledTime :execrows
 UPDATE time_entries t SET agreement_id = NULL, counts_in = date_trunc('month', t.worked_on)::date
-WHERE t.billed_before AND t.agreement_id = sqlc.arg(agreement_id)::bigint AND t.worked_on > sqlc.arg(last_day)::date
+WHERE t.billed_before AND t.agreement_id = sqlc.arg(agreement_id)::bigint AND t.worked_on > sqlc.arg(last_day)::date AND t.worked_on <= coalesce(sqlc.narg(next_last)::date, 'infinity')
   AND t.project_id IN (SELECT p.id FROM projects p WHERE p.agreement_id = sqlc.arg(agreement_id)::bigint);
 
 -- Whoever issues the draft has to have seen it.

@@ -64,7 +64,7 @@ watch(lastDay, async (on) => {
 /** The first month to invoice that it takes from the old one, unless that only says that none of the old one is. */
 const inherited = computed(() => {
   const { invoicedFrom: month, end } = props.replaces ?? {}
-  if (!month || month <= form.start.slice(0, 7) || (end && addMonths(end.slice(0, 7) + '-01', 1).startsWith(month))) return ''
+  if (!month || month <= form.start.slice(0, 7) || (over.value && end && addMonths(end.slice(0, 7) + '-01', 1).startsWith(month))) return ''
   return longMonth(month)
 })
 const settling = computed(() => {
