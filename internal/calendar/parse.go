@@ -27,6 +27,7 @@ const (
 	mostUID      = 200
 	mostHead     = 1 << 10  // of a line, before its value
 	mostParts    = 20       // of that
+	mostLines    = 1_000    // of an event
 	mostExcept   = 50_000   // dates left out, in all of a calendar
 	mostEvent    = 64 << 10 // of what is read of an event
 	mostEvents   = 20_000   // that could matter
@@ -36,7 +37,7 @@ const (
 	mostOfOne    = 60              // values for one part of a rule
 	mostPlaces   = 7               // for BYSETPOS, which is slow
 	mostTimes    = 50_000          // found, before the oldest are left out
-	thinking     = 3 * time.Second // on working out repeats
+	thinking     = 3 * time.Second // on making sense of events, and again on working out repeats
 )
 
 // Meeting is one meeting, or one time that it happens.
@@ -114,7 +115,7 @@ func parse(ctx context.Context, r io.Reader, w Window) ([]Meeting, error) {
 			_, inside, _ = strings.Cut(line, ":")
 		case strings.EqualFold(line, "END:VEVENT"):
 			inEvent = false
-			if size <= mostEvent {
+			if size <= mostEvent && len(block) <= mostLines {
 				if err := p.add(block); err != nil {
 					return nil, err
 				}
@@ -122,7 +123,7 @@ func parse(ctx context.Context, r io.Reader, w Window) ([]Meeting, error) {
 		case name == "ATTENDEE" && !strings.Contains(strings.ToUpper(line), "DECLINED"):
 			// A big meeting has hundreds, and only a refusal matters.
 		case wanted[name]:
-			if size += len(line); size <= mostEvent {
+			if size += len(line); size <= mostEvent && len(block) <= mostLines {
 				block = append(block, line)
 			}
 		}
@@ -161,12 +162,18 @@ type parser struct {
 	zones   map[string]*time.Location
 	events  []event
 	excepts int
+	spent   time.Duration // on events
 }
 
 var startsOn = regexp.MustCompile(`^DTSTART[^:]*:(\d{8})`)
 
 // add keeps an event if it could matter.
 func (p *parser) add(lines []string) error {
+	started := time.Now()
+	defer func() { p.spent += time.Since(started) }()
+	if p.spent > thinking {
+		return tooBig
+	}
 	once, day := true, ""
 	for _, l := range lines {
 		if m := startsOn.FindStringSubmatch(strings.ToUpper(l)); m != nil {
@@ -202,9 +209,12 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 		if head < 0 || head > mostHead || strings.Count(line[:head], ";")+strings.Count(line[:head], ",") > mostParts {
 			continue
 		}
-		prop, err := ics.ParseProperty(ics.ContentLine(line[:head] + "-"))
-		if err != nil || prop == nil {
-			continue
+		prop := &ics.BaseProperty{IANAToken: line[:head-1]}
+		if strings.Contains(prop.IANAToken, ";") {
+			var err error
+			if prop, err = ics.ParseProperty(ics.ContentLine(line[:head] + "-")); err != nil || prop == nil {
+				continue
+			}
 		}
 		prop.Value = line[head:]
 		value := strings.TrimSpace(prop.Value)

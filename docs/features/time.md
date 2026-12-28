@@ -21,7 +21,7 @@ It works if:
 3. A week that crosses two months has two parts, one for each month. Otherwise closing March on the 1st would wait for the first Friday in April. From Friday, one button submits both. Before that, the days of the month that is ending can be submitted alone. A part that is only a weekend, with no time in it, is never asked for. Nor is an empty week from before somebody joined, or was put on a project.
 4. Managers and admins approve anybody's week. The lead of a team approves the people on it, if all the time in that week is internal, for clients their teams look after, or on projects they are on. Weeks that a lead cannot approve are left out of their list, with only a count of how many need a manager.
 5. Nobody approves their own week, unless nobody else can. Then it is approved when it is submitted.
-6. Sending a week back needs a reason. The person sees it on their board, whichever week they are looking at, and by email if email is on. They fix the time and submit again. A week approved by mistake can be sent back too, until its month is closed. Approvals keeps those from the last two weeks at hand: all of them for a manager, and for a lead the ones they approved.
+6. Sending a week back needs a reason. The person sees it on their board, whichever week they are looking at, and by email if email is on, up to three times a day for one week. They fix the time and submit again. A week approved by mistake can be sent back too, until its month is closed. Approvals keeps those from the last two weeks at hand: all of them for a manager, and for a lead the ones they approved.
 7. A submitted week can still be changed. Approving it, or sending it back, fails if it has changed since the approver opened it, or if somebody else has decided meanwhile.
 8. Changing an approved week sends it back for approval, and people are told so before they do it, the timer included. A change by somebody who could approve that week keeps it approved. This goes on while approval is off, so nothing slips through if it is turned on again.
 9. Time added or changed in a week from before the first one, once that has begun, needs approving too. Otherwise backdating would be a way round it.
@@ -66,7 +66,7 @@ It works if:
 36. Only `https`, on the usual port, with no name or password in the address.
 37. Private, loopback, link-local, shared and reserved addresses are refused, and so are those that cloud providers use for machine details. This is checked on the address actually being connected to, every time, so neither a redirect nor a change in DNS gets round it.
 38. Up to three redirects, 25 MB and 20 seconds. No proxy is used. What goes wrong is described in general terms, so the answer says nothing about the server's own network.
-39. One event that makes no sense is skipped, not the whole calendar, and so is a line with more than 20 parameters. Rules that repeat more often than daily are skipped too. Working out repeats has a time limit, and there is a limit to how many meetings are kept.
+39. One event that makes no sense is skipped, not the whole calendar, and so are a line with more than 20 parameters and an event with more than 1,000 lines. Rules that repeat more often than daily are skipped too. Making sense of events and working out repeats each have a time limit of three seconds, and there is a limit to how many meetings are kept.
 
 ## Left out
 
@@ -80,7 +80,7 @@ It works if:
 
 ## How it should feel
 
-**The board stays the same.** It is the same seven days, form and hours left. With approval on, one line below the board says where the week stands, with a single button, which stands out only from Friday. If an earlier week was sent back or never submitted, a line says so and opens it, and the menu shows how many beside Time. Suggestions sit in their day with a calendar icon, the time, and two buttons that say what they do: "Add", and ignore. If the project is not known, "Add" fills in the form.
+**The board stays the same.** It is the same seven days, form and hours left. With approval on, one line below the board says where the week stands, with a single button, which stands out only from Friday. If an earlier week was sent back or never submitted, a line says so and opens it, and the menu shows how many beside Time. A week in two months counts once. Suggestions sit in their day with a calendar icon, the time, and two buttons that say what they do: "Add", and ignore. If the project is not known, "Add" fills in the form.
 
 **Submitting** is one click when the hours are all there. When some are missing, a small dialog says how many and offers a note.
 

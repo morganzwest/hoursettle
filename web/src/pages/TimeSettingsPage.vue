@@ -65,24 +65,29 @@ const { busy, error, run } = useAction()
 const wrong = (hours: string) => !!hours.trim() && parseTime(hours) === null
 const hoursError = ref('')
 watch(form, () => wrong(form.hours) || form.people.some((p) => wrong(p.hours)) || (hoursError.value = ''))
-const save = () => {
+const save = async () => {
   const weekMinutes = form.hours.trim() ? parseTime(form.hours) : null
   const people = form.people.map((p) => ({ userId: p.userId, weekMinutes: p.hours.trim() ? parseTime(p.hours) : 0 }))
   if ((form.hours.trim() && weekMinutes === null) || people.some((p) => p.weekMinutes === null)) {
     hoursError.value = 'Enter hours like 37:30, 37.5 or 40.'
-    void nextTick(() => document.querySelector<HTMLElement>('#time-settings [aria-invalid=true]')?.focus())
+    await nextTick()
+    document.querySelector<HTMLElement>('#time-settings [aria-invalid=true]')?.focus()
+    document.getElementById('hours-error')?.scrollIntoView({ block: 'nearest' })
     return
   }
   hoursError.value = ''
-  return run(async () => {
+  const ok = await run(async () => {
     const { approval, approvalFrom, nudges, skipNext, timers, calendars } = form
     await api.put('/time-settings', { approval, approvalFrom, nudges, skip: skipNext ? panel.value!.nextNudge : null, timers, calendars, weekMinutes: weekMinutes || null, people })
     await Promise.all([reload(), reloadFeatures()])
     void loadTodo()
     toast.success('Time settings saved')
-    keepFocus()
   })
+  if (!ok) window.scrollTo({ top: 0 }) // where it says why
+  keepFocus()
 }
+/** Ties a field to what is wrong with it. */
+const refused = (hours: string) => (hoursError.value && wrong(hours) ? { 'aria-invalid': true, 'aria-describedby': 'hours-error' } : {})
 </script>
 
 <template>
@@ -96,8 +101,8 @@ const save = () => {
         <CardHeader><CardTitle>Weekly approval</CardTitle><CardDescription>People submit each week, and somebody checks it. Managers approve anybody’s, and team leads approve the people on their team.</CardDescription></CardHeader>
         <CardContent class="space-y-4">
           <FormField v-slot="{ id }" label="Before a month is closed"><AppSelect :id="id" v-model="form.approval" :options="approvals" /></FormField>
-          <FormField v-if="form.approval !== 'off'" v-slot="{ id }" label="First week" hint="It starts on a Monday. Earlier weeks need no approval, unless their time changes.">
-            <DatePicker :id="id" :model-value="form.approvalFrom" @update:model-value="form.approvalFrom = monday($event)" />
+          <FormField v-if="form.approval !== 'off'" v-slot="{ id, hintId }" label="First week" hint="It starts on a Monday. Earlier weeks need no approval, unless their time changes.">
+            <DatePicker :id="id" :aria-describedby="hintId" :model-value="form.approvalFrom" @update:model-value="form.approvalFrom = monday($event)" />
           </FormField>
         </CardContent>
       </Card>
@@ -115,18 +120,19 @@ const save = () => {
     <Card>
       <CardHeader><CardTitle>Expected hours</CardTitle><CardDescription>For everybody who is on an active project.</CardDescription></CardHeader>
       <CardContent class="space-y-4">
-        <TextField v-model="form.hours" label="Hours a week" placeholder="37:30" hint="Leave this empty to expect none." class="max-w-32" autocomplete="off" :aria-invalid="!!hoursError && wrong(form.hours)" />
+        <TextField v-model="form.hours" label="Hours a week" placeholder="37:30" hint="Leave this empty to expect none." class="max-w-32" autocomplete="off" v-bind="refused(form.hours)" />
+        <ErrorNote v-if="wrong(form.hours)" id="hours-error" :message="hoursError" />
         <fieldset class="space-y-2">
           <legend class="mb-1.5 text-sm font-medium">People with different hours</legend>
           <div v-for="(p, i) in form.people" :key="p.userId" class="flex items-center gap-2 text-sm">
             <span class="min-w-0 flex-1 truncate">{{ nameOf(p.userId) }}</span>
-            <Input :id="`hours-${p.userId}`" v-model="p.hours" class="w-24" :aria-invalid="!!hoursError && wrong(p.hours)" :aria-label="`Hours a week for ${nameOf(p.userId)}`" autocomplete="off" />
+            <Input :id="`hours-${p.userId}`" v-model="p.hours" class="w-24" v-bind="refused(p.hours)" :aria-label="`Hours a week for ${nameOf(p.userId)}`" autocomplete="off" />
             <Button type="button" variant="ghost" size="icon" :aria-label="`Remove ${nameOf(p.userId)}`" @click="drop(i)"><XIcon /></Button>
           </div>
+          <ErrorNote v-if="!wrong(form.hours)" id="hours-error" :message="hoursError" />
           <AppCombobox v-if="others.length" :key="form.people.length" :options="others" placeholder="Add a person" search="Search people" aria-label="Add a person" @update:model-value="add" />
           <p v-if="form.people.length" class="text-xs text-muted-foreground">0 expects nothing from them.</p>
         </fieldset>
-        <ErrorNote :message="hoursError" />
         <SwitchField v-model="form.nudges" label="Email about missing time" hint="One email on Friday at 4 pm, to anybody below their hours who has not submitted the week." />
         <template v-if="form.nudges">
           <p v-if="!panel.emailOn" class="text-xs text-muted-foreground">It needs email, which is not on. <RouterLink to="/email" class="underline underline-offset-4">Set up email</RouterLink></p>

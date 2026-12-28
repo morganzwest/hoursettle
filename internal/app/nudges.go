@@ -66,6 +66,9 @@ func (a *App) nudges(s store.TimeSetting, w store.ListWorkersRow, friday billing
 	return ok && nudgesOn(s, friday) && !friday.Time().Before(w.OwnFrom) && from.Before(billing.Monday(friday))
 }
 
+// weekEmails is how many of one kind somebody gets about one week in a day.
+const weekEmails = 3
+
 // queueWeekEmail adds an email about somebody's week, if email is on.
 func (a *App) queueWeekEmail(ctx context.Context, q *store.Queries, kind string, to store.User, first billing.Date) error {
 	if _, err := a.mustSend(ctx, q); err == errEmailOff {
@@ -75,6 +78,11 @@ func (a *App) queueWeekEmail(ctx context.Context, q *store.Queries, kind string,
 	}
 	// One that is still waiting would say the same thing.
 	if err := q.CancelWeekEmails(ctx, store.CancelWeekEmailsParams{Kind: kind, UserID: &to.ID, Week: new(first.Time())}); err != nil {
+		return err
+	}
+	if n, err := q.CountWeekEmails(ctx, store.CountWeekEmailsParams{
+		Lower: to.Email, Kind: kind, UserID: &to.ID, Week: new(first.Time()), Since: a.now().Add(-24 * time.Hour),
+	}); err != nil || n >= weekEmails {
 		return err
 	}
 	return q.AddWeekEmail(ctx, store.AddWeekEmailParams{Kind: kind, Recipient: to.Email, UserID: &to.ID, Week: new(first.Time()), NextAt: a.now()})

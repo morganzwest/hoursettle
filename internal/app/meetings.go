@@ -295,8 +295,10 @@ type Meeting struct {
 	Private bool            `json:"private"`
 	Repeats bool            `json:"repeats"`
 	Ignored string          `json:"ignored,omitempty"` // "one" or "series"
-	// was is its key from before it repeated, if it is the first of a series.
-	was MeetingKey
+	// was is the key that it has if its series was a single meeting once, and
+	// first is whether it would be that one.
+	was   MeetingKey
+	first bool
 	// words is its title in lower case, even if it is private.
 	words string
 
@@ -347,22 +349,23 @@ func (a *App) Meetings(ctx context.Context, u User, zoneName string) (Meetings, 
 		}
 	}
 	series, titles := [][]byte{}, []string{}
-	now := inCalendar{map[MeetingKey]bool{}, map[seriesWeek]int{}}
+	now := inCalendar{map[MeetingKey]bool{}, map[MeetingKey]bool{}, map[seriesDay]bool{}, map[seriesWeek]int{}}
 	for _, m := range all {
 		key, was := meetingKey(u.ID, m), MeetingKey{}
 		now.keys[key] = true
-		if m.First {
-			was = keyOf(u.ID, m.UID, once)
-			now.keys[was] = true
-		}
 		start, end := m.Start.In(zone), m.End.In(zone)
 		day := billing.DateOf(start)
+		if m.Repeats {
+			was = keyOf(u.ID, m.UID, once)
+			now.firsts[was] = now.firsts[was] || m.First
+		}
+		now.days[seriesDay{key.series, day}] = true
 		now.weeks[seriesWeek{key.series, billing.Monday(day)}]++
 		if start.After(a.now()) || approved[billing.StretchOf(day).First] {
 			continue
 		}
 		v := Meeting{
-			Key: key, was: was, Day: day, Start: start.Format("15:04"), End: end.Format("15:04"),
+			Key: key, was: was, first: m.First, Day: day, Start: start.Format("15:04"), End: end.Format("15:04"),
 			Minutes: billing.Minutes(m.End.Sub(m.Start) / time.Minute), Title: m.Title, Private: m.Private, Repeats: m.Repeats,
 			words: strings.ToLower(m.Title),
 		}
@@ -376,6 +379,11 @@ func (a *App) Meetings(ctx context.Context, u User, zoneName string) (Meetings, 
 	return out, a.recogniseMeetings(ctx, u, &out, billing.DateOf(w.From), now, series, titles)
 }
 
+type seriesDay struct {
+	series [32]byte
+	day    billing.Date
+}
+
 // seriesWeek is one week of a series.
 type seriesWeek struct {
 	series [32]byte
@@ -384,8 +392,12 @@ type seriesWeek struct {
 
 // inCalendar is everything in a calendar, whether or not it is suggested.
 type inCalendar struct {
-	keys  map[MeetingKey]bool
-	weeks map[seriesWeek]int // how many
+	keys map[MeetingKey]bool
+	// firsts has the key that each series had if it did not always repeat, and
+	// whether its first meeting is here.
+	firsts map[MeetingKey]bool
+	days   map[seriesDay]bool
+	weeks  map[seriesWeek]int // how many
 }
 
 // recogniseMeetings leaves out the meetings already logged, marks those
@@ -396,13 +408,25 @@ func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, sinc
 		return err
 	}
 	logged, ignored := map[MeetingKey]bool{}, map[MeetingKey]bool{}
-	gone := map[seriesWeek]int{} // logged, and no longer in the calendar
+	before := map[MeetingKey]billing.Date{} // logged before it began to repeat
+	gone := map[seriesWeek]int{}            // logged, and no longer in the calendar
 	for _, k := range known {
 		key := MeetingKey{[32]byte(k.Series), [32]byte(k.Meeting)}
 		logged[key], ignored[key] = k.EntryID != nil, k.EntryID == nil
-		if k.EntryID != nil && !now.keys[key] {
-			gone[seriesWeek{key.series, billing.Monday(billing.DateOf(k.WorkedOn))}]++
+		if k.EntryID == nil || now.keys[key] {
+			continue
 		}
+		day := billing.DateOf(k.WorkedOn)
+		if first, ok := now.firsts[key]; ok && (first || now.days[seriesDay{key.series, day}]) {
+			before[key] = day
+		} else {
+			gone[seriesWeek{key.series, billing.Monday(day)}]++
+		}
+	}
+	// The one on the day that it was logged for, or else the first.
+	isLogged := func(m Meeting) bool {
+		day, was := before[m.was]
+		return logged[m.Key] || was && (day == m.Day || m.first && !now.days[seriesDay{m.Key.series, day}])
 	}
 	// Time that they logged themselves, in the same words.
 	type worded struct {
@@ -438,7 +462,7 @@ func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, sinc
 	}
 	keep := out.Meetings[:0]
 	for _, m := range out.Meetings {
-		if logged[m.Key] || logged[m.was] {
+		if isLogged(m) {
 			continue
 		}
 		// A weekly series that moved to another day has what was logged of it on
@@ -454,7 +478,7 @@ func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, sinc
 			m.Ignored = "series"
 		} else if ignored[m.Key] {
 			m.Ignored = "one"
-		} else if ignored[m.was] {
+		} else if m.first && ignored[m.was] {
 			m.Ignored, m.Key = "one", m.was // which is what to restore
 		}
 		if p, ok := bySeries[m.Key.series]; ok {
@@ -499,13 +523,17 @@ func (a *App) readCalendar(ctx context.Context, u User, row store.Calendar, w ca
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	a.calendars.keep(u.ID, k)
 	if k.err != nil {
 		a.log.Warn("calendar not read", "user", u.ID, "site", row.Site, "problem", k.err)
-	} else if err := a.q.CalendarRead(ctx, store.CalendarReadParams{ID: row.ID, ReadAt: new(a.now())}); err != nil {
+		return nil, k.err
+	}
+	n, err := a.q.CalendarRead(ctx, store.CalendarReadParams{ID: row.ID, ReadAt: new(a.now())})
+	if err != nil || n == 0 {
+		a.calendars.forget(u.ID) // it was removed meanwhile
 		return nil, err
 	}
-	a.calendars.keep(u.ID, k)
-	return k.meetings, k.err
+	return k.meetings, nil
 }
 
 // MeetingChoice is a meeting, or every one of its series.

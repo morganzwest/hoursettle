@@ -96,7 +96,7 @@ async function checkWeek() {
   if (!timer.value || !features.value.approval) return
   const day = timer.value.startedOn
   const week = await api.get<WeekView>(`/week?day=${day}`).catch(() => null)
-  reopens.value = !!week?.approvers.length && week.parts.some((p) => p.first <= day && day <= p.last && p.status === 'approved')
+  reopens.value = !!week?.parts.some((p) => p.first <= day && day <= p.last && p.status === 'approved' && p.approvers.length)
 }
 watch(open, (now) => {
   if (!now) return void keep()
@@ -184,11 +184,14 @@ async function stop() {
 }
 
 const discarding = ref(false)
+/** The one that they were asked about. There may be another by now. */
+let unwanted = 0
 const discard = async () => {
-  await api.delete(`/timer?id=${timer.value!.id}`).finally(reload)
+  await api.delete(`/timer?id=${unwanted}`).finally(reload)
   open.value = false
 }
 const askToDiscard = () => {
+  unwanted = timer.value!.id
   open.value = false
   discarding.value = true
 }
@@ -228,10 +231,10 @@ watch(discarding, (now) => now || keepPlace())
             <Checkbox v-model="form.billable" :disabled="!!project && !project.agreementId" />Billable
           </label>
           <TextField v-if="long" v-model="form.time" label="How long you worked" hint="It has been running for a long time, so check before you add it." placeholder="0:00" data-field="time" :aria-invalid="pressed && !parseTime(form.time)" autocomplete="off" />
-          <p v-if="reopens" class="text-xs text-muted-foreground">That week is approved. Adding this sends it back for approval.</p>
+          <p v-if="reopens" id="timer-reopens" class="text-xs text-muted-foreground">That week is approved. Adding this sends it back for approval.</p>
           <ErrorNote :message="error || (pressed ? missing : '')" />
           <div class="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" :aria-disabled="busy">Stop and add</Button>
+            <Button type="submit" size="sm" :aria-disabled="busy" :aria-describedby="reopens ? 'timer-reopens' : undefined">Stop and add</Button>
             <Button type="button" size="sm" variant="outline" @click="open = false">Keep running</Button>
             <Button type="button" size="sm" variant="ghost" class="ml-auto text-muted-foreground" @click="askToDiscard">Discard</Button>
           </div>

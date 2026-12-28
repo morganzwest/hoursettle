@@ -34,10 +34,20 @@ const { data, error, reload } = useLoad(async () => {
   return { ...list, other: other as ApprovalDetail | null }
 })
 watch(wanted, async (one) => {
-  if (one) open.value.add(key(one))
   await reload()
+  if (one) await goTo(one)
+})
+/** Opens a week in the list, and goes to it. */
+async function goTo(w: { userId: number; first: string }) {
+  open.value.add(key(w))
   await nextTick()
-  if (one) rows().find((r) => r.dataset.week === key(one))?.querySelector('button')?.focus()
+  rows().find((r) => r.dataset.week === key(w))?.querySelector('button')?.focus()
+}
+// The link may have come from another page, such as month end.
+const arrived = watch(data, (now) => {
+  if (!now) return
+  if (wanted.value) void goTo(wanted.value)
+  void nextTick(() => arrived())
 })
 const few = 8
 const all = ref(false)
@@ -93,7 +103,7 @@ async function decided(w: ApprovalWeek) {
       </CardHeader>
       <CardContent>
         <ul class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          <li v-for="w in approved" :key="key(w)"><RouterLink :to="{ path: '/approvals', query: { person: w.userId, week: w.first } }" class="underline underline-offset-4">{{ w.userName }}, {{ range(w) }}</RouterLink></li>
+          <li v-for="w in approved" :key="key(w)"><RouterLink :to="{ path: '/approvals', query: { person: w.userId, week: w.first } }" :aria-current-value="wanted && key(w) === key(wanted) ? 'true' : 'false'" class="underline underline-offset-4" @click="goTo(w)">{{ w.userName }}, {{ range(w) }}</RouterLink></li>
           <li v-if="data.approved.length > few"><button type="button" class="text-muted-foreground underline underline-offset-4" :aria-expanded="all" @click="all = !all">{{ all ? 'Show fewer' : `Show ${data.approved.length - few} more` }}</button></li>
         </ul>
       </CardContent>

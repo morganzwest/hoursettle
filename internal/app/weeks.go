@@ -224,8 +224,6 @@ type WeekView struct {
 	Expected *billing.Minutes `json:"expectedMinutes"`
 	// Nudged is whether an email will go this Friday if there is time missing.
 	Nudged bool `json:"nudged"`
-	// Approvers can approve it, those closest to the work first.
-	Approvers []string `json:"approvers"`
 	// Overdue is other weeks to submit, from before this one or sent back.
 	Overdue []WeekRef `json:"overdue"`
 }
@@ -248,11 +246,13 @@ type WeekPart struct {
 	Needed  bool            `json:"needed"` // it needs approval, or has it
 	Asked   bool            `json:"asked"`  // needs to be submitted, sooner or later
 	Closed  bool            `json:"closed"` // its months are, so nothing is left to approve
+	// Approvers are the others who can approve it, those closest to the work first.
+	Approvers []string `json:"approvers"`
 }
 
 // Week describes the user's own week.
 func (a *App) Week(ctx context.Context, u User, day billing.Date) (WeekView, error) {
-	out := WeekView{Parts: []WeekPart{}, Approvers: []string{}, Overdue: []WeekRef{}}
+	out := WeekView{Parts: []WeekPart{}, Overdue: []WeekRef{}}
 	s, err := a.q.GetTimeSettings(ctx)
 	if err != nil {
 		return out, err
@@ -271,6 +271,18 @@ func (a *App) Week(ctx context.Context, u User, day billing.Date) (WeekView, err
 		p := WeekPart{
 			WeekRef: WeekRef{part.First, part.Last, w.Status}, Minutes: billing.Minutes(w.Minutes), Changed: w.Changed,
 			Note: w.Note, Reason: w.Reason, By: w.DecidedBy, Needed: needsApproval(s, w), Closed: finished(w),
+			Approvers: []string{},
+		}
+		if out.Approval {
+			list, err := approvers(ctx, a.q, u.ID, part)
+			if err != nil {
+				return out, err
+			}
+			for _, r := range list {
+				if r.ID != u.ID {
+					p.Approvers = append(p.Approvers, r.Name)
+				}
+			}
 		}
 		// An empty week is asked for only from those who should have time in it.
 		expected := false
@@ -297,16 +309,6 @@ func (a *App) Week(ctx context.Context, u User, day billing.Date) (WeekView, err
 	if !out.Approval {
 		return out, nil
 	}
-	last := billing.Stretches(day)
-	list, err := approvers(ctx, a.q, u.ID, last[len(last)-1])
-	if err != nil {
-		return out, err
-	}
-	for _, r := range list {
-		if r.ID != u.ID {
-			out.Approvers = append(out.Approvers, r.Name)
-		}
-	}
 	overdue, err := a.unsubmitted(ctx, s, u)
 	for _, o := range overdue {
 		if billing.Monday(o.First) != billing.Monday(day) {
@@ -317,14 +319,20 @@ func (a *App) Week(ctx context.Context, u User, day billing.Date) (WeekView, err
 }
 
 // unsubmitted lists the user's weeks that were sent back, or are over and were
-// never submitted.
+// never submitted. One in two months is there once, by what was sent back if
+// either was.
 func (a *App) unsubmitted(ctx context.Context, s store.TimeSetting, u User) ([]WeekRef, error) {
 	rows, err := a.waitingWeeks(ctx, s, u.ID, &u.ID, nil)
 	out := []WeekRef{}
 	for _, r := range rows {
 		part := stretch(r)
 		if r.Status == weekReturned || r.Status == weekOpen && part.Last.Before(billing.Monday(a.today())) {
-			out = append(out, WeekRef{part.First, part.Last, r.Status})
+			ref := WeekRef{part.First, part.Last, r.Status}
+			if n := len(out); n == 0 || billing.Monday(out[n-1].First) != billing.Monday(part.First) {
+				out = append(out, ref)
+			} else if r.Status == weekReturned && out[n-1].Status != weekReturned {
+				out[n-1] = ref
+			}
 		}
 	}
 	return out, err
@@ -457,12 +465,16 @@ func (u User) approves() bool {
 // Approvals lists the weeks that the user can approve, oldest first, and those
 // that were approved lately, newest first. A lead sees only what they approved.
 func (a *App) Approvals(ctx context.Context, u User) (Approvals, error) {
-	out, err := a.toApprove(ctx, u)
-	if err != nil || !u.approves() {
+	s, err := a.q.GetTimeSettings(ctx)
+	if err != nil {
+		return Approvals{}, err
+	}
+	out, err := a.toApprove(ctx, s, u)
+	if err != nil || !u.approves() || s.Approval == approvalOff {
 		return out, err
 	}
 	rows, err := a.q.ListApprovedLately(ctx, store.ListApprovedLatelyParams{
-		Since: new(a.now().AddDate(0, 0, -approvedLately)), Viewer: u.ID, Anybody: u.Can(ScopeBilling),
+		Since: new(a.now().AddDate(0, 0, -approvedLately)), Starts: s.ApprovalFrom, Viewer: u.ID, Anybody: u.Can(ScopeBilling),
 	})
 	for _, r := range rows {
 		out.Approved = append(out.Approved, personWeek(r.UserID, r.Name, r.FirstDay, weekApproved))
@@ -470,14 +482,10 @@ func (a *App) Approvals(ctx context.Context, u User) (Approvals, error) {
 	return out, err
 }
 
-func (a *App) toApprove(ctx context.Context, u User) (Approvals, error) {
+func (a *App) toApprove(ctx context.Context, s store.TimeSetting, u User) (Approvals, error) {
 	out := Approvals{Submitted: []ApprovalWeek{}, Missing: []ApprovalWeek{}, Approved: []PersonWeek{}}
 	if !u.approves() {
 		return out, nil
-	}
-	s, err := a.q.GetTimeSettings(ctx)
-	if err != nil {
-		return out, err
 	}
 	var ledBy *int64
 	if !u.Can(ScopeBilling) {
@@ -539,7 +547,7 @@ func (a *App) Todo(ctx context.Context, u User) (Todo, error) {
 	if err != nil {
 		return out, err
 	}
-	list, err := a.toApprove(ctx, u)
+	list, err := a.toApprove(ctx, s, u)
 	return Todo{len(mine), len(list.Submitted)}, err
 }
 
@@ -623,6 +631,10 @@ func (a *App) decide(ctx context.Context, u User, d Decision, fn func(*store.Que
 			return err
 		} else if !ok {
 			return errNotApprover
+		}
+		// So that no month closes on this week while it is decided.
+		if _, err := q.LockAgreementsOfWeek(ctx, store.LockAgreementsOfWeekParams{UserID: person.ID, FirstDay: part.First.Time(), LastDay: part.Last.Time()}); err != nil {
+			return err
 		}
 		s, err := q.GetTimeSettings(ctx)
 		if err != nil {
@@ -737,8 +749,10 @@ func (a *App) checkMonth(ctx context.Context, item *MonthEndItem) error {
 		return err
 	}
 	first, last := item.Month.First().Time(), item.Month.Last().Time()
-	if first.Before(s.ApprovalFrom) {
-		first = s.ApprovalFrom
+	for _, start := range []time.Time{item.Agreement.Start.Time(), s.ApprovalFrom} {
+		if start.After(first) {
+			first = start
+		}
 	}
 	for _, end := range []*billing.Date{item.Agreement.End, new(a.today())} {
 		if end != nil && end.Time().Before(last) {
@@ -750,7 +764,7 @@ func (a *App) checkMonth(ctx context.Context, item *MonthEndItem) error {
 	}
 	rows, err := a.q.ListUnsubmitted(ctx, store.ListUnsubmittedParams{AgreementID: &item.Agreement.ID, FirstDay: first, LastDay: last})
 	for _, r := range rows {
-		w := personWeek(r.ID, r.Name, r.FirstDay, weekOpen)
+		w := personWeek(r.ID, r.Name, r.FirstDay, r.Status)
 		if !slices.ContainsFunc(item.Unapproved, func(u PersonWeek) bool { return u.UserID == w.UserID && u.First == w.First }) {
 			item.Unsubmitted = append(item.Unsubmitted, w)
 		}

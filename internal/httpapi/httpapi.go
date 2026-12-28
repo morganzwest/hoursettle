@@ -131,7 +131,7 @@ func New(c Config) http.Handler {
 				r.Delete("/timer", s.discardTimer)
 				r.Post("/timer/stop", s.stopTimer)
 				r.Get("/calendar", s.calendar)
-				r.With(slowDownPerson(10)).Put("/calendar", s.saveCalendar) // each one has the server fetch it
+				r.With(slowDownPerson(5)).Put("/calendar", s.saveCalendar) // each one has the server fetch it
 				r.Delete("/calendar", s.removeCalendar)
 				r.With(s.slowDownEach(60)).Get("/calendar/meetings", s.meetings)
 				r.With(s.slowDownEach(60)).Post("/calendar/ignore", s.ignoreMeeting)
@@ -162,8 +162,8 @@ func New(c Config) http.Handler {
 				r.Get("/teams", s.teams)
 				r.Get("/approvals", s.approvals)
 				r.Get("/approvals/week", s.approvalDetail)
-				r.Post("/approvals/approve", s.approveWeek)
-				r.Post("/approvals/return", s.returnWeek)
+				r.With(slowDownPerson(60)).Post("/approvals/approve", s.approveWeek)
+				r.With(slowDownPerson(60)).Post("/approvals/return", s.returnWeek)
 				r.Get("/agreements/{id}", s.agreement)
 				r.Get("/invoices/{id}", s.invoice)
 				r.With(s.slowDownEach(30)).Get("/invoices/{id}/pdf", s.invoicePDF)

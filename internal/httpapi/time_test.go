@@ -121,7 +121,7 @@ func TestSubmittingAndApproving(t *testing.T) {
 	w.expect("todo", sam.get("/api/week/todo"), obj{"mine": 1, "approvals": 0})
 	w.expect("overdue", at(sam.get("/api/week?day=2026-03-18"), "overdue", 0, "first"), "2026-03-09")
 	w.expect("missing", listed(at(grace.get("/api/approvals"), "missing")), []string{sam.is("2026-03-09")})
-	w.expect("approvers", at(sam.get("/api/week?day=2026-03-18"), "approvers"), []string{"Sam", "Priya"}) // everyone who joins is called Sam
+	w.expect("approvers", at(sam.get("/api/week?day=2026-03-18"), "parts", 0, "approvers"), []string{"Sam", "Priya"}) // everyone who joins is called Sam
 
 	for _, weeks := range [][]string{{}, {"2026-03-10"}, {"2020-03-09"}, {"2030-03-11"}, {"2026-03-09", "2026-03-16", "2026-03-23"}} {
 		sam.submit(422, weeks...)
@@ -254,10 +254,13 @@ func TestLeadsApproveTheirTeam(t *testing.T) {
 	w.expect("beyond her", at(list, "beyond"), 1)
 	w.expect("beyond her", listed(at(list, "submitted")), []string{})
 	maya.call("GET", "/api/approvals/week?user="+str(sam.id)+"&first=2026-03-09", nil, 404)
-	w.expect("who can", at(sam.get("/api/week?day=2026-03-09"), "approvers"), []string{"Priya"})
+	w.expect("who can", at(sam.get("/api/week?day=2026-03-09"), "parts", 0, "approvers"), []string{"Priya"})
+	sam.add("/api/time", entry(project, "2026-03-30", 60))
+	parts := at(sam.get("/api/week?day=2026-03-30"), "parts")
+	w.expect("each part has its own", []any{at(parts, 0, "approvers"), len(at(parts, 1, "approvers").([]any))}, []any{[]string{"Priya"}, 2})
 
 	priya.call("PUT", "/api/clients/"+client+"/teams/"+success, obj{"ownerId": nil}, 204)
-	w.expect("who can now", len(at(sam.get("/api/week?day=2026-03-09"), "approvers").([]any)), 2)
+	w.expect("who can now", len(at(sam.get("/api/week?day=2026-03-09"), "parts", 0, "approvers").([]any)), 2)
 	maya.approve(sam, "2026-03-09", 204)
 
 	// Her own goes to a manager.
@@ -318,7 +321,10 @@ func TestApprovalAtMonthEnd(t *testing.T) {
 	w.expect("a manager's change", sam.statuses("2026-02-02"), "approved")
 	priya.approve(sam, "2026-02-23", 204)
 	w.expect("ready", unapproved(), []string{})
+	late := func() []string { return listed(at(priya.get("/api/approvals"), "approved")) }
+	w.expect("can still go back", len(late()), 3)
 	priya.call("POST", closeEnd, closing("2026-02", 220, -380), 200)
+	w.expect("not once it is closed", late(), []string{})
 
 	// Late time counts in March, and its week goes back for approval.
 	sam.add("/api/time", entry(project, "2026-02-11", 15))
@@ -620,6 +626,13 @@ func TestSentBackEmail(t *testing.T) {
 	priya.sendBack(sam, "2026-03-09", "Once more", 204)
 	sam.submit(204, "2026-03-09")
 	w.expect("not once it is fixed", recipients(w.deliver(smtp)), []string{})
+
+	// Nobody can fill their inbox.
+	for _, want := range [][]string{{"sam@example.com"}, {}, {}} {
+		priya.sendBack(sam, "2026-03-09", "Again", 204)
+		w.expect("three a day", recipients(w.deliver(smtp)), want)
+		sam.submit(204, "2026-03-09")
+	}
 }
 
 func TestTimer(t *testing.T) {
@@ -887,6 +900,17 @@ func TestCalendar(t *testing.T) {
 	))
 	w.now = w.now.Add(11 * time.Minute)
 	w.expect("nothing twice", titles(), []string{"03-10 10:30 Stand-up known", "03-17 10:30 Stand-up known"})
+
+	// If the series starts before the one that was logged, that one is the same.
+	serve(ical("UID:audit\nDTSTART:20260317T160000Z\nDURATION:PT1H\nSUMMARY:Audit"))
+	w.now = w.now.Add(11 * time.Minute)
+	audit := entry(project, "2026-03-17", 60)
+	audit["meeting"], audit["description"] = key(0), "Audit"
+	audited := sam.add("/api/time", audit)
+	serve(ical("UID:audit\nDTSTART:20260310T160000Z\nDURATION:PT1H\nRRULE:FREQ=WEEKLY\nSUMMARY:Audit"))
+	w.now = w.now.Add(11 * time.Minute)
+	w.expect("not twice", titles(), []string{"03-10 16:00 Audit known"})
+	sam.call("DELETE", "/api/time/"+audited, nil, 204)
 
 	// One that was ignored before it repeated can be suggested again.
 	serve(ical("UID:lunch\nDTSTART:20260316T120000Z\nDURATION:PT1H\nSUMMARY:Lunch"))

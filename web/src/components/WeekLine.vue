@@ -24,14 +24,12 @@ const lines = computed(() => {
   const parts = props.week.parts
     .filter((p) => (p.asked || p.status !== 'open') && (!p.closed || p.status === 'approved'))
     .map((p) => ({ ...p, of: [p] }))
-  const same = parts.length === 2 && parts[0]!.status === parts[1]!.status && !parts[0]!.reason && !parts[1]!.reason && (parts[0]!.status !== 'open' || ready.value.length === 2)
+  const says = (p: WeekPart) => JSON.stringify([p.status, p.closed, p.by, p.note, p.approvers])
+  const same = parts.length === 2 && says(parts[0]!) === says(parts[1]!) && !parts[0]!.reason && !parts[1]!.reason && (parts[0]!.status !== 'open' || ready.value.length === 2)
   return same ? [{ ...parts[0]!, changed: parts.some((p) => p.changed), last: parts[1]!.last, of: parts.flatMap((p) => p.of) }] : parts
 })
 const whole = (p: WeekPart) => !isPart(p)
-const who = computed(() => {
-  const names = props.week.approvers
-  return names.length > 3 ? `${names[0]} or a manager` : listed(names).replace(' and ', ' or ')
-})
+const who = ({ approvers }: WeekPart) => (approvers.length > 3 ? `${approvers[0]} or a manager` : listed(approvers).replace(' and ', ' or '))
 
 const asking = ref(false)
 const note = ref('')
@@ -43,7 +41,7 @@ const submit = () =>
     await api.post('/week/submit', { weeks: chosen.value.map((p) => p.first), note: note.value })
     asking.value = false
     note.value = ''
-    toast.success(approves.value ? (props.week.approvers.length ? 'Submitted' : 'Approved') : 'Thanks. You will not get an email about this week.')
+    toast.success(approves.value ? (chosen.value.some((p) => p.approvers.length) ? 'Submitted' : 'Approved') : 'Thanks. You will not get an email about this week.')
     await props.refresh() // which takes the button away
     keepFocus()
   })
@@ -87,8 +85,8 @@ const said = computed(() => props.week.parts.every((p) => p.status !== 'open'))
           <ClockIcon v-else class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <span>
             <span v-if="!whole(p)" class="font-medium">{{ range(p) }}: </span>
-            <template v-if="p.status === 'approved'">Approved{{ p.by ? ` by ${p.by}` : '' }}. <span class="text-muted-foreground">{{ p.closed ? 'Its month is closed.' : `You can still change it${week.approvers.length ? ', but it then needs approving again' : ''}.` }}</span></template>
-            <template v-else-if="p.status === 'submitted'">{{ p.changed ? 'Changed since it was approved, so it needs approving again.' : 'Submitted.' }} <span v-if="who" class="text-muted-foreground">It is with {{ who }}.</span></template>
+            <template v-if="p.status === 'approved'">Approved{{ p.by ? ` by ${p.by}` : '' }}. <span class="text-muted-foreground">{{ p.closed ? 'Its month is closed.' : `You can still change it${p.approvers.length ? ', but it then needs approving again' : ''}.` }}</span></template>
+            <template v-else-if="p.status === 'submitted'">{{ p.changed ? 'Changed since it was approved, so it needs approving again.' : 'Submitted.' }} <span v-if="p.approvers.length" class="text-muted-foreground">It is with {{ who(p) }}.</span></template>
             <template v-else-if="p.status === 'returned'"><span class="font-medium">{{ p.by || 'Somebody' }} sent this back:</span> {{ p.reason }}</template>
             <template v-else>Not submitted yet<template v-if="late && missing">, and {{ words(missing) }} short</template>.</template>
             <span v-if="p.note && (p.status === 'submitted' || p.status === 'returned')" class="block text-xs break-words text-muted-foreground">Your note: {{ p.note }}</span>

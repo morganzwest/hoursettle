@@ -131,8 +131,15 @@ function clear(date = form.date) {
   suggestBillable()
   error.value = ''
 }
+function cancel() {
+  clear()
+  void focusTime()
+}
 function addTo(date: string) {
-  if (form.id || form.meeting) clear(date)
+  if (form.id || form.meeting) {
+    offerUndo()
+    clear(date)
+  }
   form.date = date
   void focusTime()
 }
@@ -176,7 +183,7 @@ watch([entries, () => route.query.entry], () => {
 const reopens = computed(() => own.value && [form.was, form.date].some((day) => day && approvedOn(day)))
 function approvedOn(day: string) {
   const w = monday(day) === from.value ? week.value : elsewhere.value[monday(day)]
-  return !!w?.approvers.length && w.parts.some((p) => p.status === 'approved' && p.first <= day && day <= p.last)
+  return !!w?.parts.some((p) => p.status === 'approved' && p.first <= day && day <= p.last && p.approvers.length)
 }
 /** Weeks other than the one in view, that the form has a day in. */
 const elsewhere = ref<Record<string, WeekView | null>>({})
@@ -191,13 +198,22 @@ const projectName = (m: Meeting) => {
   const p = meetingProject(m)
   return p && (p.clientName ? `${p.clientName}: ${p.name}` : p.name)
 }
-/** Puts a meeting in the form, to finish there. */
-function changeMeeting(m: Meeting) {
+/** Before something takes the place of what is in the form, in case it was not saved. */
+function offerUndo() {
   const typed = { ...form }
   const entry = entries.value?.find((e) => e.id === form.id)
-  if (!form.meeting && (entry ? form.time !== clock(entry.minutes) || form.description !== entry.description : form.time || form.description)) {
-    toast('This replaced what you were typing', { duration: 10_000, action: { label: 'Undo', onClick: () => void Object.assign(form, typed) } })
-  }
+  const was = entry ? [clock(entry.minutes), entry.description] : meetingText(form.meeting)
+  if (form.time === was[0] && form.description === was[1]) return
+  toast('This replaced what you were typing', { duration: 10_000, action: { label: 'Undo', onClick: () => void Object.assign(form, typed) } })
+}
+/** What a meeting starts with in the form, or an empty form does. */
+function meetingText(key: string) {
+  const m = calendar.value?.meetings.find((m) => m.key === key)
+  return m ? [clock(m.minutes), m.description] : ['', '']
+}
+/** Puts a meeting in the form, to finish there. */
+function changeMeeting(m: Meeting) {
+  offerUndo()
   clear(m.day)
   Object.assign(form, { time: clock(m.minutes), description: m.description, meeting: m.key })
   if (m.projectId) Object.assign(form, { projectId: m.projectId, billable: m.billable })
@@ -332,7 +348,7 @@ const remove = () =>
             @ignore="ignoreMeeting(m, $event)"
             @restore="restoreMeeting(m)"
           />
-          <Button v-if="own && d.date === form.date && !form.id" variant="ghost" size="sm" class="mt-auto w-full border border-dashed border-border text-muted-foreground" @click="addTo(d.date)"><PlusIcon />Add time</Button>
+          <Button v-if="own && d.date === form.date && !form.id && !form.meeting" variant="ghost" size="sm" class="mt-auto w-full border border-dashed border-border text-muted-foreground" @click="addTo(d.date)"><PlusIcon />Add time</Button>
         </div>
       </section>
     </Card>
@@ -367,14 +383,14 @@ const remove = () =>
           <label class="flex h-8 items-center gap-2 text-sm" :class="{ 'text-muted-foreground': !project?.agreementId && !form.billable }">
             <Checkbox v-model="form.billable" :disabled="!project?.agreementId && !form.billable" />Billable
           </label>
-          <Button class="max-lg:justify-self-end" :disabled="busy || !options.length" :aria-describedby="reopens ? 'reopens' : undefined">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
+          <Button class="max-lg:justify-self-end" :disabled="!options.length" :aria-disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
           <p v-if="reopens" id="reopens" class="col-span-full text-xs text-muted-foreground">This week is approved. Changing its time sends it back for approval.</p>
           <div v-if="form.id || form.meeting || (projects && !options.length)" class="col-span-full flex flex-wrap items-center gap-2 text-muted-foreground">
             <template v-if="form.id">
-              <Button type="button" variant="outline" size="sm" @click="clear()">Cancel</Button>
+              <Button type="button" variant="outline" size="sm" @click="cancel">Cancel</Button>
               <Button type="button" variant="destructive" size="sm" :disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined" @click="remove">Delete this entry</Button>
             </template>
-            <Button v-else-if="form.meeting" type="button" variant="outline" size="sm" @click="clear()">Cancel</Button>
+            <Button v-else-if="form.meeting" type="button" variant="outline" size="sm" @click="cancel">Cancel</Button>
             <span v-if="!form.id && projects && !options.length">You are not on any projects yet. Ask a manager to add you to one.</span>
           </div>
           <ErrorNote class="col-span-full" :message="error" />

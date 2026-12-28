@@ -130,6 +130,11 @@ WHERE a.id = $1;
 -- name: LockAgreement :one
 SELECT id FROM agreements WHERE id = $1 FOR UPDATE;
 
+-- name: LockAgreementsOfWeek :many
+SELECT id FROM agreements WHERE id IN (SELECT t.agreement_id FROM time_entries t
+    WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on BETWEEN sqlc.arg(first_day) AND sqlc.arg(last_day))
+ORDER BY id FOR UPDATE;
+
 -- name: CreateAgreement :one
 INSERT INTO agreements (client_id, name, kind, start_date, end_date, window_months, bill_overage,
     carry_unused, carry_cap_minutes, fixed_fee_pence, estimate_minutes)
@@ -1064,8 +1069,14 @@ WHERE s.late AND s.status <> 'approved' AND (s.status <> 'open' OR EXISTS (SELEC
 SELECT s.user_id, u.name, s.first_day FROM timesheets s
 JOIN users u ON u.id = s.user_id
 WHERE s.status = 'approved' AND s.decided_at >= sqlc.arg(since) AND s.user_id <> sqlc.arg(viewer)
+  AND (s.late OR s.first_day >= sqlc.arg(starts))
   AND (sqlc.arg(anybody)::boolean OR s.decided_by = sqlc.arg(viewer))
-ORDER BY s.decided_at DESC, lower(u.name), s.first_day LIMIT 60;
+  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+      WHERE t.user_id = s.user_id AND t.agreement_id IS NOT NULL
+        AND t.worked_on BETWEEN s.first_day
+            AND least(date_trunc('week', s.first_day::timestamp) + interval '6 days', date_trunc('month', s.first_day::timestamp) + interval '1 month - 1 day')::date
+      HAVING bool_and(x.month IS NOT NULL))
+ORDER BY s.decided_at DESC, lower(u.name), s.first_day LIMIT 500;
 
 -- name: ListTimesheets :many
 SELECT user_id, first_day, status FROM timesheets
@@ -1111,7 +1122,9 @@ ORDER BY 3, 2, 1;
 -- People on an agreement's projects with a week in the month they have not
 -- submitted. A week whose billable time is all in closed months is finished.
 -- name: ListUnsubmitted :many
-SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day
+SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day,
+    coalesce((SELECT s.status FROM timesheets s WHERE s.user_id = u.id
+        AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date), 'open')::text AS status
 FROM projects p
 JOIN project_members m ON m.project_id = p.id
 JOIN users u ON u.id = m.user_id
@@ -1144,6 +1157,10 @@ DELETE FROM nudges WHERE week < $1;
 -- name: CancelWeekEmails :exec
 UPDATE emails SET status = 'cancelled' WHERE status = 'waiting' AND kind = $1 AND user_id = $2 AND week = $3;
 
+-- name: CountWeekEmails :one
+SELECT count(*) FROM emails
+WHERE lower(recipient) = lower($1) AND kind = $2 AND user_id = $3 AND week = $4 AND status <> 'cancelled' AND created_at > sqlc.arg(since);
+
 -- name: AddWeekEmail :exec
 INSERT INTO emails (kind, recipient, user_id, week, next_at, created_at, first_at) VALUES ($1, $2, $3, $4, $5, $5, $5);
 
@@ -1172,7 +1189,7 @@ DELETE FROM calendars WHERE user_id = $1;
 -- name: DeleteCalendars :exec
 DELETE FROM calendars;
 
--- name: CalendarRead :exec
+-- name: CalendarRead :execrows
 UPDATE calendars SET read_at = $2 WHERE id = $1;
 
 -- name: ListMeetings :many

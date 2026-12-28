@@ -192,8 +192,14 @@ func (a *App) UpdateTimeSettings(ctx context.Context, in TimeSettings) error {
 			summary := map[string]string{
 				approvalOff:   "Turned weekly approval off",
 				approvalWarn:  "Turned weekly approval on, with a warning at month end",
-				approvalBlock: "Turned weekly approval on, and needed to close a month",
+				approvalBlock: "Turned weekly approval on. A month cannot be closed until its weeks are approved",
 			}[in.Approval]
+			if old.Approval != approvalOff && in.Approval != approvalOff {
+				summary = map[string]string{
+					approvalWarn:  "Changed weekly approval. A month can be closed before its weeks are approved",
+					approvalBlock: "Changed weekly approval. A month cannot be closed until its weeks are approved",
+				}[in.Approval]
+			}
 			if err := a.record(ctx, q, AreaCompany, "%s", summary); err != nil {
 				return err
 			}

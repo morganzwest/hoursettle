@@ -33,10 +33,10 @@ const link = (w: PersonWeek) =>
       </ul>
     </template>
     <template v-if="people.length">
-      <p class="text-muted-foreground">Some time may be missing. These weeks were not submitted:</p>
+      <p class="text-muted-foreground">Some time may be missing. These weeks are not submitted:</p>
       <ul class="flex flex-wrap gap-x-4 gap-y-0.5 text-muted-foreground">
         <li v-for="weeks in people.slice(0, 5)" :key="weeks[0]!.userId">
-          {{ weeks[0]!.userName }}<template v-for="w in weeks" :key="w.first">, <RouterLink :to="link(w)" class="whitespace-nowrap underline underline-offset-4" :aria-label="`${w.userName}, ${shortDate(w.first)}`">{{ shortDate(w.first) }}</RouterLink></template>
+          {{ weeks[0]!.userName }}<template v-for="w in weeks" :key="w.first">, <RouterLink :to="link(w)" class="whitespace-nowrap underline underline-offset-4" :aria-label="`${w.userName}, ${shortDate(w.first)}`">{{ shortDate(w.first) }}</RouterLink>{{ w.status === 'returned' ? ' (sent back)' : '' }}</template>
         </li>
         <li v-if="people.length > 5">and {{ people.length - 5 }} more {{ people.length === 6 ? 'person' : 'people' }}</li>
       </ul>

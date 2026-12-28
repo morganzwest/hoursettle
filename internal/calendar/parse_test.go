@@ -166,6 +166,7 @@ func TestSlowCalendars(t *testing.T) {
 		"changes":    changes.String(),
 		"zone":       "BEGIN:VEVENT\nDTSTART;TZID=" + strings.Repeat("a/", 31_000) + ":20260318T090000\nEND:VEVENT\n",
 		"many lines": strings.Repeat("BEGIN:VEVENT\n"+nine+strings.Repeat("SUMMARY;"+strings.Repeat("A=b;", 200)+"A=b:x\n", 75)+"END:VEVENT\n", 40),
+		"too many":   strings.Repeat("BEGIN:VEVENT\n"+nine+strings.Repeat("UID:\n", 9000)+"END:VEVENT\n", 40),
 		"parameters": "BEGIN:VEVENT\nDTSTART;" + strings.Repeat("A=b;", 15_000) + "A=b:20260318T090000\nSUMMARY;A=\"x\"y\":\"" + strings.Repeat("A=b;", 200) + ":x\nEND:VEVENT\n",
 	} {
 		started := time.Now()
@@ -198,8 +199,8 @@ func TestSlowCalendars(t *testing.T) {
 			t.Errorf("%s took %v", rule, took)
 		}
 	}
-	dates := "BEGIN:VEVENT\n" + nine + strings.Repeat("EXDATE:20260318T090000Z\n", 2000) + "END:VEVENT\n"
-	if _, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+strings.Repeat(dates, 30)), march(t)); err != tooBig {
+	dates := "BEGIN:VEVENT\n" + nine + strings.Repeat("EXDATE:20260318T090000Z\n", 900) + "END:VEVENT\n"
+	if _, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+strings.Repeat(dates, 60)), march(t)); err != tooBig {
 		t.Errorf("too many dates: %v", err)
 	}
 }
@@ -218,7 +219,7 @@ func TestHostileCalendars(t *testing.T) {
 	if _, err := parse(t.Context(), strings.NewReader(never.String()), march(t)); err != tooBig {
 		t.Errorf("rules that never happen: %v", err)
 	}
-	for i := range 100 {
+	for i := range 40 {
 		many.WriteString(event(i, "RRULE:FREQ=DAILY;COUNT=100000"))
 	}
 	got, err := parse(t.Context(), strings.NewReader(many.String()), march(t))

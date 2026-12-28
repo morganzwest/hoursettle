@@ -713,6 +713,8 @@ export interface WeekPart extends WeekRef {
   asked: boolean
   /** Its month is, so nothing is left to approve. */
   closed: boolean
+  /** Other people who can approve it. */
+  approvers: string[]
 }
 
 export interface WeekView {
@@ -721,9 +723,7 @@ export interface WeekView {
   minutes: number
   expectedMinutes: number | null
   nudged: boolean
-  /** Other people who can approve it. */
-  approvers: string[]
-  /** Other weeks that were sent back, or are over and not submitted. */
+  /** Other weeks that were sent back, or are over and not submitted. One in two months is here once. */
   overdue: WeekRef[]
 }
 
