@@ -208,7 +208,7 @@ func (a *App) overdue(status string, due *billing.Date) bool {
 
 // Invoices lists every invoice, drafts first and then newest first.
 func (a *App) Invoices(ctx context.Context) ([]InvoiceSummary, error) {
-	rows, err := a.q.ListInvoices(ctx)
+	rows, err := a.q.ListInvoices(ctx, nil)
 	if err != nil {
 		return nil, err
 	}

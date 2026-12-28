@@ -277,6 +277,7 @@ SELECT i.id, i.status, i.number, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp
     ARRAY(SELECT coalesce(p.month, '0001-01-01') FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::date[] AS months,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i
+WHERE sqlc.narg(client)::bigint IS NULL OR i.client_id = sqlc.narg(client)
 ORDER BY i.number DESC NULLS FIRST, i.id DESC;
 
 -- name: GetInvoice :one
@@ -312,7 +313,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 -- name: SetLineAmount :exec
 UPDATE invoice_lines SET amount_pence = $2 WHERE id = $1;
 
--- Turns a percentage into the amount it came to.
+-- Makes a discount the amount that it came to.
 -- name: FixDiscount :exec
 UPDATE invoice_lines SET percent_bp = NULL, discount_pence = -amount_pence, description = $2 WHERE id = $1;
 
@@ -378,37 +379,41 @@ JOIN periods x ON x.agreement_id = p.agreement_id AND x.month = p.month AND x.cl
 WHERE p.agreement_id = $1 AND p.month = sqlc.arg(month)::date AND i.status = 'void'
 ORDER BY i.id DESC LIMIT 1;
 
+-- Every month and fixed price that is on a void invoice and no other, unless
+-- it was opened again since.
+-- name: ListUninvoiced :many
+SELECT DISTINCT ON (p.agreement_id, p.month) p.agreement_id, c.name AS client_name, p.name, p.month, i.id, i.status, i.number
+FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id JOIN clients c ON c.id = i.client_id
+WHERE i.status = 'void' AND i.issued_on > sqlc.arg(after)::date AND p.drafted_at IS NOT NULL
+  AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
+      WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
+  AND NOT EXISTS (SELECT 1 FROM invoice_parts o
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+ORDER BY p.agreement_id, p.month, i.id DESC;
+
+-- Whether a month or a fixed price was last on an invoice that was hidden.
+-- name: WasHidden :one
+SELECT coalesce((SELECT NOT i.in_portal FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
+    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM sqlc.narg(month)::date AND i.status = 'void'
+    ORDER BY i.id DESC LIMIT 1), false)::boolean;
+
 -- A client's other drafts, or all of them.
 -- name: ListDrafts :many
 SELECT * FROM invoices WHERE client_id = $1 AND status = 'draft' AND id <> sqlc.arg(leave_out)::bigint ORDER BY id;
 
--- The draft that new charges join. One with a percentage off something whose
--- charges are not known yet has to wait.
--- name: GetWaitingDraft :one
-SELECT i.id FROM invoices i
-WHERE i.client_id = $1 AND i.status = 'draft' AND i.joins AND i.in_portal
-  AND NOT (EXISTS (SELECT 1 FROM invoice_parts p WHERE p.invoice_id = i.id AND p.drafted_at IS NULL)
-      AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.percent_bp IS NOT NULL))
-ORDER BY i.id LIMIT 1;
+-- The drafts that new charges could join, oldest first.
+-- name: ListJoinable :many
+SELECT id FROM invoices WHERE client_id = $1 AND status = 'draft' AND joins AND in_portal ORDER BY id;
 
 -- name: ChangeDraft :exec
 UPDATE invoices SET note = $2, in_portal = $3, joins = $4, revision = revision + 1 WHERE id = $1;
 
+-- Whoever issues a draft has to have seen how they are set.
 -- name: SetInvoiceOptions :exec
-UPDATE invoices SET in_portal = $2, joins = $3 WHERE id = $1;
+UPDATE invoices SET in_portal = $2, joins = $3, revision = revision + (status = 'draft')::integer WHERE id = $1;
 
 -- name: DeleteAgreement :exec
 DELETE FROM agreements WHERE id = $1;
-
--- name: ListClientInvoices :many
-SELECT i.id, i.status, i.number, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
-    i.buyer_name, i.buyer_reference, i.client_id, i.in_portal,
-    ARRAY(SELECT p.name FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::text[] AS names,
-    ARRAY(SELECT coalesce(p.month, '0001-01-01') FROM invoice_parts p WHERE p.invoice_id = i.id ORDER BY p.position, p.id)::date[] AS months,
-    coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
-FROM invoices i
-WHERE i.client_id = $1
-ORDER BY i.number DESC NULLS FIRST, i.id DESC;
 
 -- Teams
 

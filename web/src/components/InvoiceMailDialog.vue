@@ -4,6 +4,8 @@ import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { api, ApiError, useAction } from '../api'
+import { listed, money } from '../format'
+import { partLabel } from '../invoices'
 import type { Invoice, InvoiceEmails } from '../types'
 import AppDialog from './AppDialog.vue'
 import ErrorNote from './ErrorNote.vue'
@@ -22,6 +24,11 @@ watch(open, (now) => {
   Object.assign(form, { to: props.ready.to.join(', '), message: props.ready.message })
   error.value = ''
 }, { immediate: true })
+
+// If more joined a draft meanwhile, so does what is said of it, unless that was changed here.
+watch(() => props.ready.message, (now, before) => {
+  if (form.message === before) form.message = now
+})
 
 // The name in the greeting is only for the address it was written for.
 const greeting = computed(() => props.ready.message.split('\n')[0]!)
@@ -50,6 +57,7 @@ const send = (mail: boolean) =>
 <template>
   <AppDialog v-model:open="open" :title="draft ? 'Issue invoice' : 'Email invoice'" :description="draft ? 'It gets a number and today\'s date. After that it cannot be changed.' : undefined">
     <form class="space-y-4" @submit.prevent="send(true)">
+      <p v-if="draft" class="flex justify-between gap-4"><span class="min-w-0 wrap-anywhere">{{ listed(invoice.parts.map(partLabel)) }}</span><span class="font-medium">{{ money(invoice.totalPence) }}</span></p>
       <TextField v-model="form.to" label="To" hint="Separate more than one with commas." placeholder="accounts@example.com" autocomplete="off" required />
       <TextField v-model="form.message" label="Message" :hint="`The number, ${invoice.status === 'paid' ? 'total and the day it was paid' : 'amount and due date'} follow it, and the invoice is attached as a PDF.`" multiline rows="7" maxlength="2000" required />
       <p v-if="invoice.portalOn && !invoice.inPortal" class="text-muted-foreground">It is not shown in the portal, so the email has no link to it.</p>

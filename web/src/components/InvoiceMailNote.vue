@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import { api, useAction } from '../api'
 import { dayMonth, listed, moment, sendings, weekday } from '../format'
+import { hasPortalSwitch } from '../invoices'
 import type { Invoice, InvoiceEmails, SentEmail } from '../types'
 import ErrorNote from './ErrorNote.vue'
 
@@ -27,9 +28,7 @@ const held = (list: SentEmail[]) => {
   return e ? ` ${e.problem} The next try is ${moment(e.nextAt!)}.` : ''
 }
 
-/** The portal's switch is in the same box. */
-const portal = computed(() => props.invoice.status !== 'void' && (props.invoice.portalOn || !props.invoice.inPortal))
-const shown = computed(() => reached.value.length || reminded.value.length || waiting.value.length || failed.value || next.value || portal.value)
+const shown = computed(() => reached.value.length || reminded.value.length || waiting.value.length || failed.value || next.value || hasPortalSwitch(props.invoice)) // which is in the same box
 const { busy, error, run } = useAction()
 const reminder = computed(() => props.emails.reminder)
 const client = computed(() => props.invoice.buyerName)

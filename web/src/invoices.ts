@@ -4,6 +4,9 @@ import type { Invoice, InvoicePart } from './types'
 /** An agreement and its month, such as "Support, March 2026". */
 export const partLabel = (p: InvoicePart) => p.name + (p.month ? `, ${longMonth(p.month)}` : '')
 
+/** Whether staff can choose if a client sees an invoice in the portal, or need to know that they cannot. */
+export const hasPortalSwitch = (inv: Invoice) => inv.status !== 'void' && !!(inv.portalOn || !inv.inPortal)
+
 /** A line of an invoice as it is printed. */
 export interface Row {
   label: string

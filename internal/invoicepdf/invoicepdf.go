@@ -26,6 +26,10 @@ type Row struct {
 	Indent        bool // under the heading before it
 }
 
+// Stands for the number of pages until it is known. Nobody can type it, as
+// "clean" takes out what is not text.
+const pages = "{\x01}"
+
 // Invoice is what to print. Every value is text, ready to show.
 type Invoice struct {
 	Title   string // such as "Invoice 0012"
@@ -90,12 +94,12 @@ func Write(inv Invoice) ([]byte, error) {
 	p.SetTitle(p.clean(inv.Title+", "+inv.Buyer), true)
 	p.SetAuthor(p.clean(inv.Seller), true)
 	p.SetCellMargin(0)
-	p.AliasNbPages("")
+	p.AliasNbPages(pages)
 	p.SetFooterFunc(func() {
 		p.SetY(-13)
 		p.ink(true)
 		p.SetFont("Geist", "", 8)
-		p.CellFormat(width, 4, p.clean(inv.Title)+", page "+fmt.Sprint(p.PageNo())+" of {nb}", "", 0, "L", false, 0, "")
+		p.CellFormat(width, 4, p.clean(inv.Title)+", page "+fmt.Sprint(p.PageNo())+" of "+pages, "", 0, "L", false, 0, "")
 	})
 	p.AddPage()
 	p.header(inv)
@@ -190,7 +194,7 @@ func (p *page) table(inv Invoice) {
 		if r.Indent {
 			indent = 5
 		}
-		p.text(size, style, false)
+		p.text(size, style, r.Indent)
 		label := p.clean(r.Label)
 		h := float64(max(1, len(p.SplitText(label, width-amount-indent))))*line + 3.4
 		if r.Bold {

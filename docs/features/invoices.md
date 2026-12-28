@@ -23,22 +23,22 @@ It works if:
 5. An invoice for exactly nothing can be issued. It counts as paid from that day, so it is never late and gets no reminders.
 6. A draft can have a note, up to 1,000 characters. The client sees it on the invoice, below the total.
 7. Once issued, nothing on an invoice changes but its status and whether the portal shows it.
-8. Whoever saves a change, combines or issues must be looking at the latest version. If somebody else has changed a draft, or another month has joined it, they are asked to look again, and what they typed is kept.
+8. Whoever saves a change, combines or issues must be looking at the latest version. If somebody else has changed a draft, or another month has joined it, they are asked to look again, and what they typed is kept. The dialog that issues a draft names what is on it and its total.
 
 ### One invoice for several agreements
 
 9. On a draft, a manager can bring in the same client's other drafts. What was charged, any added lines, the discounts and the notes all move across. The others are gone, and no number is used up.
-10. **Combining adds up**: the total before tax is what the drafts came to together. So each percentage discount becomes the amount it came to, and its description says what it was on. The dialog says so first.
+10. **Combining adds up**: the total before tax is what the drafts came to together. So each discount becomes the amount it came to, and a percentage says of what, such as "10% of £1,200.00". The dialog says so first. A draft whose discounts do not fit, or that has a discount while a month on it is open again, cannot be combined until that is put right.
 11. A combined invoice groups its lines under each agreement and month, with what each came to, and shows how the hours were worked out for each one. An invoice for one agreement looks as it always has.
 12. Any agreement on a combined draft can be moved out to a draft of its own. Added lines, notes and discounts stay where they are.
 13. A client can be set to get **one invoice for everything**. Closing a month, or invoicing a fixed price, then adds to the oldest draft that is waiting for that client, as in rule 10, and Month end says that it did. It starts off, and turning it on changes no draft there already.
-14. Charges do not join a draft that is hidden from the portal, one that was moved out or drafted again, or one that a manager has set not to take them. They start a new one.
+14. Charges do not join a draft that is hidden from the portal, one that was moved out or drafted again, one that a manager has set not to take them, or one that could not be combined. They start a new one.
 15. For such a client, a draft names the agreements whose month has finished but is not closed yet. It can be issued anyway.
 16. Each month of an agreement, and each fixed price, is on one invoice at a time. A void one does not count.
 17. Reopening a month deletes its draft, if there was nothing else on it. If there was, the draft stays and **keeps a place** for the month: closing it again puts the new charges there. Until then the draft cannot be issued. The place can be taken off instead, and the draft goes if that was all.
 18. Voiding releases every month and fixed price on the invoice, so each can be reopened or invoiced again.
 19. A void invoice can be **drafted again**: a new draft with the same contents, to correct and issue under a new number. Anything that has been reopened or invoiced since is left out, and named. If nothing is left, there is no button.
-20. Month end marks a closed month whose invoice was voided as "Not invoiced", and leads to that invoice.
+20. Month end marks a closed month whose invoice was voided as "Not invoiced", and leads to that invoice. Below the list it names every earlier month and fixed price whose invoice was voided in the last 400 days and is on no other.
 21. An invoice is for whole agreements, so team members who can see a client's money see all of it.
 
 ### Showing it in the portal
@@ -47,7 +47,7 @@ It works if:
 23. A hidden invoice is not in the client's list or in what they have to pay. Its page and PDF answer as if it did not exist, for contacts and in the preview.
 24. An email or reminder about a hidden invoice has no button to the portal. The PDF is still attached. Hiding does not stop reminders, because the money is still owed. The page says both, beside the switch.
 25. Staff see which invoices are hidden, in the list and on the invoice.
-26. **A draft made from another keeps its setting**, so moving out and drafting again never show what was hidden. Combining hides the result if any of the drafts was hidden.
+26. **A draft made from another keeps its setting**, so moving out and drafting again never show what was hidden. Combining hides the result if any of the drafts was hidden, and the dialog says so. If a hidden invoice was voided, the next one for the same month or fixed price starts hidden too.
 
 ### Everywhere else
 

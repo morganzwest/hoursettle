@@ -3,6 +3,7 @@ import { computed, useId } from 'vue'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { api, useAction } from '../api'
+import { hasPortalSwitch } from '../invoices'
 import type { Invoice, InvoiceEmails } from '../types'
 import ErrorNote from './ErrorNote.vue'
 
@@ -11,7 +12,6 @@ const props = defineProps<{ invoice: Invoice; emails?: InvoiceEmails | null }>()
 const emit = defineEmits<{ changed: [] }>()
 const id = useId()
 const { busy, error, run } = useAction()
-const used = computed(() => props.invoice.status !== 'void' && (props.invoice.portalOn || !props.invoice.inPortal))
 
 const what = computed(() => {
   const { status, inPortal, portalOpen, buyerName } = props.invoice
@@ -28,10 +28,10 @@ const set = (inPortal: boolean) => run(async () => { await api.put(`/invoices/${
 </script>
 
 <template>
-  <div v-if="used">
+  <div v-if="hasPortalSwitch(invoice)">
     <div class="flex items-center justify-between gap-4">
-      <p><Label :for="id" class="mr-1.5 inline">Show in portal</Label><span class="text-muted-foreground">{{ what }}</span></p>
-      <Switch :id="id" :model-value="invoice.inPortal" :disabled="busy" @update:model-value="set" />
+      <p><Label :for="id" class="mr-1.5 inline">Show in portal</Label><span :id="`${id}-hint`" class="text-muted-foreground">{{ what }}</span></p>
+      <Switch :id="id" :aria-describedby="`${id}-hint`" :model-value="invoice.inPortal" :aria-disabled="busy" @update:model-value="set" />
     </div>
     <ErrorNote :message="error" class="mt-1.5" />
   </div>

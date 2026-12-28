@@ -64,11 +64,15 @@ ALTER TABLE clients ADD COLUMN combine_invoices boolean NOT NULL DEFAULT false; 
 
 -- +goose Down
 
--- An invoice for several agreements does not fit the old tables.
+-- An invoice for several agreements does not fit the old tables, nor does a
+-- draft for a month that is open again.
 -- +goose StatementBegin
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM invoice_parts GROUP BY invoice_id HAVING count(*) > 1) THEN
         RAISE EXCEPTION 'some invoices are for several agreements, so this cannot be undone';
+    END IF;
+    IF EXISTS (SELECT 1 FROM invoice_parts WHERE drafted_at IS NULL) THEN
+        RAISE EXCEPTION 'a draft invoice is waiting for a month to be closed, so this cannot be undone';
     END IF;
 END $$;
 -- +goose StatementEnd
