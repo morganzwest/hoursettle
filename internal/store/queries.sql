@@ -338,6 +338,12 @@ DELETE FROM invoice_lines WHERE part_id = $1;
 -- name: ListParts :many
 SELECT * FROM invoice_parts WHERE invoice_id = $1 ORDER BY position, id;
 
+-- name: ListPartsOf :many
+SELECT * FROM invoice_parts WHERE invoice_id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY position, id;
+
+-- name: ListLinesOf :many
+SELECT * FROM invoice_lines WHERE invoice_id = ANY(sqlc.arg(ids)::bigint[]);
+
 -- The one invoice that a month or a fixed price is on, unless that is void.
 -- name: GetLivePart :one
 SELECT p.id AS part_id, p.drafted_at, i.id, i.status, i.number
@@ -1204,6 +1210,10 @@ UPDATE payments SET undone = true WHERE invoice_id = $1 AND status = 'paid';
 -- name: PaidOnline :one
 SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem IN ('', 'part', 'twice', 'removed'));
 
+-- Whether any that arrived was then said not to count.
+-- name: PaymentsUndone :one
+SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND undone);
+
 -- Paid twice, until one of the two was removed in the accounts. It may be that
 -- this is the one that was sent back.
 -- name: FlagPaymentsLeft :exec
@@ -1215,11 +1225,12 @@ UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = ''
 
 -- The accounts say that it was paid. It was paid twice if theirs was removed
 -- before, or if the day they give cannot be that of the payment online: before
--- the page was opened, or while the money was on its way.
+-- the page was opened, or while the money was on its way. Once somebody has
+-- dealt with theirs being removed, only the day counts, if there is one.
 -- name: FlagPaymentsTwice :execrows
 UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
-WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' OR problem = ''
-    AND (created_at >= sqlc.narg(day_after)::timestamptz OR processing_at < sqlc.narg(day)::timestamptz AND finished_at >= sqlc.narg(day_after)));
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' AND (dealt_with_at IS NULL OR sqlc.narg(day)::timestamptz IS NULL)
+    OR problem IN ('', 'removed') AND (created_at >= sqlc.narg(day_after)::timestamptz OR processing_at < sqlc.narg(day)::timestamptz AND finished_at >= sqlc.narg(day_after)));
 
 -- Whether a payment page or a reminder would ask for too much. What was paid in accounts
 -- that are no longer connected still counts.

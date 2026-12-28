@@ -2431,21 +2431,22 @@ func (q *Queries) FlagPaymentsOfVoid(ctx context.Context, invoiceID *int64) erro
 
 const flagPaymentsTwice = `-- name: FlagPaymentsTwice :execrows
 UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
-WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' OR problem = ''
-    AND (created_at >= $2::timestamptz OR processing_at < $3::timestamptz AND finished_at >= $2))
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' AND (dealt_with_at IS NULL OR $2::timestamptz IS NULL)
+    OR problem IN ('', 'removed') AND (created_at >= $3::timestamptz OR processing_at < $2::timestamptz AND finished_at >= $3))
 `
 
 type FlagPaymentsTwiceParams struct {
 	InvoiceID *int64
-	DayAfter  *time.Time
 	Day       *time.Time
+	DayAfter  *time.Time
 }
 
 // The accounts say that it was paid. It was paid twice if theirs was removed
 // before, or if the day they give cannot be that of the payment online: before
-// the page was opened, or while the money was on its way.
+// the page was opened, or while the money was on its way. Once somebody has
+// dealt with theirs being removed, only the day counts, if there is one.
 func (q *Queries) FlagPaymentsTwice(ctx context.Context, arg FlagPaymentsTwiceParams) (int64, error) {
-	result, err := q.db.Exec(ctx, flagPaymentsTwice, arg.InvoiceID, arg.DayAfter, arg.Day)
+	result, err := q.db.Exec(ctx, flagPaymentsTwice, arg.InvoiceID, arg.Day, arg.DayAfter)
 	if err != nil {
 		return 0, err
 	}
@@ -5268,6 +5269,40 @@ func (q *Queries) ListLatestPayments(ctx context.Context, invoiceIds []int64) ([
 	return items, nil
 }
 
+const listLinesOf = `-- name: ListLinesOf :many
+SELECT invoice_id, position, description, amount_pence, part_id, kind, percent_bp, discount_pence, id FROM invoice_lines WHERE invoice_id = ANY($1::bigint[])
+`
+
+func (q *Queries) ListLinesOf(ctx context.Context, ids []int64) ([]InvoiceLine, error) {
+	rows, err := q.db.Query(ctx, listLinesOf, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InvoiceLine{}
+	for rows.Next() {
+		var i InvoiceLine
+		if err := rows.Scan(
+			&i.InvoiceID,
+			&i.Position,
+			&i.Description,
+			&i.AmountPence,
+			&i.PartID,
+			&i.Kind,
+			&i.PercentBp,
+			&i.DiscountPence,
+			&i.ID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLinkedTeams = `-- name: ListLinkedTeams :many
 SELECT DISTINCT team_id::bigint AS team_id FROM scim_groups WHERE team_id IS NOT NULL
 `
@@ -5524,6 +5559,41 @@ SELECT id, invoice_id, position, agreement_id, name, month, statement, drafted_a
 
 func (q *Queries) ListParts(ctx context.Context, invoiceID int64) ([]InvoicePart, error) {
 	rows, err := q.db.Query(ctx, listParts, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InvoicePart{}
+	for rows.Next() {
+		var i InvoicePart
+		if err := rows.Scan(
+			&i.ID,
+			&i.InvoiceID,
+			&i.Position,
+			&i.AgreementID,
+			&i.Name,
+			&i.Month,
+			&i.Statement,
+			&i.DraftedAt,
+			&i.Live,
+			&i.TopUp,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPartsOf = `-- name: ListPartsOf :many
+SELECT id, invoice_id, position, agreement_id, name, month, statement, drafted_at, live, top_up FROM invoice_parts WHERE invoice_id = ANY($1::bigint[]) ORDER BY position, id
+`
+
+func (q *Queries) ListPartsOf(ctx context.Context, ids []int64) ([]InvoicePart, error) {
+	rows, err := q.db.Query(ctx, listPartsOf, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -8165,6 +8235,18 @@ SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' 
 // Whether there is money from Stripe for an invoice, as far as anybody knows.
 func (q *Queries) PaidOnline(ctx context.Context, invoiceID *int64) (bool, error) {
 	row := q.db.QueryRow(ctx, paidOnline, invoiceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const paymentsUndone = `-- name: PaymentsUndone :one
+SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND undone)
+`
+
+// Whether any that arrived was then said not to count.
+func (q *Queries) PaymentsUndone(ctx context.Context, invoiceID *int64) (bool, error) {
+	row := q.db.QueryRow(ctx, paymentsUndone, invoiceID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

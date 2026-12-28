@@ -72,7 +72,7 @@ function outcome(i: MonthEndItem): string {
 }
 
 const { busy, error, run } = useAction()
-type Drafted = InvoiceRef & { joined?: boolean; fixed?: boolean; hidden?: boolean }
+type Drafted = InvoiceRef & { joined?: boolean; fixed?: boolean; hidden?: boolean; kept?: boolean }
 const done = ref<{ text: string; invoice: Drafted | null } | null>(null)
 
 const close = (i: MonthEndItem) =>
@@ -90,7 +90,7 @@ const close = (i: MonthEndItem) =>
         await reload()
         throw e
       })
-    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.${invoice?.fixed ? ' The percentage discount there does not cover it.' : ''}${invoice?.hidden ? ' It is hidden from the portal, as the one before it was.' : ''}`, invoice }
+    done.value = { text: `${i.agreement.clientName}: ${monthName(i.month)} is closed${invoice?.joined ? ', and on the draft that was waiting' : ''}.${invoice?.fixed ? ' The percentage discount there does not cover it.' : ''}${invoice?.kept ? ' Its discounts of a fixed amount are as they were.' : ''}${invoice?.hidden ? ' It is hidden from the portal, as the one before it was.' : ''}`, invoice }
     open.value = null
     reset()
     await reload()
@@ -99,7 +99,7 @@ const close = (i: MonthEndItem) =>
 
 <template>
   <PageHeader :title="data ? longMonth(data.month) : 'Month end'" tab="Month end, Hoursettle">
-    <template v-if="data?.items.length" #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground">{{ waiting ? `${waiting} left to close` : 'Everything is closed' }}</span></template>
+    <template v-if="data?.items.length" #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground max-[22rem]:hidden">{{ waiting ? `${waiting} left to close` : 'Everything is closed' }}</span></template>
   </PageHeader>
   <ErrorNote :message="loadError" />
   <p v-if="done" role="status" class="mb-3 flex flex-wrap items-center gap-x-3 rounded-lg border bg-muted/50 px-3 py-2 text-sm">

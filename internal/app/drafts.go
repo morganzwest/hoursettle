@@ -235,6 +235,7 @@ type Drafted struct {
 	Joined bool `json:"joined,omitempty"` // it was there already
 	Fixed  bool `json:"fixed,omitempty"`  // and had a percentage discount, which does not cover them
 	Hidden bool `json:"hidden,omitempty"` // from the portal, as the void invoice before it was
+	Kept   bool `json:"kept,omitempty"`   // discounts of a fixed amount, whatever the month comes to now
 }
 
 // draftCharges puts what an agreement came to on a draft: where its place was
@@ -374,7 +375,8 @@ func (a *App) fillPlace(ctx context.Context, q *store.Queries, client store.Clie
 		return nil, errTooMuch()
 	}
 	i := slices.IndexFunc(s.parts, func(p store.InvoicePart) bool { return p.ID == place.PartID })
-	return &Drafted{InvoiceRef: InvoiceRef{ID: row.ID, Status: Draft}, Joined: true},
+	kept := slices.ContainsFunc(s.lines, func(l store.InvoiceLine) bool { return l.DiscountPence != nil })
+	return &Drafted{InvoiceRef: InvoiceRef{ID: row.ID, Status: Draft}, Joined: true, Kept: kept},
 		a.record(ctx, q, AreaBilling, "Added %s to a draft invoice for %s", partLabel(s.parts[i].Name, monthPtr(s.parts[i].Month)), client.Name)
 }
 
@@ -403,7 +405,13 @@ func (a *App) takeCharges(ctx context.Context, q *store.Queries, l *ledger, m bi
 	if err != nil {
 		return err
 	}
-	if s.plain() {
+	// One that follows a hidden invoice was made visible by somebody, which a
+	// new one would forget.
+	shown, err := q.WasHidden(ctx, store.WasHiddenParams(livePart(l.row.ID, &m)))
+	if err != nil {
+		return err
+	}
+	if s.plain() && !shown {
 		return q.DeleteInvoice(ctx, row.ID)
 	}
 	if err := q.DeletePartLines(ctx, &place.PartID); err != nil {
@@ -913,10 +921,23 @@ func (a *App) desk(ctx context.Context, row store.Invoice) (*InvoiceDesk, error)
 	if err != nil {
 		return nil, err
 	}
+	ids := []int64{}
 	for _, o := range others {
-		other, err := loadSheet(ctx, a.q, o)
-		if err != nil {
-			return nil, err
+		ids = append(ids, o.ID)
+	}
+	parts, err := a.q.ListPartsOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := a.q.ListLinesOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range others {
+		other := sheet{
+			row:   o,
+			parts: slices.DeleteFunc(slices.Clone(parts), func(p store.InvoicePart) bool { return p.InvoiceID != o.ID }),
+			lines: slices.DeleteFunc(slices.Clone(lines), func(l store.InvoiceLine) bool { return l.InvoiceID != o.ID }),
 		}
 		if other.topUp() {
 			continue

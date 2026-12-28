@@ -199,7 +199,7 @@ watch(discarding, (now) => now || keepPlace())
 </script>
 
 <template>
-  <div ref="bar" class="mt-0.5 flex shrink-0">
+  <div ref="bar" class="mt-0.5 flex shrink-0" :data-running="timer ? '' : undefined">
     <Popover v-model:open="open">
       <template v-if="timer">
         <PopoverTrigger as-child>
