@@ -71,7 +71,7 @@ func TestImportClients(t *testing.T) {
 
 	bad := priya.upload("clients", "Name,Email,Payment days\nA,nobody,\nB,nobody,\nC,,soon\nD,,\nD,d@example.com,\nE,,\ne,,\n,,\n,x@example.com,\n", "", 200)
 	w.expect("problems", problems(bad), []string{
-		"Lines 2 and 3: Enter an email address like name@example.com.", "Line 4: soon is not a number of days to pay.", "Line 6: D is on line 5 too, with different details.", "Line 10: Enter the client's name.",
+		"Lines 2 and 3: nobody is not an email address.", "Line 4: soon is not a number of days to pay.", "Line 6: D is on line 5 too, with different details.", "Line 10: Enter the client's name.",
 	})
 	priya.upload("clients", "Name,Email\nA,nobody\n", "save="+at(priya.upload("clients", "Name,Email\nA,nobody\n", "", 200), "check").(string), 409)
 	priya.upload("clients", "Title\nA\n", "", 422)
@@ -114,7 +114,7 @@ func TestImportProjects(t *testing.T) {
 		"Line 2: There is no client called Nobody. Import or add them first.",
 		"Line 3: Harbour has no agreement called Retainer. Add it first, or leave this empty.",
 		"Line 4: Internal has no agreement called Support. Add it first, or leave this empty.",
-		"Line 5: Nobody here is called Tom. Use their email address, or ask an admin to add them.",
+		"Line 5: Nobody here is called Tom. Use their email address.",
 	})
 }
 

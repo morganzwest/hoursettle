@@ -387,6 +387,12 @@ func (a *App) planClients(ctx context.Context, q *store.Queries, r *reading, row
 			c.PaymentDays = &n
 		}
 		if err := c.check(); err != nil {
+			for _, email := range []string{c.ContactEmail, c.InvoiceEmail} {
+				if _, bad := checkEmail(email); bad != nil && email != "" && bad.Error() == err.Error() {
+					err = invalid("%s is not an email address.", shorten(email, 60))
+					break
+				}
+			}
 			r.wrong(row.Line, err)
 			continue
 		}
@@ -497,9 +503,9 @@ func (d *directory) person(who string) (store.User, error) {
 	case len(found) > 1:
 		return store.User{}, invalid("There are %d people called %s. Use their email address.", len(found), found[0].Name)
 	case strings.Contains(who, "@"):
-		return store.User{}, invalid("Nobody here has the email address %s. Ask an admin to add them.", shorten(who, 100))
+		return store.User{}, invalid("Nobody here has the email address %s. An admin can add them.", shorten(who, 100))
 	}
-	return store.User{}, invalid("Nobody here is called %s. Use their email address, or ask an admin to add them.", shorten(who, 100))
+	return store.User{}, invalid("Nobody here is called %s. Use their email address.", shorten(who, 100))
 }
 
 func (a *App) planProjects(ctx context.Context, q *store.Queries, r *reading, rows []csvfile.Row) (func(int64) error, error) {
@@ -951,7 +957,10 @@ func (a *App) matchTime(ctx context.Context, q *store.Queries, r *reading, lines
 		if l.project.ClientID != nil {
 			client = l.project.ClientName
 		}
-		if l.billable {
+		switch {
+		case existing:
+			billable = "" // what is there stays, whatever the file says
+		case l.billable:
 			billable = "Yes"
 		}
 		if !existing {

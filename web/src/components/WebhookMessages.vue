@@ -26,7 +26,7 @@ const loading = useLoad(async () => {
   return page
 })
 const { data, error: loadError, reload } = loading
-const again = useWatching(loading, (p) => p.messages.some((m) => m.status === 'waiting' && !m.attempts))
+const again = useWatching(loading, (p) => p.messages.some((m) => m.status === 'waiting' && !m.problem))
 const messages = computed(() => [...(data.value?.messages ?? []), ...older.value])
 
 const { busy, error, run } = useAction()
@@ -46,7 +46,7 @@ const showMore = () =>
 const states: Record<WebhookMessage['status'], string> = { waiting: 'Waiting', accepted: 'Accepted', failed: 'Failed', cancelled: 'Dropped' }
 const answer = (m: WebhookMessage) => {
   const tried = m.attempts > 1 ? ` Tried ${m.attempts} times.` : ''
-  const next = m.status === 'waiting' && m.attempts && m.nextAt ? ` The next try is ${moment(m.nextAt)}.` : ''
+  const next = m.status === 'waiting' && m.problem && m.nextAt ? ` The next try is ${moment(m.nextAt)}.` : ''
   return (m.status === 'accepted' ? `Answered ${m.answer}.` : m.problem) + tried + next
 }
 const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)

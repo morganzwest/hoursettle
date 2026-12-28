@@ -53,16 +53,18 @@ const check = async () => {
       <p>{{ books.service }} is connected. {{ can('admin') ? 'Choose' : 'An admin has to choose' }} where sales go to start sending invoices.</p>
       <Button v-if="can('admin')" variant="outline" size="sm" as-child><RouterLink to="/connections">Choose</RouterLink></Button>
     </div>
-    <div v-if="books.items.length" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
-      <p class="text-destructive">{{ what }}</p>
-      <Button variant="outline" size="sm" @click="open = true">See why</Button>
-    </div>
-    <div v-if="books.ready && !books.signedOut" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/50 px-3 py-2">
-      <p class="text-muted-foreground">
-        {{ books.checkedAt ? `Payments in ${books.service} were checked ${moment(books.checkedAt)}.` : `Payments in ${books.service} have not been checked yet.` }}
-        {{ books.waiting ? `${books.waiting === 1 ? 'One invoice is' : `${books.waiting} invoices are`} on the way there.` : '' }}
-      </p>
-      <Button variant="outline" size="sm" :aria-disabled="checking.busy.value" @click="check">{{ checking.busy.value ? 'Checking' : 'Check for payments' }}</Button>
+    <div v-if="books.items.length || (books.ready && !books.signedOut)" class="divide-y rounded-lg border bg-muted/50">
+      <div v-if="books.items.length" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <p class="text-destructive">{{ what }}</p>
+        <Button variant="outline" size="sm" @click="open = true">See why</Button>
+      </div>
+      <div v-if="books.ready && !books.signedOut" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <p class="text-muted-foreground">
+          {{ books.checkedAt ? `Payments in ${books.service} were checked ${moment(books.checkedAt)}.` : `Payments in ${books.service} have not been checked yet.` }}
+          {{ books.waiting ? `${books.waiting === 1 ? 'One invoice is' : `${books.waiting} invoices are`} on the way there.` : '' }}
+        </p>
+        <Button variant="outline" size="sm" :aria-disabled="checking.busy.value" @click="check">{{ checking.busy.value ? 'Checking' : 'Check for payments' }}</Button>
+      </div>
     </div>
     <ErrorNote :message="checking.error.value" />
   </div>

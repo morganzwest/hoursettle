@@ -88,7 +88,7 @@ It works if:
 
 ## How it should feel
 
-**Import** (Work, Import). Three steps on one page: choose what, choose or drop a file, look. The preview starts with one sentence: "126 lines are new and 4 are already there." If something is wrong, that comes first, in plain words: "Lines 12, 40 and 41: nobody here is called S. Okafor. Use their email address, or ask an admin to add them." Then the button waits, and says why. Below is a table of what will be saved. The button says exactly what it does: "Save 126 lines of time". Afterwards, the page lists the import, with "Undo".
+**Import** (Work, Import). Three steps on one page: choose what, choose or drop a file, look. The preview starts with one sentence: "126 lines are new and 4 are already there." If something is wrong, that comes first, in plain words: "Lines 12, 40 and 41: nobody here is called S. Okafor. Use their email address." Then the button waits, and says why. Below is a table of what will be saved. The button says exactly what it does: "Save 126 lines of time". Afterwards, the page lists the import, with "Undo".
 
 **Connections** (Admin, Connections). Three tabs: Accounting, API keys, Webhooks.
 

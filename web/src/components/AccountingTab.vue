@@ -68,12 +68,20 @@ const disconnect = async () => {
 
 const choices = ref<AccountingChoices>()
 const asking = useAction()
-const ask = () => asking.run(async () => { choices.value = await api.get('/accounting/choices') })
+const ask = () =>
+  asking.run(async () => {
+    choices.value = await api.get('/accounting/choices')
+    // If there is only one rate it can be, it is that.
+    for (const t of panel.value!.taxes) {
+      const fits = rates(t.rateBasisPoints)
+      if (!settings.taxes[t.rateBasisPoints] && fits.length === 1) settings.taxes[t.rateBasisPoints] = fits[0]!.value
+    }
+  })
 watch(() => !!panel.value?.connected && !panel.value.signedOut && !panel.value.off, (ready) => {
   choices.value = undefined
   if (ready) void ask()
 }, { immediate: true })
-const accounts = computed(() => (choices.value?.accounts ?? []).map((a) => ({ value: a.code, label: chosen.value === 'xero' ? `${a.code}, ${a.name}` : a.name })))
+const accounts = computed(() => (choices.value?.accounts ?? []).map((a) => ({ value: a.code, label: a.name })))
 const percent = (basisPoints: number) => `${basisPoints / 100}%`
 const rates = (basisPoints: number) => (choices.value?.taxes ?? []).filter((t) => t.rateBasisPoints === basisPoints).map((t) => ({ value: t.code, label: t.name }))
 const saving = useAction()
