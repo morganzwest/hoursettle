@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { computed, reactive, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import { Button } from '@/components/ui/button'
+import { DialogFooter } from '@/components/ui/dialog'
+import { api, useAction } from '../api'
+import type { Invoice, InvoiceEmails } from '../types'
+import AppDialog from './AppDialog.vue'
+import ErrorNote from './ErrorNote.vue'
+import TextField from './TextField.vue'
+
+// Emails an invoice. For a draft, it issues it first.
+const props = defineProps<{ invoice: Invoice; ready: InvoiceEmails }>()
+const open = defineModel<boolean>('open', { required: true })
+const emit = defineEmits<{ done: [] }>()
+const draft = computed(() => props.invoice.status === 'draft')
+
+const form = reactive({ to: '', message: '' })
+const { busy, error, run } = useAction()
+watch(open, (now) => {
+  if (!now) return
+  Object.assign(form, { to: props.ready.to.join(', '), message: props.ready.message })
+  error.value = ''
+}, { immediate: true })
+
+// The name in the greeting is only for the address it was written for.
+const greeting = computed(() => props.ready.message.split('\n')[0]!)
+watch(() => form.to, (to) => {
+  const [first, ...rest] = form.message.split('\n')
+  if (first !== greeting.value && first !== 'Hello,') return
+  form.message = [to.trim() === props.ready.to.join(', ') ? greeting.value : 'Hello,', ...rest].join('\n')
+})
+
+const path = computed(() => `/invoices/${props.invoice.id}`)
+const send = (mail: boolean) =>
+  run(async () => {
+    const email = { to: form.to.split(/[\s,;]+/).filter(Boolean), message: form.message }
+    if (draft.value) await api.post(path.value + '/issue', mail ? { email } : undefined)
+    else await api.post(path.value + '/email', email)
+    open.value = false
+    toast.success(!mail ? 'Invoice issued' : draft.value ? 'Invoice issued, and on its way' : 'Invoice on its way')
+    emit('done')
+  })
+</script>
+
+<template>
+  <AppDialog v-model:open="open" :title="draft ? 'Issue invoice' : 'Email invoice'" :description="draft ? 'It gets a number and today\'s date. After that it cannot be changed.' : undefined">
+    <form class="space-y-4" @submit.prevent="send(true)">
+      <TextField v-model="form.to" label="To" hint="Separate more than one with commas." placeholder="accounts@example.com" autocomplete="off" required />
+      <TextField v-model="form.message" label="Message" :hint="`The number, ${invoice.status === 'paid' ? 'total and the day it was paid' : 'amount and due date'} follow it, and the invoice is attached as a PDF.`" multiline rows="7" maxlength="2000" required />
+      <ErrorNote :message="error" />
+      <DialogFooter>
+        <Button v-if="draft" type="button" variant="outline" :aria-disabled="busy" @click="send(false)">Issue only</Button>
+        <Button v-else type="button" variant="outline" @click="open = false">Cancel</Button>
+        <Button :aria-disabled="busy">{{ draft ? 'Issue and email' : 'Send' }}</Button>
+      </DialogFooter>
+    </form>
+  </AppDialog>
+</template>

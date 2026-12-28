@@ -12,8 +12,8 @@ const id = useId()
   <Field orientation="horizontal">
     <FieldContent>
       <FieldLabel :for="id">{{ label }}</FieldLabel>
-      <FieldDescription v-if="hint">{{ hint }}</FieldDescription>
+      <FieldDescription v-if="hint" :id="`${id}-hint`">{{ hint }}</FieldDescription>
     </FieldContent>
-    <Switch :id="id" v-model="model" :disabled="disabled" />
+    <Switch :id="id" :aria-describedby="hint && `${id}-hint`" v-model="model" :disabled="disabled" />
   </Field>
 </template>

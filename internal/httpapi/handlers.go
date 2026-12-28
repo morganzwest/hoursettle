@@ -145,9 +145,15 @@ func (s *server) updateAccess(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// sending says whether to email a link instead of returning it.
+type sending struct {
+	Send bool `json:"send"`
+}
+
 func (s *server) resetPassword(w http.ResponseWriter, r *http.Request) {
-	if id, ok := id(w, r); ok {
-		out, err := s.app.ResetPassword(r.Context(), id)
+	var in sending
+	if id, ok := id(w, r); ok && readIfAny(w, r, &in) {
+		out, err := s.app.ResetPassword(r.Context(), id, in.Send)
 		s.reply(w, r, secret{out}, err)
 	}
 }
@@ -163,9 +169,10 @@ func (s *server) invite(w http.ResponseWriter, r *http.Request) {
 		Email  string `json:"email"`
 		Role   string `json:"role"`
 		TeamID *int64 `json:"teamId"`
+		sending
 	}
 	if read(w, r, &in) {
-		out, err := s.app.Invite(r.Context(), in.Email, in.Role, in.TeamID)
+		out, err := s.app.Invite(r.Context(), in.Email, in.Role, in.TeamID, in.Send)
 		s.reply(w, r, secret{out}, err)
 	}
 }
@@ -355,8 +362,11 @@ func (s *server) invoice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) issueInvoice(w http.ResponseWriter, r *http.Request) {
-	if id, ok := id(w, r); ok {
-		s.reply(w, r, nil, s.app.IssueInvoice(r.Context(), id))
+	var in struct {
+		Email *app.InvoiceMail `json:"email"`
+	}
+	if id, ok := id(w, r); ok && readIfAny(w, r, &in) {
+		s.reply(w, r, nil, s.app.IssueInvoice(r.Context(), id, in.Email))
 	}
 }
 

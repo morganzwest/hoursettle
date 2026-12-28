@@ -5,13 +5,16 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/mailer"
 )
 
 // Password signs in to every sample account.
@@ -19,13 +22,15 @@ const Password = "hoursettle-demo"
 
 // Load creates the sample data, or does nothing if Hoursettle is already set
 // up. Everything goes through the app, so it follows the same rules as real use.
+// With a mail server, such as "mail:1025", email is on and sent to it.
 //
 // The story ends in the present: Harbour's quarter finished last month and is
 // waiting to be closed.
-func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
-	l := &loader{ctx: ctx, now: now, today: billing.DateOf(now)}
+func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time, options app.Options, mail string) error {
+	l := &loader{ctx: ctx, now: now, today: billing.DateOf(now), mail: mail}
+	options.Now = func() time.Time { return l.now }
 	var err error
-	if l.app, err = app.New(pool, app.Options{Now: func() time.Time { return l.now }}); err != nil {
+	if l.app, err = app.New(pool, options); err != nil {
 		return err
 	}
 	if empty, err := l.app.NeedsSetup(ctx); err != nil || !empty {
@@ -41,6 +46,7 @@ type loader struct {
 	app   *app.App
 	now   time.Time // moves back to close past months on time
 	today billing.Date
+	mail  string // where to send email, if anywhere
 	err   error
 }
 
@@ -67,6 +73,7 @@ func (l *loader) load() {
 	}))
 	ctx = app.As(ctx, priya)
 	l.ctx = ctx
+	l.email()
 	l.person("Grace Holt", "grace@example.com", app.Manager)
 	sam, tom := l.person("Sam Okoro", "sam@example.com", app.Member), l.person("Tom Reyes", "tom@example.com", app.Member)
 	nadia, leo := l.person("Nadia Rahman", "nadia@example.com", app.Member), l.person("Leo Carter", "leo@example.com", app.Member)
@@ -75,11 +82,11 @@ func (l *loader) load() {
 	thisMonth := l.today.In()
 	m1, m2, m3 := thisMonth.Add(-3), thisMonth.Add(-2), thisMonth.Add(-1)
 
-	harbour := l.client("Harbour", "Accounts team", "Unit 6, Dock Road\nCardiff")
-	northfold := l.client("Northfold", "Ana Voss", "2 Mill Lane\nLeeds")
-	tidewell := l.client("Tidewell", "Joe Marsh", "")
-	alder := l.client("Alder and Finch", "Rosa Finch", "9 Court Street\nYork")
-	brightwater := l.client("Brightwater", "Dev Anand", "31 Lock Way\nBath")
+	harbour := l.client("Harbour", "Accounts team", "accounts@harbour.example", "Unit 6, Dock Road\nCardiff")
+	northfold := l.client("Northfold", "Ana Voss", "ana@example.com", "2 Mill Lane\nLeeds")
+	tidewell := l.client("Tidewell", "Joe Marsh", "joe@tidewell.example", "")
+	alder := l.client("Alder and Finch", "Rosa Finch", "rosa@alder.example", "9 Court Street\nYork")
+	brightwater := l.client("Brightwater", "Dev Anand", "dev@brightwater.example", "31 Lock Way\nBath")
 	if l.err == nil {
 		quick := int32(14)
 		l.keep(a.UpdateClient(ctx, app.Client{
@@ -87,7 +94,7 @@ func (l *loader) load() {
 			Address: "Unit 6, Dock Road\nCardiff", Active: true, Reference: "PO 4471", PaymentDays: &quick,
 		}))
 	}
-	kestrel := l.client("Kestrel Foods", "Ines Duarte", "")
+	kestrel := l.client("Kestrel Foods", "Ines Duarte", "ines@kestrel.example", "")
 
 	// Sales see the money. Customer success see the hours.
 	sales := l.team("Sales", app.Sales, true, nadia, leo)
@@ -202,6 +209,25 @@ func (l *loader) load() {
 	}
 }
 
+// email turns email and reminders on. The server is only for trying it out, so
+// it has no encryption or password.
+func (l *loader) email() {
+	if l.mail == "" {
+		return
+	}
+	host, port, err := net.SplitHostPort(l.mail)
+	l.keep(err)
+	number, err := strconv.ParseInt(port, 10, 32)
+	l.keep(err)
+	if l.err != nil {
+		return
+	}
+	l.keep(l.app.UpdateEmail(l.ctx, app.EmailSettings{
+		Enabled: true, Host: host, Port: int32(number), Security: mailer.None,
+		FromName: "Marlow Consulting", FromAddress: "accounts@marlow.example", Reminders: true, Days: []int32{3, 10, 21},
+	}))
+}
+
 //go:embed logo.png
 var logo []byte
 
@@ -223,7 +249,7 @@ func (l *loader) portal(harbour, northfold int64) {
 		client      int64
 		name, email string
 	}{{harbour, "Rhea Cole", "rhea@example.com"}, {northfold, "Ana Voss", "ana@example.com"}} {
-		secret, err := a.InviteContact(ctx, c.client, c.name, c.email)
+		secret, err := a.InviteContact(ctx, c.client, c.name, c.email, false)
 		l.keep(err)
 		_, err = a.UsePortalLink(ctx, secret, c.name, Password)
 		l.keep(err)
@@ -234,18 +260,18 @@ func (l *loader) person(name, email, role string) app.User {
 	if l.err != nil {
 		return app.User{}
 	}
-	secret, err := l.app.Invite(l.ctx, email, role, nil)
+	secret, err := l.app.Invite(l.ctx, email, role, nil, false)
 	l.keep(err)
 	user, err := l.app.UseLink(l.ctx, secret, name, Password)
 	l.keep(err)
 	return user
 }
 
-func (l *loader) client(name, contact, address string) int64 {
+func (l *loader) client(name, contact, email, address string) int64 {
 	if l.err != nil {
 		return 0
 	}
-	id, err := l.app.CreateClient(l.ctx, app.Client{Name: name, ContactName: contact, Address: address})
+	id, err := l.app.CreateClient(l.ctx, app.Client{Name: name, ContactName: contact, ContactEmail: email, Address: address})
 	l.keep(err)
 	return id
 }
@@ -330,7 +356,7 @@ func (l *loader) close(by app.User, m billing.Month, agreements ...int64) {
 			Month: m, Used: item.Line.Used, Balance: item.Window.Balance,
 		})
 		if err == nil && ref != nil {
-			if err = l.app.IssueInvoice(l.ctx, ref.ID); err == nil && (item.Agreement.ClientName != "Brightwater" || m.Before(l.today.In().Add(-2))) {
+			if err = l.app.IssueInvoice(l.ctx, ref.ID, nil); err == nil && (item.Agreement.ClientName != "Brightwater" || m.Before(l.today.In().Add(-2))) {
 				closed := l.now
 				l.now = closed.AddDate(0, 0, 3+int(ref.ID*5%11))
 				if today := l.today.Time(); today.Before(l.now) {

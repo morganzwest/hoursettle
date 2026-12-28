@@ -103,6 +103,13 @@ func TestSCIM(t *testing.T) {
 	browser.call("GET", "/api/projects", nil, 401)
 	w.expect("back on", at(patch("/Users/"+maya, `{"op":"replace","value":{"active":true}}`, 200), "active"), true)
 
+	// A link sent to an old address is no way in once the address has changed.
+	reset := at(priya.call("POST", "/api/people/"+maya+"/reset", obj{}, 200), "secret").(string)
+	browser.get("/api/links/" + reset)
+	patch("/Users/"+maya, `{"op":"replace","path":"userName","value":"may@example.com"}`, 200)
+	browser.call("GET", "/api/links/"+reset, nil, 404)
+	patch("/Users/"+maya, `{"op":"replace","path":"userName","value":"maya@example.com"}`, 200)
+
 	// The last admin stays, whatever the provider says.
 	patch("/Users/"+str(priya.id), `{"op":"replace","value":{"active":false}}`, 409)
 	d.call("DELETE", "/Users/"+str(priya.id), "", 409)

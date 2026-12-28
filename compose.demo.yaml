@@ -4,8 +4,10 @@ name: hoursettle-demo
 services:
   app:
     build: .
-    command: demo
-    depends_on: [db]
+    command: demo mail:1025
+    depends_on:
+      db: { condition: service_started }
+      mail: { condition: service_healthy }
     ports: ["127.0.0.1:8080:8080"]
     environment:
       HOURSETTLE_DATABASE_URL: postgres://hoursettle:demo@db:5432/hoursettle
@@ -17,3 +19,7 @@ services:
       POSTGRES_USER: hoursettle
       POSTGRES_PASSWORD: demo
     tmpfs: ["/var/lib/postgresql"]
+  # Catches every email instead of sending it. Read them at localhost:8025.
+  mail:
+    image: axllent/mailpit:v1.34
+    ports: ["127.0.0.1:8025:8025"]

@@ -32,13 +32,26 @@ Then run `docker compose up -d --wait` again.
 | In `.env` | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. It is fixed the first time the database starts. |
-| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes and OpenID Connect. If it is lost or changed, both have to be set up again. |
-| `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. |
+| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect and email. If it is lost or changed, all three have to be set up again. |
+| `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. Links in email lead there. |
+| `HOURSETTLE_EMAIL` | `off` stops all email, whatever is set inside Hoursettle. |
 | `HOURSETTLE_PROXY` | `true` if every request comes through a proxy. |
 | `COMPOSE_PROFILES` | `https` starts the HTTPS server included. |
 | `TZ` | Decides when a day, and so a month, ends. |
 
 Everything else is set inside Hoursettle.
+
+## Send email
+
+Email is optional. It needs `HOURSETTLE_SECRET_KEY`, and `HOURSETTLE_URL` set to the address people use.
+
+1. Get the SMTP details from whoever provides your email: a server, a port, a username and a password. Google and Microsoft may want an app password, or an administrator to allow it. A relay such as Amazon SES or Postmark works too.
+2. In Hoursettle, open **Email**, fill them in and choose **Send a test**.
+3. Turn on **Send email** and save.
+
+Use a from address that your mail server is allowed to send for. Messages are much less likely to land in junk if the domain has SPF and DKIM records for that server.
+
+Late payment reminders are off until you turn them on, on the same page.
 
 ## Back it up
 
@@ -53,6 +66,8 @@ Run it every day from a scheduler, and keep copies on another computer. Keep a c
 ## Restore it
 
 This **replaces everything** in Hoursettle with the backup.
+
+**If Hoursettle sends email, put `HOURSETTLE_EMAIL=off` in `.env` first.** The backup does not know about payments marked or email sent since, so clients who have paid could be chased, and email that was waiting could go twice. After restoring, bring payments up to date, then remove the line and run `docker compose up -d` again. What was waiting is dropped, reminders due while it was off are left out, and none goes until the day after. For a copy that you only want to try something on, keep `HOURSETTLE_EMAIL=off`.
 
 ```sh
 docker compose stop app

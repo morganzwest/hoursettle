@@ -1,4 +1,4 @@
-import type { Agreement, Kind } from './types'
+import type { Agreement, Kind, SentEmail } from './types'
 
 const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' })
 
@@ -90,6 +90,19 @@ export function monthRange(date: string, away = 0, length = 1): [string, string]
   return [day(month - 1 + away, 1), day(month - 1 + away + length, 0)]
 }
 
+const clockTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
+
+/** A moment in the reader's own time, such as "today at 10:42" or "3 March". */
+export function moment(at: string, now = new Date()): string {
+  const then = new Date(at)
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 86_400_000)
+  const time = clockTime.format(then)
+  if (days === 0) return `today at ${time}`
+  if (days === 1) return `yesterday at ${time}`
+  if (days === -1) return `tomorrow at ${time}`
+  return then.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', ...(then.getFullYear() !== now.getFullYear() && { year: 'numeric' }) })
+}
+
 /** Today where the person is, not in UTC. */
 export function today(): string {
   const d = new Date()
@@ -104,6 +117,19 @@ export function weekRange(from: string): string {
 }
 
 export const invoiceNumber = (n: number) => String(n).padStart(4, '0')
+
+/** Everything sent about an invoice in one go, newest first. Copies for the company are left out. */
+export function sendings(emails: SentEmail[]) {
+  const times = [...new Set(emails.filter((e) => !e.copy).map((e) => e.at))]
+  return times.map((at) => {
+    const all = emails.filter((e) => e.at === at && !e.copy).reverse()
+    const those = (status: SentEmail['status']) => all.filter((e) => e.status === status)
+    return { at, kind: all[0]!.kind, sent: those('sent'), waiting: those('waiting'), failed: those('failed') }
+  })
+}
+
+/** Words in a row: "a, b and c". */
+export const listed = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`)
 
 /** The terms in force on a date. */
 export const termsOn = (a: Agreement, date: string) => a.terms.findLast((t) => t.from <= date) ?? a.terms[0]!

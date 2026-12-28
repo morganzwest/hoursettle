@@ -44,6 +44,10 @@ export interface Session {
   logo?: string
   /** Clients can sign in too, on a page of their own. */
   portal?: boolean
+  /** Links can be emailed, and forgotten passwords replaced. */
+  email: boolean
+  /** The company sends reminders about late invoices. */
+  reminders?: boolean
 }
 
 export interface Person extends User {
@@ -53,7 +57,7 @@ export interface Person extends User {
 
 export interface People {
   users: Person[]
-  invites: { id: number; email: string; role: Role; expiresAt: string; team: string }[]
+  invites: { id: number; email: string; role: Role; expiresAt: string; team: string; emailStatus?: EmailState; emailProblem?: string }[]
 }
 
 export interface Team {
@@ -120,6 +124,10 @@ export interface Client {
   reference: string
   /** Null means the company's usual. */
   paymentDays: number | null
+  /** Where invoices go, if not to the contact. */
+  invoiceEmail?: string
+  /** No reminders about late invoices. */
+  remindersPaused?: boolean
 }
 
 export interface ClientTeam {
@@ -475,6 +483,8 @@ export interface Contact {
   joined: boolean
   linkExpiresAt?: string
   lastSignInAt?: string
+  emailStatus?: EmailState
+  emailProblem?: string
 }
 
 export interface ClientPortal {
@@ -493,6 +503,8 @@ export interface PortalSession {
   logo?: string
   colour?: string
   contact: Contact | null
+  /** Forgotten passwords can be replaced by email. */
+  email?: boolean
 }
 
 export interface PortalHome {
@@ -517,4 +529,82 @@ export type Area = 'billing' | 'clients' | 'time' | 'people' | 'access' | 'porta
 export interface Activity {
   events: { id: number; at: string; actor: string; area: Area; summary: string }[]
   more: boolean
+}
+
+export interface EmailSettings {
+  enabled: boolean
+  host: string
+  port: number
+  security: 'starttls' | 'tls' | 'none'
+  username: string
+  /** Only ever sent in. Leave it out to keep the one saved. */
+  password?: string
+  fromName: string
+  fromAddress: string
+  replyTo: string
+  copyTo: string
+  reminders: boolean
+  /** Days after the due date, in order. */
+  reminderDays: number[]
+  reminderNote: string
+}
+
+export interface EmailPanel extends EmailSettings {
+  hasPassword: boolean
+  /** Why it cannot be turned on. */
+  blocked?: string
+  /** What is wrong with the mail server now. */
+  problem?: string
+  /** Invoices past their due date. */
+  late: number
+  /** When the next reminder goes. */
+  next: string | null
+}
+
+export interface SentEmail {
+  id: number
+  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder'
+  to: string
+  /** For the company's own records. */
+  copy?: boolean
+  invoiceId?: number
+  number?: number
+  clientName?: string
+  status: EmailState
+  problem?: string
+  at: string
+  sentAt: string | null
+  nextAt?: string
+}
+
+export type EmailState = 'waiting' | 'sent' | 'failed' | 'cancelled'
+
+export interface SentPage {
+  emails: SentEmail[]
+  more: boolean
+  all: number
+  waiting: number
+  failed: number
+}
+
+export interface InvoiceMail {
+  to: string[]
+  message: string
+}
+
+export interface InvoiceEmails extends InvoiceMail {
+  on: boolean
+  history: SentEmail[]
+  /** Only while it is unpaid, and the company sends reminders. */
+  reminder?: { state: 'next' | 'done' | 'stopped' | 'paused' | 'nowhere'; on?: string; to?: string[] }
+}
+
+export interface EmailStatus {
+  on: boolean
+  problem?: string
+  /** Unpaid invoices whose latest email did not reach everybody. */
+  failed: { id: number; number: number }[]
+  /** The next day reminders go out, if it is soon. */
+  nextOn: string | null
+  next: { invoiceId: number; number: number; clientName: string; dueOn: string; to: string[]; totalPence: number }[]
 }

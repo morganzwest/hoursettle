@@ -72,4 +72,4 @@ docker compose run --rm app unlock you@example.com
 
 It turns passwords on, removes that admin's passkeys and authenticator app, and prints a link to choose a new password.
 
-For anyone else, an admin can use **People** to make a password link, or to remove their passkeys and codes.
+For anyone else, an admin can use **People** to email or make a password link, or to remove their passkeys and codes. Once [email](RUNNING.md#send-email) is on, people can also ask for a link from the sign-in page.

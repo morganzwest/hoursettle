@@ -123,6 +123,9 @@ type Invite struct {
 	Role      string    `json:"role"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	Team      string    `json:"team"` // empty for none
+	// EmailStatus is what became of the email with their link, if there was one.
+	EmailStatus  string `json:"emailStatus,omitempty"`
+	EmailProblem string `json:"emailProblem,omitempty"`
 }
 
 // Person is a user as shown to those who manage them.
@@ -188,10 +191,10 @@ func checkRole(role string) error {
 	return nil
 }
 
-// Invite returns the secret for a link that lets someone create an account.
-// They join a team too if one is given. Inviting the same email again replaces
-// the earlier link.
-func (a *App) Invite(ctx context.Context, email, role string, team *int64) (string, error) {
+// Invite makes a link that lets someone create an account. They join a team
+// too if one is given. Inviting the same email again replaces the earlier
+// link. It is emailed if send is true, and otherwise its secret is returned.
+func (a *App) Invite(ctx context.Context, email, role string, team *int64, send bool) (string, error) {
 	email, err := checkEmail(email)
 	if err != nil {
 		return "", err
@@ -210,19 +213,34 @@ func (a *App) Invite(ctx context.Context, email, role string, team *int64) (stri
 		return "", err
 	}
 	return a.createLink(ctx, store.CreateLinkParams{Email: email, Role: role, TeamID: team, ExpiresAt: a.now().Add(inviteLasts)},
-		"Invited "+email+" as "+roleName(role))
+		"Invited "+email+" as "+roleName(role), mailIf(send, mailInvite))
 }
 
-// ResetPassword returns the secret for a link that lets a user choose a new
-// password. Their current one works until then.
-func (a *App) ResetPassword(ctx context.Context, userID int64) (string, error) {
+// ResetPassword makes a link that lets a user choose a new password. Their
+// current one works until then. The link is emailed if send is true, and
+// otherwise its secret is returned.
+func (a *App) ResetPassword(ctx context.Context, userID int64, send bool) (string, error) {
 	user, err := a.User(ctx, userID)
 	if err != nil {
 		return "", err
 	}
+	signIn, err := a.q.GetAuth(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !signIn.PasswordOn {
+		return "", conflict("Passwords are turned off, so there is none to choose. %s signs in another way.", user.Name)
+	}
 	return a.createLink(ctx, store.CreateLinkParams{
 		Email: user.Email, Role: user.Role, UserID: &user.ID, ExpiresAt: a.now().Add(resetLasts),
-	}, "Made a password reset link for "+user.Name)
+	}, "Made a password reset link for "+user.Name, mailIf(send, mailReset))
+}
+
+func mailIf(send bool, kind string) string {
+	if send {
+		return kind
+	}
+	return ""
 }
 
 func roleName(role string) string {
@@ -232,18 +250,47 @@ func roleName(role string) string {
 	return "a " + role
 }
 
-func (a *App) createLink(ctx context.Context, p store.CreateLinkParams, summary string) (string, error) {
+// oneTime is a link that works once. Only its hash is stored.
+type oneTime struct {
+	secret string
+	hash   []byte
+}
+
+func newLink() oneTime {
 	secret := rand.Text()
-	p.TokenHash = hashSecret(secret)
-	return secret, a.tx(ctx, func(q *store.Queries) error {
-		if err := q.DeleteLinksFor(ctx, p.Email); err != nil {
+	return oneTime{secret, hashSecret(secret)}
+}
+
+// createLink emails the link as the kind given, or returns its secret if that
+// is empty.
+func (a *App) createLink(ctx context.Context, p store.CreateLinkParams, summary, mail string) (string, error) {
+	link := newLink()
+	p.TokenHash = link.hash
+	err := a.tx(ctx, func(q *store.Queries) error {
+		if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: p.Email, UserID: p.UserID}); err != nil {
 			return err
 		}
 		if err := q.CreateLink(ctx, p); err != nil {
 			return err
 		}
+		if mail != "" {
+			if err := a.mailLink(ctx, q, mail, p.Email, link.secret); err != nil {
+				return err
+			}
+		}
 		return a.record(ctx, q, AreaPeople, "%s", summary)
 	})
+	return a.handOver(link, mail, err)
+}
+
+// handOver returns a link's secret, unless it was emailed: then nobody else
+// needs it.
+func (a *App) handOver(link oneTime, mail string, err error) (string, error) {
+	if err != nil || mail == "" {
+		return link.secret, err
+	}
+	a.wake()
+	return "", nil
 }
 
 func hashSecret(secret string) []byte {
@@ -310,6 +357,10 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 
 	var user User
 	err = a.tx(ctx, func(q *store.Queries) error {
+		// First, as whoever turns an account off does, and then deletes its links.
+		if err := q.LockUsers(ctx); err != nil {
+			return err
+		}
 		row, err := q.TakeLink(ctx, store.TakeLinkParams{TokenHash: hashSecret(secret), ExpiresAt: a.now()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errLink
@@ -319,6 +370,10 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 		var created store.User
 		if row.UserID != nil {
 			if err := q.SetPassword(ctx, store.SetPasswordParams{ID: *row.UserID, PasswordHash: params.PasswordHash}); err != nil {
+				return err
+			}
+			// They may have asked for more than one.
+			if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: row.Email, UserID: row.UserID}); err != nil {
 				return err
 			}
 			created, err = q.GetUser(ctx, *row.UserID)
@@ -370,6 +425,12 @@ func (a *App) UpdateAccess(ctx context.Context, id int64, role string, active bo
 		}
 		if old.Role != role {
 			if err := a.record(ctx, q, AreaPeople, "Made %s %s instead of %s", old.Name, roleName(role), roleName(old.Role)); err != nil {
+				return err
+			}
+		}
+		if old.Active && !active {
+			// Turning it back on later must not bring an old link back.
+			if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: old.Email, UserID: &id}); err != nil {
 				return err
 			}
 		}

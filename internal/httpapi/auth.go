@@ -130,6 +130,9 @@ type sessionBody struct {
 	Options *app.SignInOptions `json:"options,omitempty"`
 	Notice  string             `json:"notice,omitempty"`
 	Portal  bool               `json:"portal,omitempty"` // clients can sign in elsewhere
+	Email   bool               `json:"email"`            // links can be emailed
+	// Reminders is whether the company sends them about late invoices.
+	Reminders bool `json:"reminders,omitempty"`
 }
 
 func (s *server) session(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +146,12 @@ func (s *server) describeSession(ctx context.Context) (sessionBody, error) {
 	if body.Logo, err = s.app.LogoVersion(ctx); err != nil {
 		return body, err
 	}
+	var reminders bool
+	if body.Email, reminders, err = s.app.EmailOn(ctx); err != nil {
+		return body, err
+	}
 	if body.User, err = s.signedIn(ctx); err != nil || body.User != nil {
+		body.Reminders = reminders && body.User != nil && body.User.Can(app.ScopeBilling)
 		return body, err
 	}
 	if body.NeedsSetup, err = s.app.NeedsSetup(ctx); err != nil || body.NeedsSetup {

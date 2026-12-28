@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 
 	"github.com/morganzwest/hoursettle/internal/billing"
 	"github.com/morganzwest/hoursettle/internal/store"
@@ -19,6 +20,17 @@ type Client struct {
 	Reference string `json:"reference"`
 	// PaymentDays is how long they have to pay. Nil means the company's usual.
 	PaymentDays *int32 `json:"paymentDays"`
+	// InvoiceEmail is where invoices go. Empty means the contact. It and
+	// RemindersPaused, about late invoices, are only for those who see money.
+	InvoiceEmail    string `json:"invoiceEmail,omitempty"`
+	RemindersPaused bool   `json:"remindersPaused,omitempty"`
+}
+
+func toClient(c store.Client) Client {
+	return Client{
+		ID: c.ID, Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address, Active: c.Active,
+		Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail, RemindersPaused: c.RemindersPaused,
+	}
 }
 
 func (c *Client) check() error {
@@ -36,9 +48,13 @@ func (c *Client) check() error {
 	if c.PaymentDays != nil && (*c.PaymentDays < 0 || *c.PaymentDays > 365) {
 		return errPaymentDays
 	}
-	if c.ContactEmail != "" {
-		_, err := checkEmail(c.ContactEmail)
-		return err
+	for _, email := range []*string{&c.ContactEmail, &c.InvoiceEmail} {
+		if *email = strings.TrimSpace(*email); *email == "" {
+			continue
+		}
+		if _, err := checkEmail(*email); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -55,7 +71,7 @@ func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 		var err error
 		id, err = q.CreateClient(ctx, store.CreateClientParams{
 			Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address,
-			Reference: c.Reference, PaymentDays: c.PaymentDays,
+			Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail,
 		})
 		if err != nil {
 			return taken(err, clientTaken)
@@ -78,6 +94,27 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 		if err := q.UpdateClient(ctx, store.UpdateClientParams(c)); err != nil {
 			return taken(err, clientTaken)
 		}
+		if old.RemindersPaused != c.RemindersPaused {
+			verb := "Paused"
+			if c.RemindersPaused {
+				err = q.CancelClientReminders(ctx, c.ID)
+			} else {
+				verb = "Started"
+				err = q.SetClientRemindersFrom(ctx, store.SetClientRemindersFromParams{ID: c.ID, RemindersFrom: a.tomorrow()})
+			}
+			if err != nil {
+				return err
+			}
+			if err := a.record(ctx, q, AreaClients, "%s late payment reminders for %s", verb, c.Name); err != nil {
+				return err
+			}
+		}
+		if old.InvoiceEmail+old.ContactEmail == "" && c.InvoiceEmail+c.ContactEmail != "" {
+			// They could not be reminded before. Do not start with an old one.
+			if err := q.SetClientRemindersFrom(ctx, store.SetClientRemindersFromParams{ID: c.ID, RemindersFrom: a.tomorrow()}); err != nil {
+				return err
+			}
+		}
 		if old.Active != c.Active {
 			verb := "Archived"
 			if c.Active {
@@ -91,6 +128,7 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 		what.add(old.Name != c.Name, "name")
 		what.add(old.ContactName != c.ContactName, "contact")
 		what.add(old.ContactEmail != c.ContactEmail, "email")
+		what.add(old.InvoiceEmail != c.InvoiceEmail, "address for invoices")
 		what.add(old.Address != c.Address, "address")
 		what.add(old.Reference != c.Reference, "reference")
 		what.add(!equalPtr(old.PaymentDays, c.PaymentDays), "payment days")

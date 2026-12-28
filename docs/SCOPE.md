@@ -1,6 +1,6 @@
 # Hoursettle: scope
 
-28 December 2026. Every stage in the [build order](#build-order) is built. Stages 0 to 4 were v1. Stages 5 to 8 were v2: teams, more ways to sign in and a new interface. Stages 9 to 11 are v3: what a business needs from day to day, a client portal, and reports.
+28 December 2026. Every stage in the [build order](#build-order) is built. Stages 0 to 4 were v1. Stages 5 to 8 were v2: teams, more ways to sign in and a new interface. Stages 9 to 11 were v3: what a business needs from day to day, a client portal, and reports. Stage 12 starts v4.
 
 ## What it is
 
@@ -104,7 +104,7 @@ Every route in the API needs exactly one scope. A test tries each of them as eac
 | Work | Own time, assigned projects, own account | Everyone |
 | Clients | Dashboards, clients and teams, limited to the clients of their own teams | Anyone on a team, managers, admins |
 | Billing | Every client, agreements, projects, teams, month end, invoices | Managers, admins |
-| Admin | People, roles, company details, the client portal, authentication, activity | Admins |
+| Admin | People, roles, company details, email, the client portal, authentication, activity | Admins |
 | Portal | One client's own time and invoices, as far as the portal's settings allow | That client's contacts, who have no other access |
 
 ### Teams
@@ -160,11 +160,11 @@ Everything here is set on the Authentication page, and everything but passwords 
 3. While closing, the manager can waive some or all of the overage, with a reason that is kept private.
 4. Hoursettle drafts an invoice for that agreement and month, with the monthly fee and, at the end of a window, any overage.
 5. The invoice includes the month-by-month variance table, so the client can see why they are being charged.
-6. The manager issues it, which gives it the next number and fixes its contents, then prints it or saves it as a PDF from the browser, sends it, and later marks it paid.
+6. The manager issues it, which gives it the next number and fixes its contents, then emails it or downloads it as a PDF, and later marks it paid.
 
 A mistake can be undone. The latest closed month of an agreement can be reopened, which discards its draft. If the invoice was already issued, it has to be voided first, and its number is never used again.
 
-Nothing goes to a client automatically. Invoices carry one optional tax rate, so VAT works without being required.
+Nothing goes to a client automatically unless an admin turns on late payment reminders. Invoices carry one optional tax rate, so VAT works without being required.
 
 Payment terms and a reference can be set for each client. An invoice past its due date is shown as late.
 
@@ -185,6 +185,15 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Excel files hold dates, hours and money as real values. Totals are formulas that follow the filters. CSV files are there too.
 - Agreements and invoices cannot be split by person or project, so those sheets cover each client in full.
 
+## Email
+
+[What it does, rule by rule](features/email.md).
+
+- Off by default. An admin enters the company's own mail server, so nothing goes through anyone else.
+- Mail waits in a queue in the database. A slow or broken server holds nobody up, and a restart loses nothing.
+- Invoices go with a PDF. Invites and password links can be emailed or copied.
+- Late payment reminders go out on up to three chosen days, counted from the due date, in office hours, and stop once an invoice is paid.
+
 ## Activity
 
 Admins can see who changed what, and when: sign-ins, access, clients, agreements and billing. It cannot be edited.
@@ -199,7 +208,9 @@ Anyone should be able to run this without signing up for a service, so Hoursettl
 | Database | Postgres, with sqlc and pgx | Plain SQL in, typed Go out, with no ORM. |
 | Migrations | goose | The schema lives in the repo. |
 | Login | Passwords, passkeys, codes, OpenID Connect, SAML and SCIM, with sessions stored in Postgres | No outside service needed. Maintained libraries do the hashing, sessions and protocols. |
-| Invites and resets | A manager creates a link and shares it | Works without an email server. |
+| Invites and resets | A link, emailed or copied | Works without an email server. |
+| Email | go-mail, through any SMTP server | Most companies already have one. |
+| Invoices as PDFs | go-pdf | No browser needed on the server. |
 | Frontend | Vue 3, Tailwind, shadcn-vue and Vite | Built to static files that the Go program serves. The components live in the repo, and no dropdown or date picker is left to the browser. |
 | Excel | excelize | Writes large files without holding them all in memory. |
 | Running it | Docker Compose: Postgres and one Go program that also serves the Vue app, with Caddy for HTTPS if wanted | One command to try it. |
@@ -211,6 +222,8 @@ internal/app/         the rules: closing months, invoices, access, signing in
 internal/store/       SQL queries and the Go generated from them
 internal/httpapi/     routes, sessions, access checks, SCIM, exports
 internal/workbook/    writes Excel files
+internal/invoicepdf/  writes invoices as PDFs
+internal/mailer/      talks to the mail server
 internal/demo/        sample data
 migrations/
 web/                  the Vue app
@@ -234,6 +247,7 @@ compose.demo.yaml     sample data, nothing kept
 - `invoices`, `invoice_lines`
 - `logo`, `portal_settings`, `client_portals` (a client's own settings), `contacts`
 - `saved_reports`, `events` (the activity log)
+- `email_settings`, `emails` (waiting and sent), `invoice_reminders`, `contact_resets` (password links that contacts asked for)
 
 Each installation serves one company, so there is no `accounts` table.
 
@@ -253,6 +267,7 @@ Each installation serves one company, so there is no `accounts` table.
 | 9. Business use | Denser screens, activity log, late invoices, search, CSV files, HTTPS, backups | It can be installed, backed up and restored from the guide alone |
 | 10. Client portal | Contacts, settings, logo, preview | A test shows that nothing switched off is ever sent |
 | 11. Reports | Grouping, saved reports, Excel | Every formula in an exported file is worked out and checked by a test |
+| 12. Email | Mail server, PDFs, invoices, links, late payment reminders | A test server that misbehaves loses nothing and sends nothing twice |
 
 ## Not included
 
@@ -263,7 +278,7 @@ Each installation serves one company, so there is no `accounts` table.
 | Prepaid blocks of hours | Has no monthly cycle, so it needs its own rules |
 | Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |
-| Live timer, emailed invoices, online payment | Convenience, not needed to bill correctly |
+| Live timer, online payment | Convenience, not needed to bill correctly |
 | Credit notes | A wrong invoice is voided and issued again |
 | Codes, passkeys or SSO for clients' contacts | They sign in with a password |
 | Cost and profit reports | Needs salary data and tighter access rules |

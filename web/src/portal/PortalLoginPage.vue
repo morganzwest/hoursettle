@@ -30,7 +30,10 @@ const signIn = () =>
       <TextField v-model="form.password" label="Password" type="password" autocomplete="current-password" required />
       <ErrorNote :message="error" />
       <Button class="w-full" size="lg" :disabled="busy">Sign in</Button>
-      <p class="text-center text-xs text-muted-foreground">Forgotten your password? Ask {{ portal!.company }} for a new link.</p>
+      <p class="text-center text-xs text-muted-foreground">
+        <RouterLink v-if="portal!.email" to="/portal/forgot" class="underline underline-offset-4">Forgotten your password?</RouterLink>
+        <template v-else>Forgotten your password? Ask {{ portal!.company }} for a new link.</template>
+      </p>
     </form>
   </PortalFrame>
 </template>

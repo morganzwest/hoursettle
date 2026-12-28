@@ -95,7 +95,10 @@ const sso = (provider: 'oidc' | 'saml') => location.assign(`/api/sso/${provider}
           <TextField v-model="form.password" label="Password" type="password" autocomplete="current-password" required />
           <Button class="w-full" size="lg" :disabled="busy">Sign in</Button>
         </form>
-        <p class="text-center text-xs text-muted-foreground">Forgotten your password? Ask an admin for a reset link.</p>
+        <p class="text-center text-xs text-muted-foreground">
+          <RouterLink v-if="start.email" to="/forgot" class="underline underline-offset-4">Forgotten your password?</RouterLink>
+          <template v-else>Forgotten your password? Ask an admin for a reset link.</template>
+        </p>
       </template>
       <p v-if="start.portal" class="text-center text-xs text-muted-foreground">Are you a client? <RouterLink to="/portal/login" class="underline underline-offset-4">Go to the client portal</RouterLink></p>
     </div>

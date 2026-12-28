@@ -67,13 +67,16 @@ func (s *server) requireContact(next http.Handler) http.Handler {
 type portalSession struct {
 	app.PortalBrand
 	Contact *app.Contact `json:"contact"`
+	Email   bool         `json:"email,omitempty"` // can send a link for a forgotten password
 }
 
 func (s *server) portalSession(w http.ResponseWriter, r *http.Request) {
 	var body portalSession
 	var err error
 	if body.PortalBrand, err = s.app.PortalBrand(r.Context()); err == nil && body.Open {
-		body.Contact, err = s.contact(r.Context())
+		if body.Contact, err = s.contact(r.Context()); err == nil {
+			body.Email, _, err = s.app.EmailOn(r.Context())
+		}
 	}
 	s.reply(w, r, body, err)
 }
@@ -179,6 +182,14 @@ func (s *server) portalRoutes(r chi.Router, client whose) {
 			}
 		}
 	})
+	r.With(s.slowDownEach(30)).Get("/invoices/{invoice}/pdf", func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := client(w, r); ok {
+			if invoice, ok := number(w, r, "invoice"); ok {
+				out, err := s.app.PortalInvoicePDF(r.Context(), id, invoice)
+				s.sendPDF(w, r, out, err)
+			}
+		}
+	})
 }
 
 func queryMonth(w http.ResponseWriter, r *http.Request) (billing.Month, bool) {
@@ -213,16 +224,18 @@ func (s *server) inviteContact(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name  string `json:"name"`
 		Email string `json:"email"`
+		sending
 	}
 	if id, ok := id(w, r); ok && read(w, r, &in) {
-		link, err := s.app.InviteContact(r.Context(), id, in.Name, in.Email)
+		link, err := s.app.InviteContact(r.Context(), id, in.Name, in.Email, in.Send)
 		s.reply(w, r, secret{link}, err)
 	}
 }
 
 func (s *server) contactLink(w http.ResponseWriter, r *http.Request) {
-	if id, ok := id(w, r); ok {
-		link, err := s.app.ContactLink(r.Context(), id)
+	var in sending
+	if id, ok := id(w, r); ok && readIfAny(w, r, &in) {
+		link, err := s.app.ContactLink(r.Context(), id, in.Send)
 		s.reply(w, r, secret{link}, err)
 	}
 }
