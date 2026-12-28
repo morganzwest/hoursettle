@@ -1,0 +1,733 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// calendarSite answers for every calendar's site, without a network.
+type calendarSite struct{ w *world }
+
+func (s calendarSite) RoundTrip(r *http.Request) (*http.Response, error) {
+	out := httptest.NewRecorder()
+	if s.w.site == nil {
+		out.WriteHeader(http.StatusInternalServerError)
+	} else {
+		s.w.site(out, r)
+	}
+	return out.Result(), nil
+}
+
+func timeSettings(changes obj) obj {
+	in := obj{
+		"approval": "off", "approvalFrom": "2026-03-02", "weekMinutes": nil, "nudges": true, "skipNext": false, "timers": false, "calendars": false, "people": []obj{},
+	}
+	for k, v := range changes {
+		in[k] = v
+	}
+	return in
+}
+
+func (p *person) setTime(changes obj) {
+	p.w.t.Helper()
+	p.call("PUT", "/api/time-settings", timeSettings(changes), 204)
+}
+
+func (p *person) submit(want int, weeks ...string) {
+	p.w.t.Helper()
+	p.call("POST", "/api/week/submit", obj{"weeks": weeks, "note": ""}, want)
+}
+
+// statuses is how the parts of a person's own week stand.
+func (p *person) statuses(day string) string {
+	p.w.t.Helper()
+	out := []string{}
+	for _, part := range at(p.get("/api/week?day="+day), "parts").([]any) {
+		s := at(part, "status").(string)
+		if at(part, "changed") == true {
+			s += " changed"
+		}
+		if at(part, "asked") == true {
+			s += " asked"
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, ", ")
+}
+
+// approve approves a week as it is now.
+func (p *person) approve(whose *person, first string, want int) {
+	p.w.t.Helper()
+	path, status := "/api/approvals/week?user="+str(whose.id)+"&first="+first, 200
+	if want == 403 {
+		status = 403 // they cannot look at it either
+	}
+	week := p.call("GET", path, nil, status)
+	p.call("POST", "/api/approvals/approve", obj{"userId": whose.id, "first": first, "version": at(week, "version")}, want)
+}
+
+func (p *person) sendBack(whose *person, first, reason string, want int) {
+	p.w.t.Helper()
+	p.call("POST", "/api/approvals/return", obj{"userId": whose.id, "first": first, "reason": reason}, want)
+}
+
+// listed names the weeks in a list of approvals.
+func listed(v any) []string {
+	out := []string{}
+	for _, w := range v.([]any) {
+		out = append(out, str(at(w, "userId"))+" "+at(w, "first").(string))
+	}
+	return out
+}
+
+func (p *person) is(first string) string { return str(p.id) + " " + first }
+
+func TestSubmittingAndApproving(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	grace, sam := w.join(priya, "grace@example.com", "manager"), w.join(priya, "sam@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+	id := sam.add("/api/time", entry(project, "2026-03-09", 300))
+
+	// Off, nothing is asked.
+	w.expect("off", sam.statuses("2026-03-11"), "open")
+	w.expect("todo", sam.get("/api/week/todo"), obj{"mine": 0, "approvals": 0})
+	grace.call("POST", "/api/approvals/approve", obj{"userId": sam.id, "first": "2026-03-09", "version": ""}, 409)
+	w.expect("nobody approves", at(grace.get("/api/session"), "time", "approver"), false)
+
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-09"})
+	w.expect("on", at(grace.get("/api/session"), "time", "approver"), true)
+	w.expect("asked", sam.statuses("2026-03-11"), "open asked")
+	w.expect("before it began", sam.statuses("2026-03-04"), "open")
+	w.expect("todo", sam.get("/api/week/todo"), obj{"mine": 1, "approvals": 0})
+	w.expect("overdue", at(sam.get("/api/week?day=2026-03-18"), "overdue", 0, "first"), "2026-03-09")
+	w.expect("missing", listed(at(grace.get("/api/approvals"), "missing")), []string{sam.is("2026-03-09")})
+	w.expect("approvers", at(sam.get("/api/week?day=2026-03-18"), "approvers"), []string{"Sam", "Priya"}) // everyone who joins is called Sam
+
+	for _, weeks := range [][]string{{}, {"2026-03-10"}, {"2020-03-09"}, {"2030-03-11"}, {"2026-03-09", "2026-03-16", "2026-03-23"}} {
+		sam.submit(422, weeks...)
+	}
+	sam.submit(204, "2026-03-09")
+	w.expect("submitted", sam.statuses("2026-03-09"), "submitted")
+	w.expect("todo", grace.get("/api/week/todo"), obj{"mine": 0, "approvals": 1})
+	noMoney(t, "/api/week", sam.get("/api/week?day=2026-03-09"))
+
+	// Nobody approves their own, and members nobody's.
+	sam.call("POST", "/api/approvals/approve", obj{"userId": sam.id, "first": "2026-03-09", "version": ""}, 403)
+	sam.call("GET", "/api/approvals", nil, 403)
+
+	// It has to be what they looked at.
+	stale := at(grace.get("/api/approvals"), "submitted", 0, "version")
+	sam.call("PUT", "/api/time/"+id, entry(project, "2026-03-09", 330), 204)
+	w.expect("still submitted", sam.statuses("2026-03-09"), "submitted")
+	grace.call("POST", "/api/approvals/approve", obj{"userId": sam.id, "first": "2026-03-09", "version": stale}, 409)
+
+	grace.sendBack(sam, "2026-03-09", " ", 422)
+	grace.sendBack(sam, "2026-03-09", "Which project was this?", 204)
+	grace.sendBack(sam, "2026-03-09", "Again", 409)
+	week := at(sam.get("/api/week?day=2026-03-09"), "parts", 0)
+	w.expect("reason", at(week, "reason"), "Which project was this?")
+	w.expect("by", at(week, "by"), "Sam")
+	w.expect("asked again", sam.statuses("2026-03-09"), "returned asked")
+	w.expect("todo", sam.get("/api/week/todo"), obj{"mine": 1, "approvals": 0})
+	sam.submit(204, "2026-03-09")
+	w.expect("no reason now", at(sam.get("/api/week?day=2026-03-09"), "parts", 0, "reason"), "")
+	grace.approve(sam, "2026-03-09", 204)
+	grace.approve(sam, "2026-03-09", 409)
+	w.expect("approved", sam.statuses("2026-03-09"), "approved")
+	sam.submit(204, "2026-03-09")
+	w.expect("still approved", sam.statuses("2026-03-09"), "approved")
+
+	// Whoever could approve it can change it. Anybody else sends it back.
+	grace.call("PUT", "/api/time/"+id, entry(project, "2026-03-09", 340), 204)
+	w.expect("changed by a manager", sam.statuses("2026-03-09"), "approved")
+	sam.call("PUT", "/api/time/"+id, entry(project, "2026-03-09", 350), 204)
+	w.expect("changed by them", sam.statuses("2026-03-09"), "submitted changed")
+	grace.approve(sam, "2026-03-09", 204)
+	other := sam.add("/api/time", entry(project, "2026-03-10", 10))
+	w.expect("added to", sam.statuses("2026-03-09"), "submitted changed")
+	grace.approve(sam, "2026-03-09", 204)
+	sam.call("DELETE", "/api/time/"+other, nil, 204)
+	w.expect("taken from", sam.statuses("2026-03-09"), "submitted changed")
+	grace.approve(sam, "2026-03-09", 204)
+
+	// Moving time changes both weeks, whether or not approval is on.
+	sam.submit(204, "2026-03-16")
+	grace.approve(sam, "2026-03-16", 204)
+	priya.setTime(nil)
+	sam.call("PUT", "/api/time/"+id, entry(project, "2026-03-17", 350), 204)
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-09"})
+	w.expect("moved from", sam.statuses("2026-03-09"), "submitted changed")
+	w.expect("moved to", sam.statuses("2026-03-16"), "submitted changed")
+
+	// Once it is over, a week can be approved for somebody who is not there.
+	w.travel("2026-03-25")
+	grace.approve(sam, "2026-03-23", 409) // not over
+	sam.add("/api/time", entry(project, "2026-03-23", 60))
+	w.travel("2026-03-30")
+	grace.approve(sam, "2026-03-23", 204)
+	w.expect("log", strings.HasPrefix(at(priya.get("/api/activity?area=time"), "events", 0, "summary").(string), "Approved the week of 23 March 2026 for Sam"), true)
+}
+
+func TestTheOnlyApprover(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	_, project := harbour(priya, nil, priya)
+	priya.setTime(obj{"approval": "block", "approvalFrom": "2026-03-09"})
+	id := priya.add("/api/time", entry(project, "2026-03-16", 60))
+	priya.submit(204, "2026-03-16")
+	w.expect("approved at once", priya.statuses("2026-03-16"), "approved")
+	priya.call("PUT", "/api/time/"+id, entry(project, "2026-03-16", 90), 204)
+	w.expect("still approved", priya.statuses("2026-03-16"), "approved")
+
+	// With somebody else to ask, it needs them.
+	grace := w.join(priya, "grace@example.com", "manager")
+	priya.call("PUT", "/api/time/"+id, entry(project, "2026-03-16", 95), 204)
+	w.expect("needs Grace", priya.statuses("2026-03-16"), "submitted changed")
+	priya.approve(priya, "2026-03-16", 403)
+	w.expect("not in her list", listed(at(priya.get("/api/approvals"), "submitted")), []string{})
+	w.expect("in Grace's", listed(at(grace.get("/api/approvals"), "submitted")), []string{priya.is("2026-03-16")})
+
+	// Unless they leave before doing it.
+	priya.call("PUT", "/api/people/"+str(grace.id), obj{"role": "manager", "active": false}, 204)
+	w.expect("back to her", listed(at(priya.get("/api/approvals"), "submitted")), []string{priya.is("2026-03-16")})
+	priya.approve(priya, "2026-03-16", 204)
+}
+
+func TestLeadsApproveTheirTeam(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	maya, sam, tom := w.join(priya, "maya@example.com", "member"), w.join(priya, "sam@example.com", "member"), w.join(priya, "tom@example.com", "member")
+	success := priya.team("Success", false, maya, sam)
+	priya.team("Sales", true, tom)
+	_, project := harbour(priya, nil, sam, tom)
+	client := str(at(priya.get("/api/projects"), 0, "clientId"))
+	internal := priya.add("/api/projects", obj{"name": "Research", "memberIds": []int64{sam.id}})
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-09"})
+
+	office := entry(internal, "2026-03-09", 60)
+	office["billable"] = false
+	sam.add("/api/time", office)
+	tom.add("/api/time", entry(project, "2026-03-09", 60))
+	sam.submit(204, "2026-03-09")
+	tom.submit(204, "2026-03-09")
+	w.expect("internal work on her team", listed(at(maya.get("/api/approvals"), "submitted")), []string{sam.is("2026-03-09")})
+	w.expect("not another team's", listed(at(maya.get("/api/approvals"), "missing")), []string{})
+	maya.call("GET", "/api/approvals/week?user="+str(tom.id)+"&first=2026-03-09", nil, 403)
+	maya.sendBack(tom, "2026-03-09", "No", 403)
+	w.expect("a team that is not a lead's", listed(at(sam.get("/api/approvals"), "submitted")), []string{})
+	noMoney(t, "/api/approvals", maya.get("/api/approvals"))
+	noMoney(t, "/api/approvals/week", maya.get("/api/approvals/week?user="+str(sam.id)+"&first=2026-03-09"))
+
+	// Not once there is time for a client that is not her team's.
+	sam.add("/api/time", entry(project, "2026-03-10", 60))
+	list := maya.get("/api/approvals")
+	w.expect("beyond her", at(list, "beyond"), 1)
+	w.expect("beyond her", listed(at(list, "submitted")), []string{})
+	maya.call("GET", "/api/approvals/week?user="+str(sam.id)+"&first=2026-03-09", nil, 403)
+	w.expect("who can", at(sam.get("/api/week?day=2026-03-09"), "approvers"), []string{"Priya"})
+
+	priya.call("PUT", "/api/clients/"+client+"/teams/"+success, obj{"ownerId": nil}, 204)
+	w.expect("who can now", len(at(sam.get("/api/week?day=2026-03-09"), "approvers").([]any)), 2)
+	maya.approve(sam, "2026-03-09", 204)
+
+	// Her own goes to a manager.
+	maya.submit(204, "2026-03-09")
+	maya.approve(maya, "2026-03-09", 403)
+	w.expect("a manager's list", listed(at(priya.get("/api/approvals"), "submitted")), []string{maya.is("2026-03-09"), tom.is("2026-03-09")})
+}
+
+func TestApprovalAtMonthEnd(t *testing.T) {
+	w := newWorld(t, "2026-02-03")
+	priya := w.admin()
+	sam, tom := w.join(priya, "sam@example.com", "member"), w.join(priya, "tom@example.com", "member")
+	agreement, project := harbour(priya, obj{"start": "2026-02-01", "kind": "monthly"}, sam, tom)
+	sam.add("/api/time", entry(project, "2026-02-04", 60))
+	priya.setTime(obj{"approval": "block", "approvalFrom": "2026-02-09"})
+	sam.add("/api/time", entry(project, "2026-02-10", 60))
+	sam.add("/api/time", entry(project, "2026-03-01", 60))
+	sam.add("/api/time", entry(project, "2026-02-27", 60))
+	w.travel("2026-03-04")
+	item := func() any { return at(priya.get("/api/month-end"), "items", 0) }
+	unapproved := func() []string {
+		out := []string{}
+		for _, u := range at(item(), "unapproved").([]any) {
+			out = append(out, at(u, "first").(string))
+		}
+		return out
+	}
+	closeEnd := "/api/agreements/" + agreement + "/close"
+
+	// Only weeks with time in the month, from the first week on.
+	w.expect("unapproved", unapproved(), []string{"2026-02-09", "2026-02-23"})
+	w.expect("blocked", at(item(), "blocked"), true)
+	w.expect("may be missing", len(at(item(), "unsubmitted").([]any)), 1) // Tom. Sam is listed already
+	priya.call("POST", closeEnd, closing("2026-02", 180, -420), 409)
+	priya.approve(sam, "2026-02-09", 204)
+
+	// Time put in an earlier week needs approving too, unless a manager did it.
+	early := sam.add("/api/time", entry(project, "2026-02-05", 30))
+	w.expect("a late change", unapproved(), []string{"2026-02-02", "2026-02-23"})
+	w.expect("asks for it", sam.statuses("2026-02-02"), "open asked")
+	priya.approve(sam, "2026-02-02", 204)
+	priya.call("PUT", "/api/time/"+early, entry(project, "2026-02-05", 40), 204)
+	w.expect("a manager's change", sam.statuses("2026-02-02"), "approved")
+	priya.approve(sam, "2026-02-23", 204)
+	w.expect("ready", unapproved(), []string{})
+	priya.call("POST", closeEnd, closing("2026-02", 220, -380), 200)
+
+	// Late time counts in March, and its week goes back for approval.
+	sam.add("/api/time", entry(project, "2026-02-11", 15))
+	w.expect("back again", sam.statuses("2026-02-11"), "submitted changed")
+	w.travel("2026-04-02")
+	w.expect("March waits for it", unapproved(), []string{"2026-02-09", "2026-03-01"})
+
+	// With a warning, it can be closed, and the log says so.
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-02-09"})
+	w.expect("not blocked", at(item(), "blocked"), false)
+	priya.call("POST", closeEnd, closing("2026-03", 75, -525), 200)
+	w.expect("log", strings.HasSuffix(at(priya.get("/api/activity?area=billing"), "events", 0, "summary").(string), "while 2 weeks are not approved"), true)
+
+	// A week whose time is all locked has nothing left to approve.
+	w.expect("dropped", listed(at(priya.get("/api/approvals"), "submitted")), []string{})
+	sam.submit(409, "2026-03-01")
+	priya.approve(sam, "2026-02-09", 409)
+	w.expect("closed months say nothing", at(priya.get("/api/month-end"), "items", 0, "unapproved"), []obj{})
+}
+
+// The first days of a week can be approved while the rest is still going on.
+func TestAWeekInTwoMonths(t *testing.T) {
+	w := newWorld(t, "2026-04-01")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+	priya.setTime(obj{"approval": "block", "approvalFrom": "2026-03-30", "weekMinutes": 2400})
+	sam.add("/api/time", entry(project, "2026-03-30", 60))
+	sam.add("/api/time", entry(project, "2026-04-01", 90))
+	week := sam.get("/api/week?day=2026-04-05")
+	w.expect("parts", sam.statuses("2026-04-01"), "open asked, open asked")
+	w.expect("first", at(week, "parts", 0, "last"), "2026-03-31")
+	w.expect("the whole week's time", at(week, "minutes"), 150)
+	w.expect("against the whole week's hours", at(week, "expectedMinutes"), 2400)
+	w.expect("nothing overdue yet", sam.get("/api/week/todo"), obj{"mine": 0, "approvals": 0})
+	sam.submit(204, "2026-03-30")
+	priya.approve(sam, "2026-03-30", 204)
+	sam.add("/api/time", entry(project, "2026-04-02", 90))
+	w.expect("parts", sam.statuses("2026-04-01"), "approved, open asked")
+
+	// A weekend at the start of a month is only asked for if somebody worked.
+	w.travel("2026-08-05")
+	w.expect("weekend", sam.statuses("2026-08-01"), "open asked, open")
+	w.expect("missing", strings.Contains(str(listed(at(priya.get("/api/approvals"), "missing"))), "2026-08-01"), false)
+	sam.add("/api/time", entry(project, "2026-08-01", 90))
+	w.expect("weekend", sam.statuses("2026-08-01"), "open asked, open asked")
+}
+
+func TestTimeSettings(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	panel := priya.get("/api/time-settings")
+	w.expect("off at first", at(panel, "approval"), "off")
+	w.expect("this week", at(panel, "approvalFrom"), "2026-03-16")
+	w.expect("next email", at(panel, "nextNudge"), "2026-03-20")
+	w.expect("nothing shown", at(sam.get("/api/session"), "time"), obj{"approval": false, "expected": false, "timer": false, "calendar": false, "approver": false})
+	for name, changes := range map[string]obj{
+		"some other approval": {"approval": "maybe"},
+		"a Tuesday":           {"approval": "warn", "approvalFrom": "2026-03-17"},
+		"no hours":            {"weekMinutes": 0},
+		"too many hours":      {"weekMinutes": 10081},
+		"less than none":      {"people": []obj{{"userId": sam.id, "weekMinutes": -1}}},
+		"the same person":     {"people": []obj{{"userId": sam.id, "weekMinutes": 1}, {"userId": sam.id, "weekMinutes": 2}}},
+	} {
+		if at(priya.call("PUT", "/api/time-settings", timeSettings(changes), 422), "error") == nil {
+			t.Errorf("%s: no reason given", name)
+		}
+	}
+	priya.call("PUT", "/api/time-settings", timeSettings(obj{"people": []obj{{"userId": 999, "weekMinutes": 1}}}), 404)
+	priya.setTime(obj{"weekMinutes": 2250, "timers": true, "people": []obj{{"userId": sam.id, "weekMinutes": 1200}}})
+	w.expect("their own", at(sam.get("/api/week?day=2026-03-18"), "expectedMinutes"), 1200)
+	w.expect("not on a project", at(priya.get("/api/week?day=2026-03-18"), "expectedMinutes"), nil)
+	harbour(priya, nil, priya)
+	w.expect("on a project", at(priya.get("/api/week?day=2026-03-18"), "expectedMinutes"), 2250)
+	priya.setTime(obj{"weekMinutes": 2250, "people": []obj{{"userId": sam.id, "weekMinutes": 0}}})
+	w.expect("none", at(sam.get("/api/week?day=2026-03-18"), "expectedMinutes"), nil)
+	priya.setTime(obj{"skipNext": true})
+	w.expect("skipped", at(priya.get("/api/time-settings"), "skipNext"), true)
+	w.travel("2026-03-21")
+	w.expect("not the one after", at(priya.get("/api/time-settings"), "skipNext"), false)
+}
+
+func TestMissingTimeEmails(t *testing.T) {
+	w := newWorld(t, "2026-03-04")
+	priya := w.admin()
+	people := map[string]*person{}
+	for _, name := range []string{"sam", "tom", "maya", "owen", "leo", "nadia"} {
+		people[name] = w.join(priya, name+"@example.com", "member")
+	}
+	sam, tom, maya, owen, leo := people["sam"], people["tom"], people["maya"], people["owen"], people["leo"]
+	_, project := harbour(priya, nil, sam, tom, maya, owen, leo)
+	smtp := priya.mail(nil)
+	priya.setTime(obj{"weekMinutes": 1200, "people": []obj{{"userId": owen.id, "weekMinutes": 0}}})
+	friday := func(day string, hour int) {
+		w.travel(day)
+		w.now = w.now.Add(time.Duration(hour-9) * time.Hour)
+	}
+
+	friday("2026-03-20", 15)
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	joined := w.join(priya, "rhea@example.com", "member") // this week, so not them
+	priya.add("/api/projects", obj{"name": "Research", "memberIds": []int64{joined.id}})
+	sam.add("/api/time", entry(project, "2026-03-16", 600))
+	sam.add("/api/time", entry(project, "2026-03-18", 150))
+	tom.add("/api/time", entry(project, "2026-03-17", 1200))
+	maya.submit(204, "2026-03-16")
+	w.expect("not before four", recipients(w.deliver(smtp)), []string{})
+	friday("2026-03-20", 16)
+	got := w.deliver(smtp)
+	w.expect("who", recipients(got), []string{"sam@example.com", "leo@example.com"})
+	if len(got) == 2 {
+		m := got[0]
+		w.expect("subject", m.Subject, "Your week is 7 hours 30 minutes short")
+		for _, want := range []string{"Tuesday, Thursday and Friday", "12 hours 30 minutes", "20 hours", address + "/week?week=2026-03-16"} {
+			if !strings.Contains(m.Text, want) {
+				t.Errorf("no %q in %s", want, m.Text)
+			}
+		}
+		noMoney(t, "the email", m.Text)
+	}
+	w.expect("once", recipients(w.deliver(smtp)), []string{})
+	friday("2026-03-21", 17)
+	w.expect("not on a Saturday", recipients(w.deliver(smtp)), []string{})
+
+	// Skipped, off, and just turned on.
+	priya.setTime(obj{"weekMinutes": 1200, "skipNext": true})
+	friday("2026-03-27", 17)
+	w.expect("skipped", recipients(w.deliver(smtp)), []string{})
+	priya.setTime(obj{"weekMinutes": 1200, "nudges": false})
+	friday("2026-04-03", 17)
+	w.expect("off", recipients(w.deliver(smtp)), []string{})
+	priya.setTime(obj{"weekMinutes": 1200})
+	w.expect("not on the day it is turned on", recipients(w.deliver(smtp)), []string{})
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.call("PUT", "/api/email", emailSettings(smtp, obj{"enabled": false}), 204)
+	friday("2026-04-10", 17)
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.call("PUT", "/api/email", emailSettings(smtp, nil), 204)
+	w.expect("nor when email is", recipients(w.deliver(smtp)), []string{})
+
+	// It is written when it goes, or not at all.
+	friday("2026-04-17", 17)
+	smtp.Answer("RCPT", "451 Later")
+	w.expect("held up", recipients(w.deliver(smtp)), []string{})
+	smtp.Answer("RCPT", "")
+	for _, p := range []*person{tom, maya, owen, leo, joined} {
+		p.submit(204, "2026-04-13")
+	}
+	sam.add("/api/time", entry(project, "2026-04-15", 300))
+	w.now = w.now.Add(2 * time.Hour)
+	got = w.deliver(smtp)
+	w.expect("only who is still short", recipients(got), []string{"sam@example.com"})
+	if len(got) == 1 {
+		w.expect("as it is now", got[0].Subject, "Your week is 15 hours short")
+	}
+}
+
+func TestSentBackEmail(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-09"})
+	sam.add("/api/time", entry(project, "2026-03-09", 60))
+	sam.submit(204, "2026-03-09")
+	priya.sendBack(sam, "2026-03-09", "Email is off", 204) // which is no problem
+	smtp := priya.mail(nil)
+	w.expect("nothing from before", recipients(w.deliver(smtp)), []string{})
+	sam.submit(204, "2026-03-09")
+	priya.sendBack(sam, "2026-03-09", "Split Monday by project.\n\nThanks", 204)
+	got := w.deliver(smtp)
+	w.expect("who", recipients(got), []string{"sam@example.com"})
+	if len(got) == 1 && (!strings.Contains(got[0].Text, "Priya sent back your week of 9 March 2026") || !strings.Contains(got[0].Text, "Split Monday by project.")) {
+		t.Error(got[0].Text)
+	}
+	sam.submit(204, "2026-03-09")
+	priya.sendBack(sam, "2026-03-09", "Once more", 204)
+	sam.submit(204, "2026-03-09")
+	w.expect("not once it is fixed", recipients(w.deliver(smtp)), []string{})
+}
+
+func TestTimer(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, obj{"kind": "monthly"}, sam)
+	hidden := priya.add("/api/projects", obj{"name": "Hidden"})
+	start := func(on string) obj { return obj{"on": on, "projectId": nil, "description": "", "billable": true} }
+	sam.call("POST", "/api/timer", start("2026-03-18"), 409)
+	priya.setTime(obj{"timers": true})
+	w.expect("none", at(sam.get("/api/timer"), "timer"), nil)
+	sam.call("POST", "/api/timer", start("2026-03-20"), 422)
+	sam.call("POST", "/api/timer", start("2026-03-18"), 204)
+	sam.call("POST", "/api/timer", start("2026-03-18"), 409)
+	running := func() json.RawMessage { return json.RawMessage(str(at(sam.get("/api/timer"), "timer", "id"))) }
+	id := running()
+	w.expect("somebody else's", at(priya.get("/api/timer"), "timer"), nil)
+	priya.call("DELETE", "/api/timer?id="+string(id), nil, 409)
+
+	fill := func(changes obj) obj {
+		in := obj{"id": id, "projectId": json.RawMessage(project), "description": "Login page", "billable": true}
+		for k, v := range changes {
+			in[k] = v
+		}
+		return in
+	}
+	sam.call("PUT", "/api/timer", fill(obj{"projectId": json.RawMessage(hidden)}), 404)
+	sam.call("PUT", "/api/timer", fill(nil), 204)
+	w.now = w.now.Add(42*time.Minute + 40*time.Second)
+	timer := at(sam.get("/api/timer"), "timer")
+	w.expect("description", at(timer, "description"), "Login page")
+	w.expect("so far", at(timer, "seconds"), 42*60+40)
+	noMoney(t, "/api/timer", timer)
+
+	// It keeps running until it can be saved.
+	for name, changes := range map[string]obj{"no project": {"projectId": nil}, "no description": {"description": " "}, "a day and more": {"minutes": 1441}, "nothing": {"minutes": 0}} {
+		if at(sam.call("POST", "/api/timer/stop", fill(changes), 422), "error") == nil {
+			t.Errorf("%s: no reason given", name)
+		}
+	}
+	w.expect("still running", running(), id)
+	sam.call("POST", "/api/timer/stop", fill(nil), 200)
+	sam.call("POST", "/api/timer/stop", fill(nil), 409)
+	list := sam.get("/api/time?from=2026-03-01&to=2026-03-31")
+	w.expect("one entry", len(list.([]any)), 1)
+	w.expect("minutes", at(list, 0, "minutes"), 43)
+	w.expect("billable", at(list, 0, "billable"), true)
+
+	// Past midnight, it is still the day it started.
+	w.now = w.now.Add(14 * time.Hour) // 23:42
+	sam.call("POST", "/api/timer", start("2026-03-18"), 204)
+	id = running()
+	w.now = w.now.Add(2 * time.Hour)
+	sam.call("POST", "/api/timer/stop", fill(nil), 200)
+	w.expect("the day it started", at(sam.get("/api/time?from=2026-03-18&to=2026-03-19"), 0, "workedOn"), "2026-03-18")
+
+	// Left running overnight, it does not guess.
+	sam.call("POST", "/api/timer", start("2026-03-19"), 204)
+	id = running()
+	w.now = w.now.Add(10 * time.Hour)
+	w.expect("long", at(sam.get("/api/timer"), "timer", "long"), true)
+	sam.call("POST", "/api/timer/stop", fill(nil), 422)
+	sam.call("POST", "/api/timer/stop", fill(obj{"minutes": 45}), 200)
+
+	// The month closed meanwhile, so it counts in the next.
+	w.travel("2026-03-31")
+	sam.call("POST", "/api/timer", start("2026-03-31"), 204)
+	id = running()
+	w.travel("2026-04-01")
+	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-01", 0, -600), 200)
+	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-02", 0, -600), 200)
+	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-03", 208, -392), 200)
+	sam.call("POST", "/api/timer/stop", fill(obj{"minutes": 30}), 200)
+	w.expect("next month", at(sam.get("/api/time?from=2026-03-31&to=2026-03-31"), 0, "countsIn"), "2026-04")
+
+	// Turned off, one that is running can still be stopped.
+	sam.call("POST", "/api/timer", start("2026-04-01"), 204)
+	id = running()
+	priya.setTime(nil)
+	w.expect("still shown", at(sam.get("/api/session"), "time", "timer"), true)
+	sam.call("DELETE", "/api/timer?id="+string(id), nil, 204)
+	w.expect("not now", at(sam.get("/api/session"), "time", "timer"), false)
+}
+
+func TestStoppingATimerTwiceAtOnce(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	_, project := harbour(priya, nil, priya)
+	priya.setTime(obj{"timers": true})
+	priya.call("POST", "/api/timer", obj{"on": "2026-03-18", "projectId": nil, "description": "", "billable": true}, 204)
+	id := json.RawMessage(str(at(priya.get("/api/timer"), "timer", "id")))
+	body := str(obj{"id": id, "projectId": json.RawMessage(project), "description": "Work", "billable": true, "minutes": 5})
+	var all sync.WaitGroup
+	for range 8 {
+		all.Go(func() {
+			res, err := priya.http.Post(address+"/api/timer/stop", "application/json", strings.NewReader(body))
+			if err == nil {
+				res.Body.Close()
+			}
+		})
+	}
+	all.Wait()
+	w.expect("entries", len(priya.get("/api/time?from=2026-03-18&to=2026-03-18").([]any)), 1)
+}
+
+// Every way of changing time locks its owner first and the agreement next, so
+// that none of them can wait for each other.
+func TestChangingTimeAtOnce(t *testing.T) {
+	w := newWorld(t, "2026-04-03")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, obj{"kind": "monthly", "start": "2026-03-01"}, sam)
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-02"})
+	ids := []string{}
+	for i := range 4 {
+		ids = append(ids, sam.add("/api/time", entry(project, fmt.Sprintf("2026-03-%02d", 10+i), 60)))
+	}
+	sam.submit(204, "2026-03-09")
+	var all sync.WaitGroup
+	send := func(p *person, method, path string, body any) {
+		all.Go(func() {
+			req, _ := http.NewRequest(method, address+path, strings.NewReader(str(body)))
+			res, err := p.http.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer res.Body.Close()
+			if text, _ := io.ReadAll(res.Body); res.StatusCode >= 500 {
+				t.Errorf("%s %s: %d %s", method, path, res.StatusCode, text)
+			}
+		})
+	}
+	for i := range 20 {
+		send(sam, "PUT", "/api/time/"+ids[i%4], entry(project, fmt.Sprintf("2026-03-%02d", 10+i%7), 60+i))
+		send(priya, "PUT", "/api/time/"+ids[(i+1)%4], entry(project, fmt.Sprintf("2026-03-%02d", 16-i%7), 60+i))
+		send(sam, "POST", "/api/week/submit", obj{"weeks": []string{"2026-03-09"}, "note": ""})
+		send(priya, "POST", "/api/approvals/return", obj{"userId": sam.id, "first": "2026-03-09", "reason": "Look again"})
+		send(priya, "POST", "/api/agreements/"+agreement+"/close", closing("2026-03", 240+i, 0))
+	}
+	all.Wait()
+}
+
+func ical(events ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "BEGIN:VCALENDAR\nBEGIN:VEVENT\n"+strings.Join(events, "\nEND:VEVENT\nBEGIN:VEVENT\n")+"\nEND:VEVENT\nEND:VCALENDAR\n")
+	}
+}
+
+func TestCalendar(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	w.now = w.now.Add(3 * time.Hour) // noon
+	priya := w.admin()
+	sam, tom := w.join(priya, "sam@example.com", "member"), w.join(priya, "tom@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+	const secret = "webcal://calendar.example/private-s3cret/basic.ics"
+	save := obj{"address": secret, "zone": "Europe/London"}
+	list := "/api/calendar/meetings?zone=Europe/London"
+	fetched := 0
+	serve := func(h http.HandlerFunc) {
+		w.site = func(out http.ResponseWriter, r *http.Request) { fetched++; h(out, r) }
+	}
+	serve(ical(
+		"UID:standup\nDTSTART:20260302T090000Z\nDURATION:PT15M\nRRULE:FREQ=WEEKLY\nSUMMARY:Stand-up",
+		"UID:call\nDTSTART:20260318T100000Z\nDURATION:PT1H\nSUMMARY:Harbour call",
+		"UID:later\nDTSTART:20260318T140000Z\nDURATION:PT1H\nSUMMARY:Not yet",
+		"UID:doctor\nDTSTART:20260317T100000Z\nDURATION:PT1H\nCLASS:PRIVATE\nSUMMARY:Doctor",
+		"UID:no\nDTSTART:20260317T100000Z\nDURATION:PT1H\nSUMMARY:Declined\nATTENDEE;PARTSTAT=DECLINED:mailto:sam@example.com",
+	))
+	sam.call("PUT", "/api/calendar", save, 409)
+	priya.setTime(obj{"calendars": true})
+	w.expect("not yet", sam.get("/api/calendar"), obj{"connected": false})
+	sam.call("PUT", "/api/calendar", obj{"address": "http://calendar.example/x.ics", "zone": "Europe/London"}, 422)
+	sam.call("PUT", "/api/calendar", obj{"address": secret, "zone": "Local"}, 422)
+	sam.call("PUT", "/api/calendar", save, 204)
+
+	// The address is encrypted, and never comes back.
+	info := sam.get("/api/calendar")
+	w.expect("site", at(info, "site"), "calendar.example")
+	var stored []byte
+	if err := w.pool.QueryRow(t.Context(), "SELECT address FROM calendars").Scan(&stored); err != nil || strings.Contains(string(stored), "s3cret") {
+		t.Errorf("stored as %q, %v", stored, err)
+	}
+
+	titles := func() []string {
+		out := []string{}
+		for _, m := range at(sam.get(list), "meetings").([]any) {
+			s := at(m, "day").(string)[5:] + " " + at(m, "start").(string) + " " + at(m, "title").(string)
+			if v := at(m, "ignored"); v != nil {
+				s += " ignored " + v.(string)
+			}
+			if at(m, "projectId") != nil {
+				s += " known"
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	all := sam.get(list)
+	if s := str(all) + str(info); strings.Contains(s, "s3cret") || strings.Contains(s, "UID") {
+		t.Errorf("gave away %s", s)
+	}
+	noMoney(t, list, all)
+	w.expect("meetings", titles(), []string{"03-02 09:00 Stand-up", "03-09 09:00 Stand-up", "03-16 09:00 Stand-up", "03-17 10:00 Doctor", "03-18 10:00 Harbour call"})
+	w.expect("a private one says nothing", at(all, "meetings", 3, "description"), "")
+	w.expect("nobody else's", at(priya.get(list), "meetings"), []obj{})
+
+	// One read serves ten minutes.
+	before := fetched
+	titles()
+	w.expect("not read again", fetched, before)
+	w.now = w.now.Add(11 * time.Minute)
+	titles()
+	w.expect("read again", fetched, before+1)
+
+	// Adding one leaves it out, and teaches the project of the others.
+	key := func(i int) any { return at(sam.get(list), "meetings", i, "key") }
+	log := entry(project, "2026-03-02", 15)
+	log["description"], log["meeting"] = "Stand-up with Harbour", key(0)
+	id := sam.add("/api/time", log)
+	sam.call("POST", "/api/time", log, 409)
+	w.expect("known", titles(), []string{"03-09 09:00 Stand-up known", "03-16 09:00 Stand-up known", "03-17 10:00 Doctor", "03-18 10:00 Harbour call"})
+	w.expect("as before", at(sam.get(list), "meetings", 0, "description"), "Stand-up with Harbour")
+	call := entry(project, "2026-02-03", 15)
+	call["description"] = "harbour CALL"
+	sam.add("/api/time", call)
+	w.expect("by its words", titles()[3], "03-18 10:00 Harbour call known")
+	log["meeting"] = "nonsense"
+	sam.call("POST", "/api/time", log, 400)
+
+	// Ignored, one at a time or all of them, and back.
+	monday, doctor := key(0), key(2)
+	sam.call("POST", "/api/calendar/ignore", obj{"key": doctor, "series": false}, 204)
+	sam.call("POST", "/api/calendar/ignore", obj{"key": monday, "series": true}, 204)
+	w.expect("ignored", titles()[:3], []string{"03-09 09:00 Stand-up ignored series known", "03-16 09:00 Stand-up ignored series known", "03-17 10:00 Doctor ignored one"})
+	sam.call("POST", "/api/calendar/restore", obj{"key": monday, "series": true}, 204)
+	sam.call("POST", "/api/calendar/restore", obj{"key": doctor, "series": false}, 204)
+	sam.call("DELETE", "/api/time/"+id, nil, 204)
+	w.expect("offered again", titles()[0], "03-02 09:00 Stand-up")
+
+	// None in a week that is approved.
+	priya.setTime(obj{"calendars": true, "approval": "warn", "approvalFrom": "2026-03-02"})
+	priya.approve(sam, "2026-03-02", 204)
+	w.expect("approved", titles()[0], "03-09 09:00 Stand-up")
+
+	// A site with a problem says so, and is not asked again at once.
+	serve(func(out http.ResponseWriter, _ *http.Request) { out.WriteHeader(404) })
+	w.now = w.now.Add(11 * time.Minute)
+	before = fetched
+	sam.get(list)
+	if problem, _ := at(sam.get(list), "problem").(string); !strings.Contains(problem, "no calendar") || fetched != before+1 {
+		t.Errorf("%q after %d reads", problem, fetched-before)
+	}
+	sam.call("PUT", "/api/calendar", save, 422)
+	w.expect("the old one stays", at(sam.get("/api/calendar"), "connected"), true)
+
+	// Removed with the account, and by hand.
+	serve(ical("UID:x\nDTSTART:20260318T100000Z\nDURATION:PT1H\nSUMMARY:Call"))
+	tom.call("PUT", "/api/calendar", save, 204)
+	tom.call("DELETE", "/api/calendar", nil, 204)
+	w.expect("removed", at(tom.get(list), "meetings"), []obj{})
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.call("PUT", "/api/people/"+str(sam.id), obj{"role": "member", "active": false}, 204)
+	var n int
+	if err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM calendars").Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d calendars left, %v", n, err)
+	}
+}

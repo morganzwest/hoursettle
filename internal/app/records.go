@@ -270,6 +270,9 @@ type TimeInput struct {
 	Minutes     billing.Minutes `json:"minutes"`
 	Description string          `json:"description"`
 	Billable    bool            `json:"billable"`
+
+	// Meeting is the meeting from their calendar that new time is for, if any.
+	Meeting *MeetingKey `json:"meeting"`
 }
 
 func (in *TimeInput) check() error {
@@ -334,6 +337,10 @@ func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, erro
 		FromDate: f.From.Time(), ToDate: f.To.Time(), UserID: f.UserID, ProjectID: f.ProjectID, ClientID: f.ClientID,
 		AgreementID: f.AgreementID, TeamID: f.TeamID, Billable: f.Billable,
 	})
+	return toEntries(rows), err
+}
+
+func toEntries(rows []store.ListTimeRow) []TimeEntry {
 	out := []TimeEntry{}
 	for _, r := range rows {
 		out = append(out, TimeEntry{
@@ -341,7 +348,7 @@ func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, erro
 			monthOf(r.CountsIn), billing.Minutes(r.Minutes), r.Description, r.AgreementID != nil, r.Locked,
 		})
 	}
-	return out, err
+	return out
 }
 
 // place decides which agreement and month an entry belongs to. For billable
@@ -400,28 +407,56 @@ func (a *App) LogTime(ctx context.Context, u User, in TimeInput) (int64, error) 
 	}
 	var id int64
 	err := a.tx(ctx, func(q *store.Queries) error {
-		p, err := a.loggable(ctx, q, u, in.ProjectID)
-		if err != nil {
+		if _, err := q.LockPerson(ctx, u.ID); err != nil {
 			return err
 		}
-		if !p.Active {
-			return conflict("%s is archived.", p.Name)
-		}
-		agreement, month, err := a.place(ctx, q, p.AgreementID, in)
-		if err != nil {
-			return err
-		}
-		id, err = q.CreateTime(ctx, store.CreateTimeParams{
-			UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
-			CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
-		})
+		var err error
+		id, err = a.logTime(ctx, q, u, in)
 		return err
 	})
 	return id, err
 }
 
+// logTime is LogTime with the user locked and the input checked.
+func (a *App) logTime(ctx context.Context, q *store.Queries, u User, in TimeInput) (int64, error) {
+	p, err := a.loggable(ctx, q, u, in.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	if !p.Active {
+		return 0, conflict("%s is archived.", p.Name)
+	}
+	agreement, month, err := a.place(ctx, q, p.AgreementID, in)
+	if err != nil {
+		return 0, err
+	}
+	id, err := q.CreateTime(ctx, store.CreateTimeParams{
+		UserID: u.ID, ProjectID: p.ID, AgreementID: agreement, WorkedOn: in.WorkedOn.Time(),
+		CountsIn: month.First().Time(), Minutes: int64(in.Minutes), Description: in.Description,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if in.Meeting != nil {
+		n, err := q.PutMeeting(ctx, store.PutMeetingParams{UserID: u.ID, Meeting: in.Meeting.one[:], Series: in.Meeting.series[:], EntryID: &id})
+		if err != nil {
+			return 0, err
+		} else if n == 0 {
+			return 0, conflict("That meeting is in your week already.")
+		}
+	}
+	return id, a.weekChanged(ctx, q, u, u.ID, in.WorkedOn)
+}
+
 // editable locks an entry the user may change, and checks its month is open.
 func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) (store.TimeEntry, error) {
+	owner, err := q.OwnerOfTime(ctx, id)
+	if err == nil {
+		_, err = q.LockPerson(ctx, owner)
+	}
+	if err != nil {
+		return store.TimeEntry{}, missing(err, "time entry")
+	}
 	e, err := q.GetTime(ctx, id)
 	if err != nil {
 		return e, missing(err, "time entry")
@@ -477,6 +512,9 @@ func (a *App) ChangeTime(ctx context.Context, u User, id int64, in TimeInput) er
 		if err != nil {
 			return err
 		}
+		if err := a.weekChanged(ctx, q, u, e.UserID, billing.DateOf(e.WorkedOn), in.WorkedOn); err != nil {
+			return err
+		}
 		return a.recordTime(ctx, q, u, e, "Changed")
 	})
 }
@@ -489,6 +527,9 @@ func (a *App) DeleteTime(ctx context.Context, u User, id int64) error {
 			return err
 		}
 		if err := q.DeleteTime(ctx, id); err != nil {
+			return err
+		}
+		if err := a.weekChanged(ctx, q, u, e.UserID, billing.DateOf(e.WorkedOn)); err != nil {
 			return err
 		}
 		return a.recordTime(ctx, q, u, e, "Deleted")

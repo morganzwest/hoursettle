@@ -1,0 +1,173 @@
+package calendar
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// read parses events, and writes each meeting as a line in London's time.
+func read(t *testing.T, events ...string) string {
+	t.Helper()
+	body := "BEGIN:VCALENDAR\nVERSION:2.0\n"
+	for i, e := range events {
+		if !strings.Contains(e, "UID:") {
+			e = fmt.Sprintf("UID:%d\n%s", i, e)
+		}
+		body += "BEGIN:VEVENT\n" + strings.TrimSpace(e) + "\nEND:VEVENT\n"
+	}
+	got, err := parse(t.Context(), strings.NewReader(body+"END:VCALENDAR\n"), march(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, m := range got {
+		s := m.Start.In(london(t)).Format("Jan 2 15:04") + m.End.In(london(t)).Format("-15:04") + " " + m.Title
+		if m.Private {
+			s += " (private)"
+		}
+		out = append(out, strings.TrimSpace(s))
+	}
+	return strings.Join(out, ", ")
+}
+
+const nine = "DTSTART;TZID=Europe/London:20260318T090000\nDTEND;TZID=Europe/London:20260318T093000\n"
+
+func TestWhichMeetings(t *testing.T) {
+	for name, c := range map[string]struct {
+		events []string
+		want   string
+	}{
+		"plain":             {[]string{nine + "SUMMARY:Stand-up"}, "Mar 18 09:00-09:30 Stand-up"},
+		"no title":          {[]string{nine}, "Mar 18 09:00-09:30"},
+		"escaped":           {[]string{nine + `SUMMARY:Plan\, then\n build\; ship`}, "Mar 18 09:00-09:30 Plan, then build; ship"},
+		"folded":            {[]string{nine + "SUMMARY:Plan\n ning"}, "Mar 18 09:00-09:30 Planning"},
+		"lower case":        {[]string{"dtstart:20260318T090000z\nduration:pt45m\nsummary:Call"}, "Mar 18 09:00-09:45 Call"},
+		"private":           {[]string{nine + "CLASS:PRIVATE\nSUMMARY:Doctor"}, "Mar 18 09:00-09:30 Doctor (private)"},
+		"confidential":      {[]string{nine + "CLASS:CONFIDENTIAL\nSUMMARY:Pay"}, "Mar 18 09:00-09:30 Pay (private)"},
+		"all day":           {[]string{"DTSTART;VALUE=DATE:20260318\nDTEND;VALUE=DATE:20260319\nSUMMARY:Holiday"}, ""},
+		"twelve hours":      {[]string{"DTSTART:20260318T080000Z\nDTEND:20260318T200000Z"}, ""},
+		"no length":         {[]string{"DTSTART:20260318T080000Z"}, ""},
+		"backwards":         {[]string{"DTSTART:20260318T080000Z\nDTEND:20260318T070000Z"}, ""},
+		"cancelled":         {[]string{nine + "STATUS:CANCELLED"}, ""},
+		"free":              {[]string{nine + "TRANSP:TRANSPARENT"}, ""},
+		"free in Outlook":   {[]string{nine + "X-MICROSOFT-CDO-BUSYSTATUS:FREE"}, ""},
+		"declined":          {[]string{nine + "ATTENDEE;CN=\"Sam; Lee\";PARTSTAT=DECLINED:mailto:SAM@example.com"}, ""},
+		"declined by other": {[]string{nine + "ATTENDEE;PARTSTAT=DECLINED:mailto:tom@example.com\nATTENDEE;PARTSTAT=ACCEPTED:mailto:sam@example.com"}, "Mar 18 09:00-09:30"},
+		"a big meeting":     {[]string{nine + strings.Repeat("ATTENDEE;PARTSTAT=ACCEPTED:mailto:somebody.with.a.long.name@example.com\n", 2000) + "SUMMARY:All hands"}, "Mar 18 09:00-09:30 All hands"},
+		"an alarm's own":    {[]string{nine + "SUMMARY:Call\nBEGIN:VALARM\nSUMMARY:Ring\nDURATION:PT5M\nEND:VALARM"}, "Mar 18 09:00-09:30 Call"},
+		"out of the window": {[]string{"DTSTART:20260301T090000Z\nDURATION:PT1H", "DTSTART:20260406T090000Z\nDURATION:PT1H"}, ""},
+		"nonsense": {[]string{"DTSTART:tomorrow\nDTEND:later", "SUMMARY:When?", nine + ":\n;;;\nX\nSUMMARY:Still here", "DTSTART:99999999T999999\nDURATION:PT1H", nine + "DURATION:P1Y"},
+			"Mar 18 09:00-09:30 Still here"},
+		"across midnight": {[]string{"DTSTART:20260318T233000Z\nDTEND:20260319T003000Z\nSUMMARY:Deploy"}, "Mar 18 23:30-00:30 Deploy"},
+
+		// Time zones.
+		"another zone":    {[]string{"DTSTART;TZID=America/New_York:20260318T090000\nDURATION:PT1H"}, "Mar 18 13:00-14:00"}, // four hours, that week
+		"by Windows":      {[]string{"DTSTART;TZID=W. Europe Standard Time:20260318T090000\nDURATION:PT1H"}, "Mar 18 08:00-09:00"},
+		"in quotes":       {[]string{"DTSTART;TZID=\"W. Europe Standard Time\":20260318T090000\nDURATION:PT1H"}, "Mar 18 08:00-09:00"},
+		"inside a path":   {[]string{"DTSTART;TZID=/example.org/20260101/Europe/Berlin:20260318T090000\nDURATION:PT1H"}, "Mar 18 08:00-09:00"},
+		"one of its own":  {[]string{"DTSTART;TZID=Somewhere:20260318T090000\nDURATION:PT1H"}, "Mar 18 09:00-10:00"},
+		"none":            {[]string{"DTSTART:20260318T090000\nDURATION:PT1H"}, "Mar 18 09:00-10:00"},
+		"in summer":       {[]string{"DTSTART:20260401T080000Z\nDURATION:PT1H"}, "Apr 1 09:00-10:00"},
+		"a zone and a Z":  {[]string{"DTSTART;TZID=America/New_York:20260318T090000Z\nDURATION:PT1H"}, "Mar 18 09:00-10:00"},
+		"not a zone file": {[]string{"DTSTART;TZID=../../etc/passwd:20260318T090000\nDURATION:PT1H"}, "Mar 18 09:00-10:00"},
+
+		// Repeats.
+		"weekly from long ago": {[]string{"DTSTART;TZID=Europe/London:20190107T100000\nDURATION:PT30M\nRRULE:FREQ=WEEKLY;BYDAY=MO\nSUMMARY:Plan"},
+			"Mar 2 10:00-10:30 Plan, Mar 9 10:00-10:30 Plan, Mar 16 10:00-10:30 Plan, Mar 23 10:00-10:30 Plan, Mar 30 10:00-10:30 Plan"}, // the clocks change on the 29th
+		"every other week, until a day": {[]string{"DTSTART;TZID=Europe/London:20260304T100000\nDURATION:PT1H\nRRULE:FREQ=WEEKLY;INTERVAL=2;UNTIL=20260401"},
+			"Mar 4 10:00-11:00, Mar 18 10:00-11:00, Apr 1 10:00-11:00"},
+		"until a time": {[]string{"DTSTART;TZID=Europe/London:20260304T100000\nDURATION:PT1H\nRRULE:FREQ=WEEKLY;UNTIL=20260311T095959Z"}, "Mar 4 10:00-11:00"},
+		"a few times":  {[]string{"DTSTART:20260330T080000Z\nDURATION:PT1H\nRRULE:FREQ=DAILY;COUNT=2"}, "Mar 30 09:00-10:00, Mar 31 09:00-10:00"},
+		"last Friday":  {[]string{"DTSTART;TZID=Europe/London:20260130T150000\nDURATION:PT1H\nRRULE:FREQ=MONTHLY;BYDAY=-1FR"}, "Mar 27 15:00-16:00"},
+		"left out": {[]string{"DTSTART;TZID=Europe/London:20260302T100000\nDURATION:PT1H\nRRULE:FREQ=WEEKLY\nEXDATE;TZID=Europe/London:20260309T100000,20260316T100000\nEXDATE:20260330T090000Z\nEXDATE;VALUE=DATE:20260323"},
+			"Mar 2 10:00-11:00"},
+		"extra dates": {[]string{"DTSTART:20260302T100000Z\nDURATION:PT1H\nRDATE:20260304T100000Z,20260305T100000Z/PT1H,20260302T100000Z"},
+			"Mar 2 10:00-11:00, Mar 4 10:00-11:00, Mar 5 10:00-11:00"},
+		"one moved, one cancelled, one declined": {[]string{
+			"UID:x\nDTSTART;TZID=Europe/London:20260302T100000\nDURATION:PT1H\nRRULE:FREQ=WEEKLY\nSUMMARY:Plan",
+			"UID:x\nRECURRENCE-ID;TZID=Europe/London:20260309T100000\nDTSTART;TZID=Europe/London:20260310T140000\nDURATION:PT2H\nSUMMARY:Long plan",
+			"UID:x\nRECURRENCE-ID:20260316T100000Z\nDTSTART:20260316T100000Z\nDURATION:PT1H\nSTATUS:CANCELLED",
+			"UID:x\nRECURRENCE-ID:20260323T100000Z\nDTSTART:20260323T100000Z\nDURATION:PT1H\nATTENDEE;PARTSTAT=DECLINED:mailto:sam@example.com",
+		}, "Mar 2 10:00-11:00 Plan, Mar 10 14:00-16:00 Long plan, Mar 30 10:00-11:00 Plan"},
+		"moved out of the window, and in": {[]string{
+			"UID:x\nDTSTART:20260330T090000Z\nDURATION:PT1H\nRRULE:FREQ=WEEKLY;COUNT=2",
+			"UID:x\nRECURRENCE-ID:20260330T090000Z\nDTSTART:20260701T090000Z\nDURATION:PT1H",
+			"UID:x\nRECURRENCE-ID:20260406T090000Z\nDTSTART:20260403T090000Z\nDURATION:PT1H",
+		}, "Apr 3 10:00-11:00"},
+		"changed twice": {[]string{
+			"UID:x\nSEQUENCE:1\n" + nine + "SUMMARY:Old", "UID:x\nSEQUENCE:3\n" + nine + "SUMMARY:New", "UID:x\nSEQUENCE:2\n" + nine + "SUMMARY:Older",
+		}, "Mar 18 09:00-09:30 New"},
+		"a series that is cancelled": {[]string{nine + "RRULE:FREQ=DAILY\nSTATUS:CANCELLED"}, ""},
+
+		// Rules that are unreasonable.
+		"every second": {[]string{nine + "RRULE:FREQ=SECONDLY"}, ""},
+		"every hour":   {[]string{nine + "RRULE:FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11,12"}, ""},
+		"never":        {[]string{nine + "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"}, ""},
+		"no such rule": {[]string{nine + "RRULE:FREQ=SOMETIMES", nine + "RRULE:FREQ=DAILY;INTERVAL=0;BYDAY=9XX", nine + "RRULE:" + strings.Repeat("A", 600)}, ""},
+	} {
+		if got := read(t, c.events...); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, c.want)
+		}
+	}
+}
+
+// What a meeting is known by has to stay the same when it is moved.
+func TestKnownBy(t *testing.T) {
+	first := func(events string) Meeting {
+		got, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+events), march(t))
+		if err != nil || len(got) == 0 {
+			t.Fatal(got, err)
+		}
+		return got[0]
+	}
+	weekly := "BEGIN:VEVENT\nUID:x\nDTSTART:20260304T100000Z\nDURATION:PT1H\nRRULE:FREQ=WEEKLY;COUNT=1\nEND:VEVENT\n"
+	moved := "BEGIN:VEVENT\nUID:x\nRECURRENCE-ID:20260304T100000Z\nDTSTART:20260305T120000Z\nDURATION:PT1H\nEND:VEVENT\n"
+	if a, b := first(weekly), first(weekly+moved); !a.Original.Equal(b.Original) || a.UID != b.UID || a.Start.Equal(b.Start) {
+		t.Errorf("%v became %v", a, b)
+	}
+}
+
+func TestHostileCalendars(t *testing.T) {
+	started := time.Now()
+	event := func(uid int, rest string) string {
+		return fmt.Sprintf("BEGIN:VEVENT\nUID:%d\nDTSTART:19700101T090000Z\nDURATION:PT1H\n%s\nEND:VEVENT\n", uid, rest)
+	}
+	var never, many strings.Builder
+	never.WriteString("BEGIN:VCALENDAR\n")
+	many.WriteString("BEGIN:VCALENDAR\n")
+	for i := range 5000 {
+		never.WriteString(event(i, "RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30"))
+	}
+	if _, err := parse(t.Context(), strings.NewReader(never.String()), march(t)); err != tooBig {
+		t.Errorf("rules that never happen: %v", err)
+	}
+	for i := range 100 {
+		many.WriteString(event(i, "RRULE:FREQ=DAILY;COUNT=100000"))
+	}
+	got, err := parse(t.Context(), strings.NewReader(many.String()), march(t))
+	if err != nil || len(got) != mostMeetings {
+		t.Errorf("too many meetings: %d, %v", len(got), err)
+	}
+	long := "BEGIN:VCALENDAR\n" + event(1, "SUMMARY:"+strings.Repeat("a", 5<<20)) + "BEGIN:VEVENT\nUID:2\n" + nine + "SUMMARY:After\nEND:VEVENT\nBEGIN:VEVENT\nUID:3\n" + nine
+	if got, err := parse(t.Context(), strings.NewReader(long), march(t)); err != nil || len(got) != 1 || got[0].Title != "After" {
+		t.Errorf("a line that never ends: %d, %v", len(got), err)
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		t.Errorf("took %v", took)
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	f.Add(small)
+	f.Add("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;TZID=\"x\":20260318T090000\nRRULE:FREQ=WEEKLY;BYDAY=MO,1TU;BYSETPOS=-1\nEXDATE:20260318\nEND:VEVENT")
+	f.Fuzz(func(t *testing.T, body string) {
+		got, _ := parse(t.Context(), strings.NewReader(body), march(t))
+		for _, m := range got {
+			if m.End.Sub(m.Start) < time.Minute || m.Start.Before(march(t).From) {
+				t.Errorf("%+v", m)
+			}
+		}
+	})
+}

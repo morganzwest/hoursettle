@@ -57,6 +57,7 @@ func (a *App) Setup(ctx context.Context, in SetupInput) (User, error) {
 		if err := q.CreateSettings(ctx, in.Company); err != nil {
 			return err
 		}
+		params.CreatedAt = a.now()
 		row, err := q.CreateUser(ctx, params)
 		if err != nil {
 			return err
@@ -367,7 +368,7 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 			}
 			created, err = q.GetUser(ctx, *row.UserID)
 		} else {
-			params.Role = row.Role
+			params.Role, params.CreatedAt = row.Role, a.now()
 			created, err = q.CreateUser(ctx, params)
 			err = taken(err, "That email already has an account.")
 			if err == nil && row.TeamID != nil {
@@ -408,6 +409,11 @@ func (a *App) UpdateAccess(ctx context.Context, id int64, role string, active bo
 		}
 		if err := q.UpdateUserAccess(ctx, store.UpdateUserAccessParams{ID: id, Role: role, Active: active}); err != nil {
 			return err
+		}
+		if !active {
+			if err := a.dropCalendar(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		if err := keepAdmin(ctx, q); err != nil {
 			return err

@@ -1,0 +1,191 @@
+<script setup lang="ts">
+import { PlayIcon, SquareIcon } from '@lucide/vue'
+import { useEventListener, useIntervalFn } from '@vueuse/core'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { toast } from 'vue-sonner'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { api, useAction, useLoad } from '../api'
+import { clock, monday, moment, parseTime, today, words } from '../format'
+import { features, loadTodo, timeLogged } from '../time'
+import type { Project, Timer, WeekView } from '../types'
+import AppCombobox from './AppCombobox.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
+import ErrorNote from './ErrorNote.vue'
+import FormField from './FormField.vue'
+import TextField from './TextField.vue'
+
+const router = useRouter()
+const open = ref(false)
+const now = ref(Date.now())
+const loadedAt = ref(0)
+
+const { data: timer, reload } = useLoad(async () => {
+  const { timer } = await api.get<{ timer: Timer | null }>('/timer')
+  loadedAt.value = now.value = Date.now()
+  return timer
+})
+useIntervalFn(() => (now.value = Date.now()), 5000)
+// It may have been started or stopped on another device.
+useEventListener(document, 'visibilitychange', () => document.hidden || reload())
+
+// The server says how long it has run, so a wrong clock here does not matter.
+const seconds = computed(() => (timer.value ? timer.value.seconds + Math.max(0, now.value - loadedAt.value) / 1000 : 0))
+const minutes = computed(() => Math.floor(seconds.value / 60))
+const long = computed(() => seconds.value >= 10 * 3600)
+
+const { data: projects, reload: loadProjects } = useLoad(async () => (timer.value || open.value ? await api.get<Project[]>('/projects') : null))
+const project = computed(() => projects.value?.find((p) => p.id === form.projectId))
+const options = computed(() =>
+  (projects.value ?? []).filter((p) => p.active || p.id === form.projectId).map((p) => ({ value: p.id, label: p.name, hint: p.clientName || 'Internal' })),
+)
+const label = computed(() => (project.value ? project.value.clientName || project.value.name : form.description || 'Timer'))
+
+const form = reactive({ projectId: 0, description: '', billable: true, time: '' })
+const body = () => ({ projectId: form.projectId || null, description: form.description, billable: form.billable && (!project.value || !!project.value.agreementId) })
+watch(timer, (t, before) => {
+  if (t && !projects.value) void loadProjects()
+  if (t?.id === before?.id && open.value) return // do not take away what they are typing
+  Object.assign(form, { projectId: t?.projectId ?? 0, description: t?.description ?? '', billable: t?.billable ?? true, time: '' })
+  saved = t ? JSON.stringify(body()) : ''
+})
+
+const { busy, error, run } = useAction()
+const start = () =>
+  run(async () => {
+    open.value = true
+    await api.post('/timer', { on: today(), projectId: null, description: '', billable: true }).finally(reload)
+  })
+
+// What it is for is kept as it is filled in, so closing this loses nothing.
+let saved = ''
+let saving: ReturnType<typeof setTimeout> | undefined
+async function keep() {
+  clearTimeout(saving)
+  const next = JSON.stringify(body())
+  if (!timer.value || next === saved) return
+  saved = next
+  try {
+    await api.put('/timer', { id: timer.value.id, ...body() })
+  } catch {
+    saved = '' // stopping sends it again, and says what is wrong
+  }
+}
+watch(() => [form.projectId, form.description, form.billable], () => {
+  clearTimeout(saving)
+  saving = setTimeout(keep, 600)
+})
+
+/** Whether the day it goes on is in a week that this would send back for approval. */
+const reopens = ref(false)
+async function checkWeek() {
+  reopens.value = false
+  if (!timer.value || !features.value.approval) return
+  const day = timer.value.startedOn
+  const week = await api.get<WeekView>(`/week?day=${day}`).catch(() => null)
+  reopens.value = !!week?.approvers.length && week.parts.some((p) => p.first <= day && day <= p.last && p.status === 'approved')
+}
+watch(open, (now) => {
+  if (!now) return void keep()
+  error.value = ''
+  void checkWeek()
+  void loadProjects()
+})
+
+const ready = computed(() => !!form.projectId && !!form.description.trim() && !long.value)
+/** Stops at once if nothing is missing, and otherwise asks. */
+async function quickStop() {
+  await checkWeek()
+  if (!ready.value || reopens.value || !(await stop())) open.value = true
+}
+async function stop() {
+  const t = timer.value
+  if (!t) return false
+  let length: number | undefined
+  if (form.time || long.value) {
+    length = parseTime(form.time) || undefined
+    if (!length) {
+      error.value = 'Enter how long you worked, like 1:30, 1.5 or 45m.'
+      return false
+    }
+  }
+  clearTimeout(saving)
+  let entry = 0
+  const ok = await run(async () => {
+    entry = (await api.post<{ id: number }>('/timer/stop', { id: t.id, ...body(), minutes: length })).id
+  })
+  if (!ok) {
+    const problem = error.value
+    await reload()
+    error.value = problem
+    return false
+  }
+  const added = length ?? Math.max(1, Math.round(seconds.value / 60))
+  toast.success(`Added ${clock(added)} to ${project.value?.name ?? 'your time'}`, {
+    action: { label: 'Change', onClick: () => void router.push({ path: '/week', query: { week: monday(t.startedOn), entry } }) },
+  })
+  open.value = false
+  await reload()
+  timeLogged.value++
+  void loadTodo()
+  return true
+}
+
+const discarding = ref(false)
+const discard = async () => {
+  await api.delete(`/timer?id=${timer.value!.id}`).finally(reload)
+  open.value = false
+}
+const askToDiscard = () => {
+  open.value = false
+  discarding.value = true
+}
+</script>
+
+<template>
+  <div class="mt-0.5 flex shrink-0">
+    <Popover v-model:open="open">
+      <template v-if="timer">
+        <PopoverTrigger as-child>
+          <Button variant="outline" size="sm" class="rounded-r-none" :aria-label="`Timer, ${words(minutes)}, ${label}`">
+            <span class="size-2 rounded-full bg-under motion-safe:animate-pulse" aria-hidden="true" />
+            <span class="max-w-32 truncate font-normal max-md:hidden">{{ label }}</span>
+            <span class="tabular-nums">{{ long ? 'Still running?' : clock(minutes) }}</span>
+          </Button>
+        </PopoverTrigger>
+        <Button variant="outline" size="icon-sm" class="-ml-px rounded-l-none" aria-label="Stop the timer" title="Stop the timer" :disabled="busy" @click="quickStop"><SquareIcon class="size-3 fill-current" /></Button>
+      </template>
+      <PopoverTrigger v-else as-child>
+        <Button variant="ghost" size="sm" aria-label="Start the timer" title="Start the timer" :disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" class="w-80 max-w-[calc(100vw-1.5rem)]" @open-auto-focus.prevent>
+        <form v-if="timer" class="space-y-3.5" @submit.prevent="stop">
+          <div class="flex items-baseline justify-between gap-3">
+            <p class="text-xl font-semibold tabular-nums">{{ clock(minutes) }}</p>
+            <p class="text-xs text-muted-foreground">Started {{ moment(timer.startedAt) }}</p>
+          </div>
+          <FormField v-slot="{ id }" label="Project">
+            <AppCombobox :id="id" v-model="form.projectId" :options="options" placeholder="Choose a project" search="Search projects" @update:model-value="form.billable = !!project?.agreementId" />
+          </FormField>
+          <TextField v-model="form.description" label="What you are doing" maxlength="500" autocomplete="off" />
+          <label class="flex items-center gap-2 text-sm" :class="{ 'text-muted-foreground': project && !project.agreementId }">
+            <Checkbox v-model="form.billable" :disabled="!!project && !project.agreementId" />Billable
+          </label>
+          <TextField v-if="long" v-model="form.time" label="How long you worked" hint="It has been running for a long time, so check before you add it." placeholder="0:00" autocomplete="off" />
+          <p v-if="reopens" class="text-xs text-muted-foreground">That week is approved. Adding this sends it back for approval.</p>
+          <ErrorNote :message="error" />
+          <div class="flex flex-wrap gap-2">
+            <Button size="sm" :disabled="busy">Stop and add</Button>
+            <Button type="button" size="sm" variant="outline" @click="open = false">Keep running</Button>
+            <Button type="button" size="sm" variant="ghost" class="ml-auto text-muted-foreground" @click="askToDiscard">Discard</Button>
+          </div>
+        </form>
+        <ErrorNote v-else-if="error" :message="error" />
+        <p v-else class="text-sm text-muted-foreground">Starting…</p>
+      </PopoverContent>
+    </Popover>
+    <ConfirmDialog v-model:open="discarding" title="Discard this timer?" :description="`Its ${words(minutes)} will not be logged.`" confirm="Discard" destructive :action="discard" />
+  </div>
+</template>

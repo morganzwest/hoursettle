@@ -68,6 +68,14 @@ type Authenticator struct {
 	LockedUntil *time.Time
 }
 
+type Calendar struct {
+	UserID  int64
+	ID      int64
+	Address []byte
+	Site    string
+	ReadAt  *time.Time
+}
+
 type Client struct {
 	ID              int64
 	Name            string
@@ -128,6 +136,8 @@ type Email struct {
 	Problem     string
 	CreatedAt   time.Time
 	SentAt      *time.Time
+	UserID      *int64
+	Week        *time.Time
 }
 
 type EmailSetting struct {
@@ -157,6 +167,12 @@ type Event struct {
 	Actor   string
 	Area    string
 	Summary string
+}
+
+type ExpectedHour struct {
+	UserID      int64
+	WeekMinutes int32
+	NudgesFrom  time.Time
 }
 
 type Identity struct {
@@ -221,6 +237,18 @@ type Logo struct {
 	Type    string
 	Image   []byte
 	Version string
+}
+
+type Meeting struct {
+	UserID  int64
+	Meeting []byte
+	Series  []byte
+	EntryID *int64
+}
+
+type Nudge struct {
+	UserID int64
+	Week   time.Time
 }
 
 type Passkey struct {
@@ -354,6 +382,41 @@ type TimeEntry struct {
 	Minutes     int64
 	Description string
 	CreatedAt   time.Time
+}
+
+type TimeSetting struct {
+	OnlyRow      bool
+	Approval     string
+	ApprovalFrom time.Time
+	WeekMinutes  *int32
+	Nudges       bool
+	NudgesFrom   time.Time
+	NudgesSkip   *time.Time
+	Timers       bool
+	Calendars    bool
+}
+
+type Timer struct {
+	UserID      int64
+	ID          int64
+	StartedAt   time.Time
+	StartedOn   time.Time
+	ProjectID   *int64
+	Description string
+	Billable    bool
+}
+
+type Timesheet struct {
+	UserID      int64
+	FirstDay    time.Time
+	Status      string
+	Changed     bool
+	Late        bool
+	Note        string
+	SubmittedAt *time.Time
+	Reason      string
+	DecidedBy   *int64
+	DecidedAt   *time.Time
 }
 
 type User struct {

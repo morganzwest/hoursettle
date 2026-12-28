@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { api, useAction, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
+import CalendarCard from '../components/CalendarCard.vue'
 import CodeSetup from '../components/CodeSetup.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -16,6 +17,7 @@ import TextField from '../components/TextField.vue'
 import { shortDate } from '../format'
 import { addPasskey, canUsePasskeys } from '../passkeys'
 import { user } from '../session'
+import { features } from '../time'
 import type { Account } from '../types'
 
 const { data: account, error: loadError, reload } = useLoad(() => api.get<Account>('/account'))
@@ -72,6 +74,7 @@ const finishSetup = async () => {
   <PageHeader title="Account and security" :description="user?.email" />
   <ErrorNote :message="loadError" />
   <div v-if="account" class="max-w-2xl space-y-3">
+    <CalendarCard v-if="features.calendar" />
     <Card v-if="account.allowPasskeys">
       <CardHeader>
         <CardTitle>Passkeys</CardTitle>

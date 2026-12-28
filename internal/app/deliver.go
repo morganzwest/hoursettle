@@ -59,6 +59,9 @@ func (a *App) sendMail(ctx context.Context) error {
 	if err := a.queueReminders(ctx, s); err != nil {
 		return err
 	}
+	if err := a.queueNudges(ctx); err != nil {
+		return err
+	}
 	now := a.now()
 	if err := a.q.ExpireEmails(ctx, store.ExpireEmailsParams{Before: now.Add(-mailWaits), Now: now}); err != nil {
 		return err
@@ -220,6 +223,9 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	if e.LinkHash != nil {
 		works, err := a.q.LinkWorks(ctx, store.LinkWorksParams{TokenHash: e.LinkHash, ExpiresAt: a.now()})
 		return works, err
+	}
+	if e.Week != nil {
+		return a.weekEmailFits(ctx, e)
 	}
 	if e.InvoiceID == nil {
 		return true, nil

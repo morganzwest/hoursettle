@@ -39,6 +39,7 @@ type world struct {
 	config Config
 	server *httptest.Server
 	routes chi.Routes
+	site   http.HandlerFunc // where calendars are
 }
 
 func newWorld(t *testing.T, today string) *world {
@@ -49,7 +50,7 @@ func newWorld(t *testing.T, today string) *world {
 	log := slog.New(slog.NewTextHandler(t.Output(), nil)) // shown when a test fails
 	w.pool = testdb.New(t)
 	a, err := app.New(w.pool, app.Options{
-		URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log,
+		URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log, Calendars: calendarSite{w},
 	})
 	if err != nil {
 		t.Fatal(err)

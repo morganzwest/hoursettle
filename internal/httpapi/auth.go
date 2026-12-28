@@ -133,6 +133,8 @@ type sessionBody struct {
 	Email   bool               `json:"email"`            // links can be emailed
 	// Reminders is whether the company sends them about late invoices.
 	Reminders bool `json:"reminders,omitempty"`
+	// Time is which ways to log and check time are on for them.
+	Time *app.TimeFeatures `json:"time,omitempty"`
 }
 
 func (s *server) session(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +153,12 @@ func (s *server) describeSession(ctx context.Context) (sessionBody, error) {
 		return body, err
 	}
 	if body.User, err = s.signedIn(ctx); err != nil || body.User != nil {
-		body.Reminders = reminders && body.User != nil && body.User.Can(app.ScopeBilling)
+		if err == nil {
+			body.Reminders = reminders && body.User.Can(app.ScopeBilling)
+			var features app.TimeFeatures
+			features, err = s.app.TimeFeatures(ctx, *body.User)
+			body.Time = &features
+		}
 		return body, err
 	}
 	if body.NeedsSetup, err = s.app.NeedsSetup(ctx); err != nil || body.NeedsSetup {

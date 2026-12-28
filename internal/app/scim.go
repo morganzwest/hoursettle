@@ -104,7 +104,7 @@ func (a *App) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) 
 		}
 		row, err := q.GetUserByEmail(ctx, u.Email)
 		if errors.Is(err, pgx.ErrNoRows) {
-			row, err = q.CreateUser(ctx, store.CreateUserParams{Email: u.Email, Name: u.Name, Role: Member})
+			row, err = q.CreateUser(ctx, store.CreateUserParams{Email: u.Email, Name: u.Name, Role: Member, CreatedAt: a.now()})
 			err = taken(err, emailTaken)
 		} else if err == nil && !row.ScimDeleted {
 			err = conflict(emailTaken)
@@ -113,7 +113,7 @@ func (a *App) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) 
 			return err
 		}
 		u.ID = row.ID
-		if err := saveSCIMUser(ctx, q, u, false); err != nil {
+		if err := a.saveSCIMUser(ctx, q, u, false); err != nil {
 			return err
 		}
 		return a.record(ctx, q, AreaPeople, "Added %s (%s)", u.Name, u.Email)
@@ -121,7 +121,12 @@ func (a *App) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) 
 	return u, err
 }
 
-func saveSCIMUser(ctx context.Context, q *store.Queries, u SCIMUser, deleted bool) error {
+func (a *App) saveSCIMUser(ctx context.Context, q *store.Queries, u SCIMUser, deleted bool) error {
+	if !u.Active {
+		if err := a.dropCalendar(ctx, q, u.ID); err != nil {
+			return err
+		}
+	}
 	return taken(q.UpdateSCIMUser(ctx, store.UpdateSCIMUserParams{
 		ID: u.ID, Email: u.Email, Name: u.Name, ScimID: u.ExternalID, Active: u.Active, ScimDeleted: deleted,
 	}), emailTaken)
@@ -155,7 +160,7 @@ func (a *App) ChangeSCIMUser(ctx context.Context, id int64, change func(*SCIMUse
 		} else if u.Name = shorten(u.Name, 100); u.Name == "" {
 			u.Name = row.Name
 		}
-		if err := saveSCIMUser(ctx, q, u, false); err != nil {
+		if err := a.saveSCIMUser(ctx, q, u, false); err != nil {
 			return err
 		}
 		if u.Email != row.Email {
@@ -199,7 +204,7 @@ func (a *App) DeleteSCIMUser(ctx context.Context, id int64) error {
 		}
 		u := toSCIMUser(row)
 		u.Active, u.ExternalID = false, nil
-		if err := saveSCIMUser(ctx, q, u, true); err != nil {
+		if err := a.saveSCIMUser(ctx, q, u, true); err != nil {
 			return err
 		}
 		groups, err := listSCIMGroups(ctx, q, nil, nil)
