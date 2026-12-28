@@ -2220,8 +2220,38 @@ func (q *Queries) FlagOldPayments(ctx context.Context, arg FlagOldPaymentsParams
 	return err
 }
 
+const flagPaymentsAfter = `-- name: FlagPaymentsAfter :execrows
+UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = '' AND created_at >= $2::timestamptz
+`
+
+type FlagPaymentsAfterParams struct {
+	InvoiceID *int64
+	After     time.Time
+}
+
+// Paid online on a page opened after it had been paid in the accounts.
+func (q *Queries) FlagPaymentsAfter(ctx context.Context, arg FlagPaymentsAfterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, flagPaymentsAfter, arg.InvoiceID, arg.After)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const flagPaymentsLeft = `-- name: FlagPaymentsLeft :exec
+UPDATE payments SET problem = 'removed', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = 'twice'
+`
+
+// Paid twice, until one of the two was removed in the accounts. It may be that
+// this is the one that was sent back.
+func (q *Queries) FlagPaymentsLeft(ctx context.Context, invoiceID *int64) error {
+	_, err := q.db.Exec(ctx, flagPaymentsLeft, invoiceID)
+	return err
+}
+
 const flagPaymentsOfVoid = `-- name: FlagPaymentsOfVoid :exec
-UPDATE payments SET problem = 'void', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND problem IN ('', 'part')
+UPDATE payments SET problem = 'void', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem IN ('', 'part', 'twice', 'removed')
 `
 
 // Money that marked an invoice as paid, before it was voided after all.
@@ -2769,7 +2799,7 @@ func (q *Queries) GetLogo(ctx context.Context) (GetLogoRow, error) {
 }
 
 const getPayment = `-- name: GetPayment :one
-SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE id = $1
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by, undone FROM payments WHERE id = $1
 `
 
 func (q *Queries) GetPayment(ctx context.Context, id pgtype.UUID) (Payment, error) {
@@ -2796,6 +2826,7 @@ func (q *Queries) GetPayment(ctx context.Context, id pgtype.UUID) (Payment, erro
 		&i.Problem,
 		&i.DealtWithAt,
 		&i.DealtWithBy,
+		&i.Undone,
 	)
 	return i, err
 }
@@ -4598,7 +4629,7 @@ func (q *Queries) ListInvoiceLines(ctx context.Context, invoiceID int64) ([]Invo
 }
 
 const listInvoicePayments = `-- name: ListInvoicePayments :many
-SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE invoice_id = $1 AND (status IN ('processing', 'failed', 'paid') OR problem <> '' AND dealt_with_at IS NULL)
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by, undone FROM payments WHERE invoice_id = $1 AND (status IN ('processing', 'failed', 'paid') OR problem <> '' AND dealt_with_at IS NULL)
 ORDER BY created_at DESC
 `
 
@@ -4632,6 +4663,7 @@ func (q *Queries) ListInvoicePayments(ctx context.Context, invoiceID *int64) ([]
 			&i.Problem,
 			&i.DealtWithAt,
 			&i.DealtWithBy,
+			&i.Undone,
 		); err != nil {
 			return nil, err
 		}
@@ -5160,9 +5192,10 @@ func (q *Queries) ListPasskeys(ctx context.Context, userID int64) ([]Passkey, er
 }
 
 const listPaymentProblems = `-- name: ListPaymentProblems :many
-SELECT p.id, p.invoice_id, p.session_id, p.status, p.amount_pence, p.opened_by_name, p.opened_by_email, p.created_at, p.expires_at, p.processing_at, p.finished_at, p.next_check_at, p.checks_failed, p.received, p.currency, p.reference, p.payer_email, p.problem, p.dealt_with_at, p.dealt_with_by, i.number, coalesce(i.buyer_name, '') AS buyer_name, coalesce(i.status, '') AS invoice_status FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
+SELECT p.id, p.invoice_id, p.session_id, p.status, p.amount_pence, p.opened_by_name, p.opened_by_email, p.created_at, p.expires_at, p.processing_at, p.finished_at, p.next_check_at, p.checks_failed, p.received, p.currency, p.reference, p.payer_email, p.problem, p.dealt_with_at, p.dealt_with_by, p.undone, i.number, coalesce(i.buyer_name, '') AS buyer_name, coalesce(i.status, '') AS invoice_status FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
   -- One that failed matters until somebody marks the invoice, or tries again.
+  AND (p.problem <> 'removed' OR i.status = 'paid')
   AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (
       SELECT 1 FROM payments n WHERE n.invoice_id = p.invoice_id AND n.created_at > p.created_at AND n.status IN ('processing', 'failed', 'paid')))
 ORDER BY p.created_at
@@ -5189,6 +5222,7 @@ type ListPaymentProblemsRow struct {
 	Problem       string
 	DealtWithAt   *time.Time
 	DealtWithBy   string
+	Undone        bool
 	Number        *int32
 	BuyerName     string
 	InvoiceStatus string
@@ -5224,6 +5258,7 @@ func (q *Queries) ListPaymentProblems(ctx context.Context) ([]ListPaymentProblem
 			&i.Problem,
 			&i.DealtWithAt,
 			&i.DealtWithBy,
+			&i.Undone,
 			&i.Number,
 			&i.BuyerName,
 			&i.InvoiceStatus,
@@ -5239,7 +5274,7 @@ func (q *Queries) ListPaymentProblems(ctx context.Context) ([]ListPaymentProblem
 }
 
 const listPaymentsToCheck = `-- name: ListPaymentsToCheck :many
-SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE status IN ('creating', 'open', 'processing') AND next_check_at <= $1 ORDER BY next_check_at LIMIT 10
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by, undone FROM payments WHERE status IN ('creating', 'open', 'processing') AND next_check_at <= $1 ORDER BY next_check_at LIMIT 10
 `
 
 func (q *Queries) ListPaymentsToCheck(ctx context.Context, nextCheckAt time.Time) ([]Payment, error) {
@@ -5272,6 +5307,7 @@ func (q *Queries) ListPaymentsToCheck(ctx context.Context, nextCheckAt time.Time
 			&i.Problem,
 			&i.DealtWithAt,
 			&i.DealtWithBy,
+			&i.Undone,
 		); err != nil {
 			return nil, err
 		}
@@ -6337,7 +6373,7 @@ func (q *Queries) ListUnapproved(ctx context.Context, arg ListUnapprovedParams) 
 }
 
 const listUnfinishedPayments = `-- name: ListUnfinishedPayments :many
-SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE status IN ('creating', 'open', 'processing') ORDER BY created_at
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by, undone FROM payments WHERE status IN ('creating', 'open', 'processing') ORDER BY created_at
 `
 
 func (q *Queries) ListUnfinishedPayments(ctx context.Context) ([]Payment, error) {
@@ -6370,6 +6406,7 @@ func (q *Queries) ListUnfinishedPayments(ctx context.Context) ([]Payment, error)
 			&i.Problem,
 			&i.DealtWithAt,
 			&i.DealtWithBy,
+			&i.Undone,
 		); err != nil {
 			return nil, err
 		}
@@ -6963,7 +7000,7 @@ func (q *Queries) LockAccounting(ctx context.Context) (Accounting, error) {
 }
 
 const lockActivePayment = `-- name: LockActivePayment :one
-SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE invoice_id = $1 AND status IN ('creating', 'open', 'processing') FOR UPDATE
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by, undone FROM payments WHERE invoice_id = $1 AND status IN ('creating', 'open', 'processing') FOR UPDATE
 `
 
 func (q *Queries) LockActivePayment(ctx context.Context, invoiceID *int64) (Payment, error) {
@@ -6990,6 +7027,7 @@ func (q *Queries) LockActivePayment(ctx context.Context, invoiceID *int64) (Paym
 		&i.Problem,
 		&i.DealtWithAt,
 		&i.DealtWithBy,
+		&i.Undone,
 	)
 	return i, err
 }
@@ -7308,7 +7346,7 @@ func (q *Queries) LockKeys(ctx context.Context) error {
 }
 
 const lockPayment = `-- name: LockPayment :one
-SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by FROM payments WHERE id = $1 FOR UPDATE
+SELECT id, invoice_id, session_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, processing_at, finished_at, next_check_at, checks_failed, received, currency, reference, payer_email, problem, dealt_with_at, dealt_with_by, undone FROM payments WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockPayment(ctx context.Context, id pgtype.UUID) (Payment, error) {
@@ -7335,6 +7373,7 @@ func (q *Queries) LockPayment(ctx context.Context, id pgtype.UUID) (Payment, err
 		&i.Problem,
 		&i.DealtWithAt,
 		&i.DealtWithBy,
+		&i.Undone,
 	)
 	return i, err
 }
@@ -7669,6 +7708,22 @@ func (q *Queries) MovePart(ctx context.Context, arg MovePartParams) error {
 	return err
 }
 
+const muchPaidInBooks = `-- name: MuchPaidInBooks :one
+SELECT EXISTS (
+    SELECT 1 FROM book_invoices b WHERE b.invoice_id = $1 AND b.state = 'sent'
+      AND (b.seen NOT IN ('paid', 'void') AND b.paid_pence > 0 OR b.seen = 'void' AND b.book_id = (SELECT a.book_id FROM accounting a))
+)
+`
+
+// Whether a payment page would ask for too much. What was paid in accounts
+// that are no longer connected still counts.
+func (q *Queries) MuchPaidInBooks(ctx context.Context, invoiceID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, muchPaidInBooks, invoiceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const ownerOfTime = `-- name: OwnerOfTime :one
 SELECT user_id FROM time_entries WHERE id = $1
 `
@@ -7681,9 +7736,10 @@ func (q *Queries) OwnerOfTime(ctx context.Context, id int64) (int64, error) {
 }
 
 const paidOnline = `-- name: PaidOnline :one
-SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND problem IN ('', 'part'))
+SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem IN ('', 'part', 'twice', 'removed'))
 `
 
+// Whether there is money from Stripe for an invoice, as far as anybody knows.
 func (q *Queries) PaidOnline(ctx context.Context, invoiceID *int64) (bool, error) {
 	row := q.db.QueryRow(ctx, paidOnline, invoiceID)
 	var exists bool
@@ -9136,6 +9192,15 @@ type TouchKeyParams struct {
 
 func (q *Queries) TouchKey(ctx context.Context, arg TouchKeyParams) error {
 	_, err := q.db.Exec(ctx, touchKey, arg.ID, arg.Now)
+	return err
+}
+
+const undoPayments = `-- name: UndoPayments :exec
+UPDATE payments SET undone = true WHERE invoice_id = $1 AND status = 'paid'
+`
+
+func (q *Queries) UndoPayments(ctx context.Context, invoiceID *int64) error {
+	_, err := q.db.Exec(ctx, undoPayments, invoiceID)
 	return err
 }
 

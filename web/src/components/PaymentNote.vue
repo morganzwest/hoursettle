@@ -8,7 +8,7 @@ import PaymentProblem from './PaymentProblem.vue'
 const props = defineProps<{ invoice: Invoice; payments: Payment[] }>()
 defineEmits<{ changed: [] }>()
 const shown = computed(() => props.payments.filter((p) => ['processing', 'paid', 'failed'].includes(p.status) && !needsLook(p)).slice(0, 3))
-const fits: Record<string, string> = { failed: 'issued', marked: 'paid' }
+const fits: Record<string, string> = { failed: 'issued', marked: 'paid', removed: 'paid' }
 // One that failed no longer matters once the invoice is settled, or somebody tries again.
 const needsLook = (p: Payment) => !!p.problem && !p.dealtWithBy && (!fits[p.problem] || (props.invoice.status === fits[p.problem] && p.id === tried.value?.id))
 const tried = computed(() => props.payments.find((p) => ['processing', 'paid', 'failed'].includes(p.status)))

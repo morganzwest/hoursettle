@@ -1093,15 +1093,38 @@ WHERE status = 'open' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id = sq
 
 -- Money that marked an invoice as paid, before it was voided after all.
 -- name: FlagPaymentsOfVoid :exec
-UPDATE payments SET problem = 'void', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND problem IN ('', 'part');
+UPDATE payments SET problem = 'void', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem IN ('', 'part', 'twice', 'removed');
 
+-- name: UndoPayments :exec
+UPDATE payments SET undone = true WHERE invoice_id = $1 AND status = 'paid';
+
+-- Whether there is money from Stripe for an invoice, as far as anybody knows.
 -- name: PaidOnline :one
-SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND problem IN ('', 'part'));
+SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem IN ('', 'part', 'twice', 'removed'));
+
+-- Paid twice, until one of the two was removed in the accounts. It may be that
+-- this is the one that was sent back.
+-- name: FlagPaymentsLeft :exec
+UPDATE payments SET problem = 'removed', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = 'twice';
+
+-- Paid online on a page opened after it had been paid in the accounts.
+-- name: FlagPaymentsAfter :execrows
+UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = '' AND created_at >= sqlc.arg(after)::timestamptz;
+
+-- Whether a payment page would ask for too much. What was paid in accounts
+-- that are no longer connected still counts.
+-- name: MuchPaidInBooks :one
+SELECT EXISTS (
+    SELECT 1 FROM book_invoices b WHERE b.invoice_id = $1 AND b.state = 'sent'
+      AND (b.seen NOT IN ('paid', 'void') AND b.paid_pence > 0 OR b.seen = 'void' AND b.book_id = (SELECT a.book_id FROM accounting a))
+);
 
 -- name: ListPaymentProblems :many
 SELECT p.*, i.number, coalesce(i.buyer_name, '') AS buyer_name, coalesce(i.status, '') AS invoice_status FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
   -- One that failed matters until somebody marks the invoice, or tries again.
+  AND (p.problem <> 'removed' OR i.status = 'paid')
   AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (
       SELECT 1 FROM payments n WHERE n.invoice_id = p.invoice_id AND n.created_at > p.created_at AND n.status IN ('processing', 'failed', 'paid')))
 ORDER BY p.created_at;

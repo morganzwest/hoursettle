@@ -21,9 +21,10 @@ const said = computed((): [string, string, string] => {
   const a = amount.value
   switch (props.payment.problem) {
     case 'void': return [`${a} arrived for`, 'after it was voided.', 'Send it back in Stripe.']
-    case 'twice': return [`${a} arrived for`, 'when it was already marked as paid.', 'If it was paid twice, send one back in Stripe. If it was marked because of this payment, there is nothing to send back.']
+    case 'twice': return [`${a} arrived for`, 'which had been paid already.', 'If it was paid twice, send one back in Stripe. If it was marked because of this payment, there is nothing to send back.']
     case 'mismatch': return [`${a} arrived for`, 'and that is not what was asked for.', 'The invoice is as it was. Look at the payment in Stripe.']
     case 'part': return [`${a} arrived for`, 'which is also partly paid, or void, in the accounts.', 'It is marked as paid here. Look at it in the accounts, and send back in Stripe whatever is not owed.']
+    case 'removed': return [`${a} arrived for`, 'and the other payment for it was then removed in the accounts.', 'It is still marked as paid. If this money was sent back, mark it as unpaid.']
     case 'unknown': return [`${a} arrived in Stripe for`, 'but there is no record of asking for it.', 'This can happen after going back to a backup. Find out in Stripe what it was for, then mark that invoice as paid.']
     case 'slow': return [`${a} for`, 'has been on its way for over two weeks.', `Look at it in Stripe. If it failed, ${then.value}`]
     case 'unsure': return [`Nobody can tell whether ${a} arrived for`, 'as Hoursettle lost touch with Stripe while somebody had the payment page open.', `Look in Stripe. ${found.value} If it is still on its way, leave this until it arrives or fails.`]
@@ -77,7 +78,7 @@ async function settle() {
     <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div class="min-w-0 flex-1 basis-72">
         <p>
-          <span class="font-medium">{{ said[0] }} <RouterLink v-if="payment.invoiceId && !here" :to="`/invoices/${payment.invoiceId}`" class="underline underline-offset-4">{{ invoice }}</RouterLink><template v-else>{{ invoice }}</template>{{ ['mismatch', 'part', 'unknown', 'lost', 'unsure'].includes(payment.problem ?? '') ? ',' : '' }} {{ said[1] }}</span>
+          <span class="font-medium">{{ said[0] }} <RouterLink v-if="payment.invoiceId && !here" :to="`/invoices/${payment.invoiceId}`" class="underline underline-offset-4">{{ invoice }}</RouterLink><template v-else>{{ invoice }}</template>{{ ['mismatch', 'twice', 'part', 'removed', 'unknown', 'lost', 'unsure'].includes(payment.problem ?? '') ? ',' : '' }} {{ said[1] }}</span>
           {{ said[2] }}
         </p>
         <p v-if="details" class="text-xs wrap-anywhere">{{ details }}</p>

@@ -70,7 +70,9 @@ CREATE TABLE payments (
     -- Why a manager should look at it: see internal/app/payments.go.
     problem         text NOT NULL DEFAULT '',
     dealt_with_at   timestamptz,
-    dealt_with_by   text NOT NULL DEFAULT ''
+    dealt_with_by   text NOT NULL DEFAULT '',
+    -- Somebody has marked the invoice as not paid since, as after a refund.
+    undone          boolean NOT NULL DEFAULT false
 );
 CREATE INDEX payments_invoice_idx ON payments (invoice_id);
 -- One page at a time for each invoice.

@@ -535,7 +535,7 @@ export interface Payment {
   payerEmail: string
   reference: string
   at: string
-  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked' | 'unsure' | 'part'
+  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked' | 'unsure' | 'part' | 'removed'
   invoiceId: number | null
   number: number | null
   clientName: string

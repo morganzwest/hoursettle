@@ -402,6 +402,7 @@ type Payment struct {
 	Problem       string
 	DealtWithAt   *time.Time
 	DealtWithBy   string
+	Undone        bool
 }
 
 type Period struct {

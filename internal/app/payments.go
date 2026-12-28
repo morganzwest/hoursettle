@@ -48,6 +48,7 @@ const (
 	payNever    = "failed"   // it took days, and then failed
 	payMarked   = "marked"   // so did this, after the invoice was marked as paid
 	payPart     = "part"     // money too, for one that is partly paid or void in the accounts
+	payRemoved  = "removed"  // and for one that was paid twice, until the accounts took theirs back
 )
 
 const (
@@ -355,7 +356,7 @@ func (a *App) payable(ctx context.Context, s store.StripeSetting, inv Invoice) (
 	if !a.takesPayments(s) || inv.Status != Issued || inv.Total < payLeast || inv.Total > payMost {
 		return false, nil
 	}
-	part, err := a.q.PartPaidInBooks(ctx, inv.ID)
+	part, err := a.q.MuchPaidInBooks(ctx, inv.ID)
 	return !part, err
 }
 
@@ -366,7 +367,7 @@ func (a *App) mayBePaid(ctx context.Context, q *store.Queries, s store.StripeSet
 	if !a.takesPayments(s) || inv.Status != Issued || !shownInPortal(inv) {
 		return false, nil
 	}
-	part, err := q.PartPaidInBooks(ctx, inv.ID)
+	part, err := q.MuchPaidInBooks(ctx, inv.ID)
 	return !part, err
 }
 
@@ -760,7 +761,7 @@ func (a *App) paymentArrived(ctx context.Context, q *store.Queries, inv *store.I
 		}
 		return a.record(ctx, q, AreaBilling, "Took a payment for invoice %s that needs looking at", number)
 	}
-	if part, err := q.PartPaidInBooks(ctx, inv.ID); err != nil {
+	if part, err := q.MuchPaidInBooks(ctx, inv.ID); err != nil {
 		return err
 	} else if part {
 		p.Problem = payPart

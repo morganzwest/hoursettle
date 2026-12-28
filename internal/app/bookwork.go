@@ -325,12 +325,25 @@ func (l *link) see(ctx context.Context, id int64, there books.Remote, read time.
 				on = *there.PaidOn
 			}
 			return a.markInvoice(ctx, q, inv, Paid, &on)
+		case p.Seen == books.Paid && b.Seen != books.Paid && there.PaidOn != nil:
+			// It is paid here already. Whoever types in what came from Stripe does
+			// not date it before the payment page was opened.
+			next := there.PaidOn.AddDays(1)
+			after := time.Date(next.Year, next.Month, next.Day, 0, 0, 0, 0, a.now().Location())
+			n, err := q.FlagPaymentsAfter(ctx, store.FlagPaymentsAfterParams{InvoiceID: &id, After: after})
+			if err != nil || n == 0 {
+				return err
+			}
+			return a.record(ctx, q, AreaBilling, "Invoice %04d to %s was paid there before it was paid online. There may be money to send back", *inv.Number, inv.BuyerName)
 		case p.Seen == books.Unpaid && b.Seen == books.Paid && inv.Status == Paid:
 			// Money that came through Stripe is here whatever they say there, and
 			// the client must not be asked for it again.
 			if online, err := q.PaidOnline(ctx, &id); err != nil {
 				return err
 			} else if online {
+				if err := q.FlagPaymentsLeft(ctx, &id); err != nil {
+					return err
+				}
 				return a.record(ctx, q, AreaBilling, "The payment of invoice %04d to %s was removed there. It was paid online, so it stays paid here", *inv.Number, inv.BuyerName)
 			}
 			if err := a.markInvoice(ctx, q, inv, Issued, nil); err != nil {

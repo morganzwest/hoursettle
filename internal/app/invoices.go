@@ -465,6 +465,12 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 				return err
 			}
 		}
+		if status == Issued {
+			// Somebody knows better, such as after a refund.
+			if err := q.UndoPayments(ctx, &id); err != nil {
+				return err
+			}
+		}
 		return a.markInvoice(ctx, q, inv, status, new(a.today()))
 	})
 }

@@ -68,6 +68,65 @@ func TestPaidInTheAccountsAndOnline(t *testing.T) {
 		o.stripe.Set(session, obj{"payment_status": "paid"})
 		o.event(session, "async_payment_succeeded")
 		o.expect("somebody has to send one back", o.priya.problems(), []string{"twice"})
+		o.dealWith("twice")
+
+		// The accounts take theirs back, so the money from Stripe is what is left,
+		// unless that is what was sent back.
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid = 0 })
+		o.later(61 * time.Minute)
+		o.state("still paid", invoice, "paid sent unpaid")
+		o.expect("not asked for again", o.canPay(ana, invoice), false)
+		o.expect("somebody has to look", o.priya.problems(), []string{"removed"})
+		o.mark(invoice, "issued", 204)
+		o.expect("that was what to do", o.priya.problems(), []string{})
+		o.expect("owed after all", o.canPay(ana, invoice), true)
+	})
+}
+
+// dealWith deals with the only payment there is to look at.
+func (o *office) dealWith(problem string) {
+	o.t.Helper()
+	id := at(o.priya.get("/api/payment-status"), "payments", 0, "id").(string)
+	o.priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": problem}, 204)
+	o.expect("dealt with", o.priya.problems(), []string{})
+}
+
+// The accounts are read after it was paid online, and say when they were paid.
+func TestPaidOnlineAfterTheAccounts(t *testing.T) {
+	for name, c := range map[string]struct {
+		day  string
+		want []string
+	}{"typed in from Stripe": {"2026-04-02", []string{}}, "paid by bank the day before": {"2026-04-01", []string{"twice"}}} {
+		t.Run(name, func(t *testing.T) {
+			eachService(t, "2026-04-02", func(o *office) {
+				ana, invoice := o.owed()
+				ana.pay(invoice)
+				o.stripe.Pay(o.stripe.Last(), "ana@example.com", false)
+				o.event(o.stripe.Last(), "completed")
+				o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid, i.PaidOn = i.Total, c.day })
+				o.priya.call("POST", "/api/books/check", nil, 204)
+				o.state("paid", invoice, "paid sent paid")
+				o.expect("to look at", o.priya.problems(), c.want)
+			})
+		})
+	}
+}
+
+// Money that was sent back does not keep an invoice paid.
+func TestRefundedAndThenPaidInTheAccounts(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		ana, invoice := o.owed()
+		ana.pay(invoice)
+		o.stripe.Pay(o.stripe.Last(), "ana@example.com", false)
+		o.event(o.stripe.Last(), "completed")
+		o.mark(invoice, "issued", 204)
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid, i.PaidOn = i.Total, "2026-04-02" })
+		o.later(61 * time.Minute)
+		o.state("paid by bank", invoice, "paid sent paid")
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid = 0 })
+		o.later(61 * time.Minute)
+		o.state("which bounced", invoice, "issued sent unpaid")
+		o.expect("nothing to look at", o.priya.problems(), []string{})
 	})
 }
 
@@ -89,9 +148,7 @@ func TestPartPaidInTheAccounts(t *testing.T) {
 		o.work()
 		o.state("paid here", invoice, "paid sent unpaid")
 		o.expect("too much came", o.priya.problems(), []string{"part"})
-		id := at(o.priya.get("/api/payment-status"), "payments", 0, "id").(string)
-		o.priya.call("POST", "/api/payments/"+id+"/dealt-with", obj{"problem": "part"}, 204)
-		o.expect("dealt with", o.priya.problems(), []string{})
+		o.dealWith("part")
 	})
 }
 
@@ -104,6 +161,11 @@ func TestPartPaymentTakenBackInTheAccounts(t *testing.T) {
 		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid = 0 })
 		o.later(61 * time.Minute)
 		o.expect("once it is all owed", o.canPay(ana, invoice), true)
+		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid = 400_00 })
+		o.later(61 * time.Minute)
+		o.priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+		o.priya.call("DELETE", "/api/accounting/connection", nil, 204)
+		o.expect("not once the accounts are disconnected", o.canPay(ana, invoice), false)
 	})
 }
 
