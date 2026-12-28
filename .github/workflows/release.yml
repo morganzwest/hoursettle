@@ -1,0 +1,39 @@
+name: Release
+
+# Builds the public Docker image for a version, such as v1.2.0.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sign in to the registry
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Build it for Intel and Arm, and publish it
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          docker buildx create --use
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=Billing for consultancies whose clients buy hours by the month" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$version" \
+            --tag "$IMAGE:$version" --tag "$IMAGE:${version%.*}" --tag "$IMAGE:latest" .
+      - name: Start what was published
+        run: HOURSETTLE_VERSION=${GITHUB_REF_NAME#v} POSTGRES_PASSWORD=test docker compose up --no-build --detach --wait
+      - if: failure()
+        run: docker compose logs
+        env:
+          POSTGRES_PASSWORD: test

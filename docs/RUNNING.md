@@ -4,8 +4,8 @@ You need a computer that stays on, with Docker Engine 27 or later (`docker versi
 
 ## Install it
 
-1. Copy `.env.example` to `.env`. Set `POSTGRES_PASSWORD` and `HOURSETTLE_SECRET_KEY`, which the file explains how to make.
-2. Run `docker compose up --build -d --wait`.
+1. Clone the repository, or download it from the [latest release](https://github.com/morganzwest/hoursettle/releases/latest). Copy `.env.example` to `.env`. Set `POSTGRES_PASSWORD` and `HOURSETTLE_SECRET_KEY`, which the file explains how to make.
+2. Run `docker compose up -d --wait`. This downloads the published image, for Intel and Arm. Add `--build` to build it yourself instead.
 3. Open <http://localhost:8080> and create your account. The first account becomes an admin, so **do this before anyone else can reach the site**.
 
 At this point only that computer can open it.
@@ -39,6 +39,7 @@ Then run `docker compose up -d --wait` again.
 | `HOURSETTLE_PROXY` | `true` if every request comes through a proxy. |
 | `COMPOSE_PROFILES` | `https` starts the HTTPS server included. |
 | `TZ` | Decides when a day, and so a month, ends. |
+| `HOURSETTLE_VERSION` | Stay on one version, such as `1.0.0`, or `1.0` for its fixes only. Without it, `docker compose pull` gets the latest. |
 
 Everything else is set inside Hoursettle.
 
@@ -129,7 +130,8 @@ Back up first, because an update can change the database, and an older version c
 
 ```sh
 git pull
-docker compose up --build -d --wait
+docker compose pull
+docker compose up -d --wait
 ```
 
 ## Check on it
