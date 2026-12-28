@@ -11,7 +11,8 @@ import (
 	"github.com/morganzwest/hoursettle/internal/store"
 )
 
-// Kinds of agreement. All but Fixed are settings of the same calculation.
+// Kinds of agreement. All but Fixed and Prepaid are settings of the same
+// calculation, month by month.
 const (
 	PayAsYouGo = "payg"
 	Retainer   = "retainer"
@@ -19,6 +20,7 @@ const (
 	Rollover   = "rollover"
 	Averaged   = "averaged"
 	Fixed      = "fixed"
+	Prepaid    = "prepaid"
 )
 
 // Terms are an agreement's figures from a date onwards.
@@ -44,7 +46,16 @@ type AgreementInput struct {
 	Terms        Terms            `json:"terms"`
 	FixedFee     billing.Pence    `json:"fixedFeePence"`
 	Estimate     *billing.Minutes `json:"estimateMinutes"`
+
+	// Block is the first one, of prepaid hours.
+	Block *TopUpInput `json:"block"`
+	// Replaces is an agreement that ends the day before this one starts, and
+	// hands over its projects.
+	Replaces *int64 `json:"replaces"`
 }
+
+// hasMonths reports whether a kind of agreement is settled month by month.
+func hasMonths(kind string) bool { return kind != Fixed && kind != Prepaid }
 
 // normalise applies what each kind of agreement implies.
 func (in *AgreementInput) normalise() error {
@@ -72,7 +83,7 @@ func (in *AgreementInput) normalise() error {
 	switch in.Kind {
 	case PayAsYouGo:
 		in.BillOverage = true
-	case Retainer, Fixed:
+	case Retainer, Fixed, Prepaid:
 		in.BillOverage = false
 	case Averaged:
 		if in.WindowMonths < 2 || in.WindowMonths > 12 {
@@ -99,7 +110,7 @@ func normaliseTerms(kind string, t *Terms) {
 		t.MonthlyFee, t.Allowance = 0, 0
 	case Retainer:
 		t.Allowance, t.OverageRate = 0, 0
-	case Fixed:
+	case Fixed, Prepaid:
 		*t = Terms{From: t.From}
 	}
 }
@@ -135,9 +146,18 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 		return 0, invalid("Check the agreement: %s.", err)
 	}
 
+	if in.Kind == Prepaid && in.Block == nil {
+		return 0, invalid("Enter the hours bought.")
+	}
+
 	client, err := q.GetClient(ctx, in.ClientID)
 	if err != nil {
 		return 0, missing(err, "client")
+	}
+	if in.Replaces != nil {
+		if err := a.endForNext(ctx, q, *in.Replaces, in); err != nil {
+			return 0, err
+		}
 	}
 	id, err := q.CreateAgreement(ctx, p)
 	if err != nil {
@@ -146,7 +166,44 @@ func (a *App) createAgreement(ctx context.Context, q *store.Queries, in Agreemen
 	if err := q.PutTerms(ctx, termsParams(id, in.Terms)); err != nil {
 		return 0, err
 	}
-	return id, a.record(ctx, q, AreaBilling, "Added the agreement %s, %s, from %s", client.Name, in.Name, formatDate(in.Start))
+	if err := a.record(ctx, q, AreaBilling, "Added the agreement %s, %s, from %s", client.Name, in.Name, formatDate(in.Start)); err != nil {
+		return 0, err
+	}
+	if in.Replaces != nil {
+		if _, err := q.MoveProjects(ctx, store.MoveProjectsParams{NewID: id, OldID: *in.Replaces}); err != nil {
+			return 0, err
+		}
+	}
+	if in.Kind != Prepaid {
+		return id, nil
+	}
+	l, err := loadLedger(ctx, q, id)
+	if err != nil {
+		return 0, err
+	}
+	in.Block.From = in.Start
+	return id, a.addBlock(ctx, q, l, *in.Block)
+}
+
+// endForNext ends an agreement the day before the one that replaces it.
+func (a *App) endForNext(ctx context.Context, q *store.Queries, id int64, next AgreementInput) error {
+	if _, err := q.LockAgreement(ctx, id); err != nil {
+		return missing(err, "agreement")
+	}
+	l, err := loadLedger(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	last := next.Start.AddDays(-1)
+	switch {
+	case l.row.ClientID != next.ClientID:
+		return invalid("An agreement can only be replaced by one for the same client.")
+	case last.Before(billing.DateOf(l.row.StartDate)):
+		return invalid("Start after %s, when %s did.", formatDate(billing.DateOf(l.row.StartDate)), l.row.Name)
+	case l.row.EndDate != nil && !billing.DateOf(*l.row.EndDate).After(last):
+		return nil // it ends by then anyway
+	}
+	return a.quietly(ctx, q, l, func() error { return a.endAgreement(ctx, q, l, &last) })
 }
 
 func termsParams(id int64, t Terms) store.PutTermsParams {
@@ -178,6 +235,10 @@ type ledger struct {
 	overrides  map[billing.Month]billing.Minutes
 	used       map[billing.Month]billing.Minutes
 	lastClosed *billing.Month
+
+	// For prepaid hours. Anything else has days only after withDays.
+	blocks []block
+	days   []billing.Day
 }
 
 func (l *ledger) String() string { return l.clientName + ", " + l.row.Name }
@@ -236,14 +297,17 @@ func loadLedgers(ctx context.Context, q *store.Queries, rows []store.ListAgreeme
 		m := monthOf(c.Month)
 		byID[c.AgreementID].lastClosed = &m
 	}
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, loadBlocks(ctx, q, out)
 }
 
 // agreement puts the stored settings into the form the calculation uses.
 func (l *ledger) agreement() billing.Agreement {
 	b := billing.Agreement{
 		Start: billing.DateOf(l.row.StartDate), End: datePtr(l.row.EndDate),
-		Unlimited:    l.row.Kind == Retainer || l.row.Kind == Fixed,
+		Unlimited:    l.row.Kind == Retainer || !hasMonths(l.row.Kind),
 		WindowMonths: int(l.row.WindowMonths), Overage: billing.AbsorbOverage,
 		CarryCap: (*billing.Minutes)(l.row.CarryCapMinutes), AllowanceOverrides: l.overrides,
 	}
@@ -295,10 +359,10 @@ func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms) error {
 	if t.MonthlyFee < 0 || t.Allowance < 0 || t.OverageRate < 0 {
 		return invalid("Fees, hours and rates cannot be negative.")
 	}
-	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
+	return a.changeHours(ctx, id, func(q *store.Queries, l *ledger) error {
 		switch {
-		case l.row.Kind == Fixed:
-			return invalid("A fixed-price project has no monthly terms.")
+		case !hasMonths(l.row.Kind):
+			return invalid("This type of agreement has no monthly terms.")
 		case t.From.Before(billing.DateOf(l.row.StartDate)):
 			return invalid("New terms cannot begin before the agreement does.")
 		case l.row.EndDate != nil && t.From.After(billing.DateOf(*l.row.EndDate)):
@@ -330,7 +394,7 @@ func (a *App) OverrideAllowance(ctx context.Context, id int64, m billing.Month, 
 	if minutes != nil && *minutes < 0 {
 		return invalid("The allowance cannot be negative.")
 	}
-	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
+	return a.changeHours(ctx, id, func(q *store.Queries, l *ledger) error {
 		switch {
 		case l.agreement().Unlimited || l.row.Kind == PayAsYouGo:
 			return invalid("This type of agreement has no allowance.")
@@ -355,32 +419,39 @@ func (a *App) OverrideAllowance(ctx context.Context, id int64, m billing.Month, 
 
 // EndAgreement sets the last day covered, or makes it open-ended if end is nil.
 func (a *App) EndAgreement(ctx context.Context, id int64, end *billing.Date) error {
-	return a.changeAgreement(ctx, id, func(q *store.Queries, l *ledger) error {
-		if l.row.EndDate != nil && l.closed(monthOf(*l.row.EndDate)) {
-			return conflict("The final month is closed. Reopen it before changing the end date.")
+	return a.changeHours(ctx, id, func(q *store.Queries, l *ledger) error { return a.endAgreement(ctx, q, l, end) })
+}
+
+func (a *App) endAgreement(ctx context.Context, q *store.Queries, l *ledger, end *billing.Date) error {
+	if l.row.EndDate != nil && l.closed(monthOf(*l.row.EndDate)) {
+		return conflict("The final month is closed. Reopen it before changing the end date.")
+	}
+	if end != nil {
+		if end.Before(billing.DateOf(l.row.StartDate)) {
+			return invalid("The agreement cannot end before it starts.")
 		}
-		if end != nil {
-			if end.Before(billing.DateOf(l.row.StartDate)) {
-				return invalid("The agreement cannot end before it starts.")
-			}
-			if l.closed(end.In()) {
-				return conflict("%s is closed. Reopen it, or choose a later date.", formatMonth(end.In()))
-			}
-			last, err := q.LastWorkedOn(ctx, &id)
-			if err == nil && billing.DateOf(last).After(*end) {
-				return conflict("Time has been logged up to %s. Move it, or choose a later date.", formatDate(billing.DateOf(last)))
-			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
+		if l.closed(end.In()) {
+			return conflict("%s is closed. Reopen it, or choose a later date.", formatMonth(end.In()))
 		}
-		if err := q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: id, EndDate: timePtr(end)}); err != nil {
+		last, err := q.LastWorkedOn(ctx, &l.row.ID)
+		if err == nil && billing.DateOf(last).After(*end) {
+			return conflict("Time has been logged up to %s. Move it, or choose a later date.", formatDate(billing.DateOf(last)))
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if end == nil {
-			return a.record(ctx, q, AreaBilling, "Removed the end date of %s", l)
+		for _, b := range l.blocks {
+			if b.counts() && b.From.After(*end) {
+				return conflict("There is a top-up from %s. Remove or void it, or choose a later date.", formatDate(b.From))
+			}
 		}
-		return a.record(ctx, q, AreaBilling, "Set %s to end on %s", l, formatDate(*end))
-	})
+	}
+	if err := q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: l.row.ID, EndDate: timePtr(end)}); err != nil {
+		return err
+	}
+	if end == nil {
+		return a.record(ctx, q, AreaBilling, "Removed the end date of %s", l)
+	}
+	return a.record(ctx, q, AreaBilling, "Set %s to end on %s", l, formatDate(*end))
 }
 
 // MonthView is one month's figures.
@@ -461,6 +532,8 @@ type AgreementDetail struct {
 	Overrides map[billing.Month]billing.Minutes `json:"overrides"`
 	Windows   []WindowView                      `json:"windows"` // newest first
 	Invoice   *InvoiceRef                       `json:"invoice"` // for a fixed price
+	Balance   *Standing                         `json:"balance"` // null if there is nothing to run out of
+	Prepaid   *PrepaidDetail                    `json:"prepaid,omitempty"`
 }
 
 // Agreements lists every agreement's settings.
@@ -502,9 +575,19 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 	for _, m := range l.used {
 		d.Used += m
 	}
-	if l.row.Kind == Fixed {
+	if err := a.withDays(ctx, a.q, []*ledger{l}); err != nil {
+		return d, err
+	}
+	if d.Balance, err = l.standing(a.today(), true); err != nil {
+		return d, err
+	}
+	switch l.row.Kind {
+	case Fixed:
 		d.Invoice, err = a.liveInvoice(ctx, a.q, id, nil)
 		return d, err
+	case Prepaid:
+		d.Prepaid = l.prepaidDetail(a.today())
+		return d, nil
 	}
 	windows, err := l.settle(a.today().In())
 	if err != nil {
@@ -532,13 +615,18 @@ type Balance struct {
 	AgreementID   int64           `json:"agreementId"`
 	ClientName    string          `json:"clientName"`
 	AgreementName string          `json:"agreementName"`
-	Last          *billing.Month  `json:"last"` // when it settles; null for an estimate
+	Kind          string          `json:"kind"`
+	Last          *billing.Month  `json:"last"` // when it settles, if it does
 	Allowed       billing.Minutes `json:"allowedMinutes"`
 	Used          billing.Minutes `json:"usedMinutes"`
+
+	// The next prepaid hours to expire, and the last day to use them.
+	Expires  *billing.Date   `json:"expires,omitempty"`
+	Expiring billing.Minutes `json:"expiringMinutes,omitempty"`
 }
 
 // Balances returns the time left on the agreements behind a user's projects.
-func (a *App) Balances(ctx context.Context, u User) ([]Balance, error) {
+func (a *App) Balances(ctx context.Context, u User) ([]Standing, error) {
 	projects, err := a.Projects(ctx, u)
 	if err != nil {
 		return nil, err
@@ -557,14 +645,15 @@ func (a *App) Balances(ctx context.Context, u User) ([]Balance, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []Balance{}
+	if err := a.withDays(ctx, a.q, ledgers); err != nil {
+		return nil, err
+	}
+	out := []Standing{}
 	for _, l := range ledgers {
-		b, ok, err := l.balance(a.today())
-		if err != nil {
+		if s, err := l.standing(a.today(), false); err != nil {
 			return nil, err
-		}
-		if ok {
-			out = append(out, b)
+		} else if s != nil {
+			out = append(out, *s)
 		}
 	}
 	return out, nil
@@ -572,7 +661,11 @@ func (a *App) Balances(ctx context.Context, u User) ([]Balance, error) {
 
 // balance reports false for agreements with nothing to run out of.
 func (l *ledger) balance(today billing.Date) (Balance, bool, error) {
-	b := Balance{AgreementID: l.row.ID, ClientName: l.clientName, AgreementName: l.row.Name}
+	b := Balance{AgreementID: l.row.ID, ClientName: l.clientName, AgreementName: l.row.Name, Kind: l.row.Kind}
+	if l.row.Kind == Prepaid {
+		l.prepaidBalance(&b, today)
+		return b, true, nil
+	}
 	if l.row.Kind == Fixed {
 		if l.row.EstimateMinutes == nil {
 			return b, false, nil

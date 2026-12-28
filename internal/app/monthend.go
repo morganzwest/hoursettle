@@ -43,7 +43,7 @@ type MonthTime struct {
 // closable returns the next month to close, if it has finished.
 func (l *ledger) closable(today billing.Date) (billing.Month, bool) {
 	next := l.firstOpen()
-	if l.row.Kind == Fixed || !l.agreement().Covers(next) {
+	if !hasMonths(l.row.Kind) || !l.agreement().Covers(next) {
 		return next, false
 	}
 	end := datePtr(l.row.EndDate)

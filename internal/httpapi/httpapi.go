@@ -146,6 +146,8 @@ func New(c Config) http.Handler {
 				r.Put("/clients/{id}/teams/{team}", s.assignClient)
 				r.Get("/teams", s.teams)
 				r.Get("/agreements/{id}", s.agreement)
+				r.Post("/agreements/{id}/replay", s.replay)
+				r.Delete("/alerts/{id}", s.stopAlert)
 				r.Get("/invoices/{id}", s.invoice)
 				r.With(s.slowDownEach(30)).Get("/invoices/{id}/pdf", s.invoicePDF)
 			})
@@ -181,6 +183,8 @@ func New(c Config) http.Handler {
 				r.Post("/agreements/{id}/close", s.closeMonth)
 				r.Post("/agreements/{id}/reopen", s.reopenMonth)
 				r.Post("/agreements/{id}/invoice", s.invoiceFixedFee)
+				r.Post("/agreements/{id}/top-ups", s.topUp)
+				r.Delete("/agreements/{id}/top-ups/{block}", s.removeTopUp)
 
 				r.Get("/month-end", s.monthEnd)
 				r.Get("/reports/time", s.timeReport)

@@ -76,6 +76,9 @@ type Invoice struct {
 	Tax            billing.Pence  `json:"taxPence"`
 	Total          billing.Pence  `json:"totalPence"`
 	Statement      *Statement     `json:"statement"`
+
+	// TopUp is the prepaid hours it is for. Voiding it takes them back.
+	TopUp billing.Minutes `json:"topUpMinutes,omitempty"`
 }
 
 // letterhead is the part of an invoice copied from settings and the client.
@@ -108,6 +111,7 @@ func (a *App) draftInvoice(ctx context.Context, q *store.Queries, l *ledger, m *
 		BuyerName: h.client.Name, BuyerContact: h.client.ContactName, BuyerAddress: h.client.Address,
 		TaxLabel: h.settings.TaxLabel, TaxRateBp: h.settings.TaxRateBp, Statement: statement,
 		SellerCompanyNumber: h.settings.CompanyNumber, SellerTaxNumber: h.settings.TaxNumber, BuyerReference: h.client.Reference,
+		TopUp: l.row.Kind == Prepaid,
 	}
 	if m != nil {
 		month := m.First().Time()
@@ -220,7 +224,13 @@ func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 	} else if !reach.seesMoney(r.ClientID) {
 		return Invoice{}, errNoInvoice
 	}
-	return a.invoice(ctx, r)
+	inv, err := a.invoice(ctx, r)
+	if err == nil && r.TopUp {
+		var b store.HourBlock
+		b, err = a.q.BlockOfInvoice(ctx, &id)
+		inv.TopUp = billing.Minutes(b.Minutes)
+	}
+	return inv, err
 }
 
 var errNoInvoice = &Error{NotFound, "That invoice does not exist."}
@@ -315,45 +325,55 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, mail *InvoiceMail) err
 
 // MarkInvoice moves an issued invoice to paid or void, or a paid one back.
 func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
-	return a.tx(ctx, func(q *store.Queries) error {
-		inv, err := q.LockInvoice(ctx, id)
-		if err != nil {
-			return missing(err, "invoice")
-		}
-		switch [2]string{inv.Status, status} {
-		case [2]string{Issued, Paid}, [2]string{Issued, Void}, [2]string{Paid, Issued}:
-		default:
-			return conflict("A %s invoice cannot be marked %s.", inv.Status, status)
-		}
-		p, summary := store.SetInvoiceStatusParams{ID: id, Status: status}, "Marked invoice %04d to %s as not paid"
-		switch status {
-		case Paid:
-			today := a.today().Time()
-			p.PaidOn, summary = &today, "Marked invoice %04d to %s as paid"
-		case Void:
-			summary = "Voided invoice %04d to %s"
-		}
-		if err := q.SetInvoiceStatus(ctx, p); err != nil {
+	inv, err := a.q.GetInvoice(ctx, id)
+	if err != nil {
+		return missing(err, "invoice")
+	}
+	if status == Void && inv.TopUp {
+		// This takes hours away from the agreement.
+		return a.changeHours(ctx, inv.AgreementID, func(q *store.Queries, _ *ledger) error { return a.markInvoice(ctx, q, id, status) })
+	}
+	return a.tx(ctx, func(q *store.Queries) error { return a.markInvoice(ctx, q, id, status) })
+}
+
+func (a *App) markInvoice(ctx context.Context, q *store.Queries, id int64, status string) error {
+	inv, err := q.LockInvoice(ctx, id)
+	if err != nil {
+		return missing(err, "invoice")
+	}
+	switch [2]string{inv.Status, status} {
+	case [2]string{Issued, Paid}, [2]string{Issued, Void}, [2]string{Paid, Issued}:
+	default:
+		return conflict("A %s invoice cannot be marked %s.", inv.Status, status)
+	}
+	p, summary := store.SetInvoiceStatusParams{ID: id, Status: status}, "Marked invoice %04d to %s as not paid"
+	switch status {
+	case Paid:
+		today := a.today().Time()
+		p.PaidOn, summary = &today, "Marked invoice %04d to %s as paid"
+	case Void:
+		summary = "Voided invoice %04d to %s"
+	}
+	if err := q.SetInvoiceStatus(ctx, p); err != nil {
+		return err
+	}
+	if status == Issued {
+		// Give them a day to see that it is owed after all.
+		if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
+			ID: id, RemindersStopped: inv.RemindersStopped, RemindersFrom: a.tomorrow(),
+		}); err != nil {
 			return err
 		}
-		if status == Issued {
-			// Give them a day to see that it is owed after all.
-			if err := q.SetInvoiceReminders(ctx, store.SetInvoiceRemindersParams{
-				ID: id, RemindersStopped: inv.RemindersStopped, RemindersFrom: a.tomorrow(),
-			}); err != nil {
-				return err
-			}
+	}
+	// Nothing about it should arrive after this.
+	cancel := store.CancelEmailsParams{Invoice: &id}
+	if status == Paid {
+		cancel.Kind = new(mailReminder)
+	}
+	if status == Paid || status == Void {
+		if err := q.CancelEmails(ctx, cancel); err != nil {
+			return err
 		}
-		// Nothing about it should arrive after this.
-		cancel := store.CancelEmailsParams{Invoice: &id}
-		if status == Paid {
-			cancel.Kind = new(mailReminder)
-		}
-		if status == Paid || status == Void {
-			if err := q.CancelEmails(ctx, cancel); err != nil {
-				return err
-			}
-		}
-		return a.record(ctx, q, AreaBilling, summary, *inv.Number, inv.BuyerName)
-	})
+	}
+	return a.record(ctx, q, AreaBilling, summary, *inv.Number, inv.BuyerName)
 }

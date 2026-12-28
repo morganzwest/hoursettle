@@ -41,6 +41,8 @@ type App struct {
 	mu     sync.Mutex
 	cached cachedProvider
 
+	alertsNext time.Time // when to look for them again, guarded by mu
+
 	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo
 }

@@ -24,12 +24,14 @@ type Client struct {
 	// RemindersPaused, about late invoices, are only for those who see money.
 	InvoiceEmail    string `json:"invoiceEmail,omitempty"`
 	RemindersPaused bool   `json:"remindersPaused,omitempty"`
+	AlertsPaused    bool   `json:"alertsPaused,omitempty"` // about hours used, to the client
 }
 
 func toClient(c store.Client) Client {
 	return Client{
 		ID: c.ID, Name: c.Name, ContactName: c.ContactName, ContactEmail: c.ContactEmail, Address: c.Address, Active: c.Active,
 		Reference: c.Reference, PaymentDays: c.PaymentDays, InvoiceEmail: c.InvoiceEmail, RemindersPaused: c.RemindersPaused,
+		AlertsPaused: c.AlertsPaused,
 	}
 }
 
@@ -86,6 +88,7 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 	if err := c.check(); err != nil {
 		return err
 	}
+	a.catchUp(ctx)
 	return a.tx(ctx, func(q *store.Queries) error {
 		old, err := q.LockClient(ctx, c.ID)
 		if err != nil {
@@ -106,6 +109,18 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 				return err
 			}
 			if err := a.record(ctx, q, AreaClients, "%s late payment reminders for %s", verb, c.Name); err != nil {
+				return err
+			}
+		}
+		if old.AlertsPaused != c.AlertsPaused {
+			verb := "Started"
+			if c.AlertsPaused {
+				verb = "Paused"
+				if err := q.CancelClientAlerts(ctx, c.ID); err != nil {
+					return err
+				}
+			}
+			if err := a.record(ctx, q, AreaClients, "%s alerts about hours to %s", verb, c.Name); err != nil {
 				return err
 			}
 		}

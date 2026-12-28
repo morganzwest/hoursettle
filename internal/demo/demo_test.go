@@ -68,7 +68,7 @@ func TestLoad(t *testing.T) {
 			for _, c := range clients {
 				flags[c.Name] = strings.Join(c.Flags, " ")
 			}
-			for name, want := range map[string]string{"Alder and Finch": "near", "Brightwater": "ending quiet", "Kestrel Foods": "nothing"} {
+			for name, want := range map[string]string{"Alder and Finch": "near", "Brightwater": "ending quiet", "Kestrel Foods": "nothing", "Larkhill Studio": ""} {
 				if flags[name] != want {
 					t.Errorf("%s is flagged %q, want %q", name, flags[name], want)
 				}

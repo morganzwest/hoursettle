@@ -111,6 +111,7 @@ func (a *App) UpdatePortalSettings(ctx context.Context, s PortalSettings) error 
 	if err != nil {
 		return err
 	}
+	a.catchUp(ctx)
 	return a.tx(ctx, func(q *store.Queries) error {
 		row, err := q.LockPortalSettings(ctx)
 		if err != nil {
@@ -217,6 +218,7 @@ func (a *App) UpdateClientPortal(ctx context.Context, clientID int64, enabled bo
 			return err
 		}
 	}
+	a.catchUp(ctx)
 	return a.tx(ctx, func(q *store.Queries) error {
 		client, err := q.LockClient(ctx, clientID)
 		if err != nil {
@@ -344,10 +346,10 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 		today, through := a.today(), (*billing.Month)(nil)
 		if !view.OpenMonths {
 			// Count only what has been closed, in the window that comes next.
-			// A fixed price has no months to close, so finished ones count.
+			// Without months to close, finished ones count.
 			used := map[billing.Month]billing.Minutes{}
 			last := l.lastClosed
-			if l.row.Kind == Fixed {
+			if !hasMonths(l.row.Kind) {
 				m := today.In().Add(-1)
 				last = &m
 			}
@@ -358,7 +360,8 @@ func (a *App) portalHours(ctx context.Context, clientID int64, view PortalView) 
 			}
 			shown := *l
 			shown.used, through = used, last
-			if l.row.Kind != Fixed {
+			shown.days = slices.DeleteFunc(slices.Clone(l.days), func(d billing.Day) bool { return last == nil || d.Counts.After(*last) })
+			if hasMonths(l.row.Kind) {
 				today = l.firstOpen().First()
 			}
 			l = &shown

@@ -106,7 +106,7 @@ SELECT * FROM clients WHERE id = $1 FOR UPDATE;
 
 -- name: UpdateClient :exec
 UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $5, active = $6, reference = $7,
-    payment_days = $8, invoice_email = $9, reminders_paused = $10
+    payment_days = $8, invoice_email = $9, reminders_paused = $10, alerts_paused = $11
 WHERE id = $1;
 
 -- name: SetClientRemindersFrom :exec
@@ -265,8 +265,8 @@ SELECT * FROM settlements WHERE agreement_id = $1 ORDER BY month;
 -- name: CreateInvoice :one
 INSERT INTO invoices (client_id, agreement_id, month, seller_name, seller_address, payment_details,
     buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, statement, seller_company_number,
-    seller_tax_number, buyer_reference)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id;
+    seller_tax_number, buyer_reference, top_up)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id;
 
 -- name: CreateInvoiceLine :exec
 INSERT INTO invoice_lines (invoice_id, position, description, amount_pence) VALUES ($1, $2, $3, $4);
@@ -289,7 +289,7 @@ SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY position;
 
 -- name: GetLiveInvoice :one
 SELECT * FROM invoices
-WHERE agreement_id = $1 AND month IS NOT DISTINCT FROM sqlc.narg(month)::date AND status <> 'void';
+WHERE agreement_id = $1 AND month IS NOT DISTINCT FROM sqlc.narg(month)::date AND status <> 'void' AND NOT top_up;
 
 -- name: IssueInvoice :exec
 UPDATE invoices SET status = 'issued', number = $2, issued_on = $3, due_on = $4, seller_name = $5,
@@ -647,7 +647,7 @@ JOIN projects p ON p.id = t.project_id
 LEFT JOIN agreements a ON a.id = t.agreement_id
 WHERE p.client_id = sqlc.arg(client_id) AND t.counts_in = sqlc.arg(month)
   AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
-  AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind <> 'fixed'
+  AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
       ELSE t.counts_in < sqlc.arg(this_month)::date END)
 ORDER BY t.worked_on, t.id;
@@ -659,7 +659,7 @@ JOIN projects p ON p.id = t.project_id
 LEFT JOIN agreements a ON a.id = t.agreement_id
 WHERE p.client_id = sqlc.arg(client_id)
   AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
-  AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind <> 'fixed'
+  AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind NOT IN ('fixed', 'prepaid')
       THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
       ELSE t.counts_in < sqlc.arg(this_month)::date END)
 GROUP BY t.counts_in ORDER BY t.counts_in;
@@ -712,7 +712,7 @@ SELECT * FROM email_settings FOR SHARE;
 -- name: UpdateEmailSettings :exec
 UPDATE email_settings SET enabled = $1, host = $2, port = $3, security = $4, username = $5, password = $6, from_name = $7,
     from_address = $8, reply_to = $9, copy_to = $10, reminders = $11, reminder_days = $12, reminder_note = $13,
-    reminders_from = $14, problem = '', retry_at = NULL;
+    reminders_from = $14, staff_alerts = $15, client_alerts = $16, alert_note = $17, problem = '', retry_at = NULL;
 
 -- Only if the settings are still the ones that were tried. Entering the
 -- password again always changes how it is stored.
@@ -728,8 +728,8 @@ UPDATE email_settings SET reminders_from = $1 WHERE enabled AND reminders AND (r
 -- Sending the same again before it has gone replaces what it says. If it is
 -- going out right now, raising "attempts" has it go again with the new words.
 -- name: AddEmail :exec
-INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at, alert_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
 ON CONFLICT (invoice_id, kind, lower(recipient)) WHERE status = 'waiting' AND invoice_id IS NOT NULL
 DO UPDATE SET note = excluded.note, created_at = excluded.created_at, is_copy = emails.is_copy AND excluded.is_copy,
     attempts = emails.attempts + (emails.note <> excluded.note)::integer,
@@ -785,7 +785,7 @@ WHERE status = 'waiting' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id =
 
 -- When email is turned off. Whoever sent something is told that it never went.
 -- name: StopEmails :exec
-UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'forgot', 'portal-forgot') THEN 'cancelled' ELSE 'failed' END,
+UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'hours', 'hours-client', 'forgot', 'portal-forgot') THEN 'cancelled' ELSE 'failed' END,
     problem = 'Email was turned off before it went.', secret = NULL
 WHERE status = 'waiting';
 
@@ -798,7 +798,12 @@ WHERE emails.status = 'waiting' AND emails.kind = 'reminder' AND i.id = emails.i
 DELETE FROM emails WHERE created_at < $1 AND status <> 'waiting' AND invoice_id IS NULL;
 
 -- name: ListEmails :many
-SELECT e.*, i.number, i.buyer_name FROM emails e LEFT JOIN invoices i ON i.id = e.invoice_id
+SELECT e.*, i.number, i.buyer_name, a.id AS agreement_id, a.name AS agreement_name, c.name AS client_name
+FROM emails e
+LEFT JOIN invoices i ON i.id = e.invoice_id
+LEFT JOIN hour_alerts h ON h.id = e.alert_id
+LEFT JOIN agreements a ON a.id = h.agreement_id
+LEFT JOIN clients c ON c.id = a.client_id
 WHERE e.kind NOT IN ('forgot', 'portal-forgot') AND e.created_at > sqlc.arg(since)::timestamptz
   AND (sqlc.narg(status)::text IS NULL OR e.status = sqlc.narg(status))
   AND (sqlc.narg(before)::bigint IS NULL OR e.id < sqlc.narg(before))
@@ -855,3 +860,66 @@ INSERT INTO invoice_reminders (invoice_id, day, sent_on) VALUES ($1, $2, $3) ON 
 
 -- name: SetInvoiceReminders :exec
 UPDATE invoices SET reminders_stopped = $2, reminders_from = $3 WHERE id = $1;
+
+-- Forecasts, alerts and prepaid hours
+
+-- name: WorkedByDay :many
+SELECT agreement_id::bigint AS agreement_id, worked_on, counts_in, sum(minutes)::bigint AS minutes
+FROM time_entries
+WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) AND counts_in >= sqlc.arg(since)::date
+GROUP BY agreement_id, worked_on, counts_in;
+
+-- name: ListBlocks :many
+SELECT b.*, i.status AS invoice_status, i.number AS invoice_number
+FROM hour_blocks b LEFT JOIN invoices i ON i.id = b.invoice_id
+WHERE b.agreement_id = ANY(sqlc.arg(ids)::bigint[])
+ORDER BY b.agreement_id, b.starts_on, b.id;
+
+-- name: CreateBlock :one
+INSERT INTO hour_blocks (agreement_id, minutes, price_pence, starts_on, expires_on, invoice_id, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
+
+-- name: DeleteBlock :exec
+DELETE FROM hour_blocks WHERE id = $1;
+
+-- name: BlockOfInvoice :one
+SELECT * FROM hour_blocks WHERE invoice_id = $1;
+
+-- name: MoveProjects :execrows
+UPDATE projects SET agreement_id = sqlc.arg(new_id)::bigint WHERE agreement_id = sqlc.arg(old_id)::bigint;
+
+-- name: SetAlertsReady :exec
+UPDATE agreements SET alerts_ready = true WHERE id = $1;
+
+-- name: ListAlerts :many
+SELECT * FROM hour_alerts WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY id;
+
+-- name: GetAlert :one
+SELECT * FROM hour_alerts WHERE id = $1;
+
+-- name: AddAlert :exec
+INSERT INTO hour_alerts (agreement_id, period, audience, threshold, state, due_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7);
+
+-- name: SettleAlert :execrows
+UPDATE hour_alerts SET state = $2 WHERE id = $1 AND state = 'waiting';
+
+-- name: DeleteWaitingAlert :exec
+DELETE FROM hour_alerts WHERE id = $1 AND state = 'waiting';
+
+-- An alert that turned out not to be true when its email was due, and that
+-- nobody had yet. It can go out if it comes true again.
+-- name: ForgetAlert :exec
+DELETE FROM hour_alerts h WHERE h.id = $1 AND NOT EXISTS (SELECT 1 FROM emails e WHERE e.alert_id = h.id AND e.status = 'sent');
+
+-- Whoever looks after a client, or if nobody does, whoever runs billing.
+-- name: AlertRecipients :many
+SELECT u.email FROM users u
+WHERE u.active AND (
+    EXISTS (SELECT 1 FROM client_teams ct WHERE ct.client_id = $1 AND ct.owner_id = u.id)
+    OR u.role IN ('manager', 'admin') AND NOT EXISTS (
+        SELECT 1 FROM client_teams ct JOIN users o ON o.id = ct.owner_id WHERE ct.client_id = $1 AND o.active))
+ORDER BY u.id;
+
+-- name: CancelClientAlerts :exec
+UPDATE emails SET status = 'cancelled' FROM hour_alerts h JOIN agreements a ON a.id = h.agreement_id
+WHERE emails.status = 'waiting' AND emails.kind = 'hours-client' AND h.id = emails.alert_id AND a.client_id = $1;

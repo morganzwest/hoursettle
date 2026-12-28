@@ -48,6 +48,7 @@ func (a *App) Work(ctx context.Context) (err error) {
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 		}
 	}()
+	a.checkAlerts(ctx)
 	return a.sendMail(ctx)
 }
 
@@ -159,7 +160,7 @@ func (a *App) deliver(ctx context.Context, s store.EmailSetting, e store.Email) 
 	} else if !fit {
 		return a.q.FinishEmail(ctx, store.FinishEmailParams{ID: e.ID, Attempts: e.Attempts, Status: "cancelled"})
 	}
-	if e.Kind == mailReminder && !a.reminderHours() {
+	if (e.Kind == mailReminder || e.Kind == mailHoursClient) && !a.reminderHours() {
 		open := a.nextReminderDay().Time()
 		at := time.Date(open.Year(), open.Month(), open.Day(), remindersOpen, 0, 0, 0, a.now().Location())
 		if at.Sub(e.CreatedAt) > mailWaits {
@@ -234,8 +235,8 @@ func (a *App) delivered(ctx context.Context, s store.EmailSetting, e store.Email
 	})
 }
 
-// stillFits reports whether a message should still go: its link works, or its
-// invoice is still owed.
+// stillFits reports whether a message should still go: its link works, its
+// invoice is still owed, or its alert is still true.
 func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email) (bool, error) {
 	if e.LinkHash != nil {
 		works, err := a.q.LinkWorks(ctx, store.LinkWorksParams{TokenHash: e.LinkHash, ExpiresAt: a.now()})
@@ -243,6 +244,9 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 			return false, err
 		}
 		return a.leadsSomewhere(ctx, e)
+	}
+	if e.Kind == mailHours || e.Kind == mailHoursClient {
+		return a.alertFits(ctx, s, e)
 	}
 	if e.InvoiceID == nil {
 		return true, nil

@@ -35,6 +35,7 @@ var scopes = map[string][]string{
 	"clients": {
 		"GET /api/dashboard", "GET /api/clients", "GET /api/clients/{id}", "PUT /api/clients/{id}/teams/{team}",
 		"GET /api/teams", "GET /api/agreements/{id}", "GET /api/invoices/{id}", "GET /api/invoices/{id}/pdf",
+		"POST /api/agreements/{id}/replay", "DELETE /api/alerts/{id}",
 	},
 	"billing": {
 		"GET /api/people", "POST /api/teams", "PUT /api/teams/{id}", "DELETE /api/teams/{id}",
@@ -46,6 +47,7 @@ var scopes = map[string][]string{
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
 		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "POST /api/agreements/{id}/close",
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
+		"POST /api/agreements/{id}/top-ups", "DELETE /api/agreements/{id}/top-ups/{block}",
 		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",
 		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
 		"GET /api/invoices/{id}/email", "POST /api/invoices/{id}/email", "PUT /api/invoices/{id}/reminders", "GET /api/email-status",
@@ -109,7 +111,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 		if scope == "" {
 			return nil
 		}
-		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{invoice}", "999").Replace(route)
+		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{block}", "999", "{invoice}", "999").Replace(route)
 		if got := status(stranger, method, path); got != 401 {
 			t.Errorf("%s signed out: got %d, want 401", name, got)
 		}

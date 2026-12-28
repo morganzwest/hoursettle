@@ -23,6 +23,7 @@ type Agreement struct {
 	CarryCapMinutes *int64
 	FixedFeePence   *int64
 	EstimateMinutes *int64
+	AlertsReady     bool
 }
 
 type AgreementTerm struct {
@@ -80,6 +81,7 @@ type Client struct {
 	InvoiceEmail    string
 	RemindersPaused bool
 	RemindersFrom   *time.Time
+	AlertsPaused    bool
 }
 
 type ClientPortal struct {
@@ -128,6 +130,7 @@ type Email struct {
 	Problem     string
 	CreatedAt   time.Time
 	SentAt      *time.Time
+	AlertID     *int64
 }
 
 type EmailSetting struct {
@@ -148,6 +151,9 @@ type EmailSetting struct {
 	RemindersFrom *time.Time
 	Problem       string
 	RetryAt       *time.Time
+	StaffAlerts   bool
+	ClientAlerts  bool
+	AlertNote     string
 }
 
 type Event struct {
@@ -157,6 +163,28 @@ type Event struct {
 	Actor   string
 	Area    string
 	Summary string
+}
+
+type HourAlert struct {
+	ID          int64
+	AgreementID int64
+	Period      string
+	Audience    string
+	Threshold   int32
+	State       string
+	DueAt       time.Time
+	CreatedAt   time.Time
+}
+
+type HourBlock struct {
+	ID          int64
+	AgreementID int64
+	Minutes     int64
+	PricePence  int64
+	StartsOn    time.Time
+	ExpiresOn   *time.Time
+	InvoiceID   *int64
+	CreatedAt   time.Time
 }
 
 type Identity struct {
@@ -191,6 +219,7 @@ type Invoice struct {
 	PaidOn              *time.Time
 	RemindersStopped    bool
 	RemindersFrom       *time.Time
+	TopUp               bool
 }
 
 type InvoiceLine struct {
