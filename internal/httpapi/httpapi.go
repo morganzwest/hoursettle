@@ -37,16 +37,22 @@ type server struct {
 
 // New returns every route.
 //
-// Money appears only in routes inside the managers group. Routes open to
-// members return types that have no money in them.
+// Each one belongs to a scope, which says who may use it. What a route in the
+// clients scope returns also depends on which clients the user's teams look
+// after, and whether those teams see money: internal/app decides that.
 func New(c Config) http.Handler {
 	s := &server{c.App, c.Sessions, c.Log}
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, s.logRequests, middleware.Recoverer, secureHeaders)
 
 	r.Get("/healthz", s.health)
+	r.Route("/scim/v2", s.scimRoutes)
 	r.Route("/api", func(r chi.Router) {
-		r.Use(http.NewCrossOriginProtection().Handler, s.sessions.LoadAndSave, noStore)
+		sameSite := http.NewCrossOriginProtection()
+		// A SAML provider answers by having the browser post a form here from
+		// its own site. Nobody is signed in by this request alone.
+		sameSite.AddInsecureBypassPattern("POST /api/sso/saml/acs")
+		r.Use(sameSite.Handler, s.sessions.LoadAndSave, noStore)
 		r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusNotFound, "There is nothing at this address.")
 		})
@@ -56,48 +62,85 @@ func New(c Config) http.Handler {
 
 		r.Get("/session", s.session)
 		r.Post("/logout", s.logout)
+		r.Get("/sso/saml/metadata", s.samlMetadata)
 		r.Group(func(r chi.Router) {
-			// Checking a password is slow on purpose, so limit attempts.
-			r.Use(httprate.Limit(20, time.Minute, httprate.WithKeyByIP(),
-				httprate.WithLimitHandler(func(w http.ResponseWriter, _ *http.Request) {
-					writeError(w, http.StatusTooManyRequests, "Too many attempts. Wait a minute, then try again.")
-				})))
+			r.Use(slowDown(20)) // for anyone guessing
 			r.Post("/setup", s.setup)
 			r.Post("/login", s.login)
+			r.Post("/login/code", s.loginCode)
+			r.Post("/login/enrol/finish", s.loginEnrolFinish)
 			r.Get("/links/{secret}", s.link)
 			r.Post("/links/{secret}", s.useLink)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(slowDown(120)) // nothing to guess, but no reason to do more
+			r.Post("/login/enrol", s.loginEnrol)
+			r.Post("/login/passkey", s.loginPasskey)
+			r.Post("/login/passkey/finish", s.loginPasskeyFinish)
+			r.Get("/sso/oidc", s.oidcStart)
+			r.Get("/sso/oidc/callback", s.oidcFinish)
+			r.Get("/sso/saml", s.samlStart)
+			r.Post("/sso/saml/acs", s.samlAnswer)
+			r.Get("/sso/saml/finish", s.samlFinish)
 		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireUser)
-			r.Get("/projects", s.projects)
-			r.Get("/balances", s.balances)
-			r.Get("/time", s.time)
-			r.Post("/time", s.logTime)
-			r.Put("/time/{id}", s.changeTime)
-			r.Delete("/time/{id}", s.deleteTime)
 
+			// Work: everyone, for what is theirs.
 			r.Group(func(r chi.Router) {
-				r.Use(requireManager)
-				r.Get("/team", s.team)
-				r.Put("/team/{id}", s.updateAccess)
-				r.Post("/team/{id}/reset", s.resetPassword)
-				r.Post("/invites", s.invite)
-				r.Delete("/invites/{id}", s.cancelInvite)
+				r.Use(require(app.ScopeWork))
+				r.Get("/projects", s.projects)
+				r.Get("/balances", s.balances)
+				r.Get("/time", s.time)
+				r.Post("/time", s.logTime)
+				r.Put("/time/{id}", s.changeTime)
+				r.Delete("/time/{id}", s.deleteTime)
 
-				r.Get("/settings", s.settings)
-				r.Put("/settings", s.updateSettings)
+				r.Get("/account", s.account)
+				r.Post("/account/password", s.changePassword)
+				r.Group(func(r chi.Router) {
+					r.Use(s.requireRecent)
+					r.Post("/account/passkeys", s.addPasskey)
+					r.Post("/account/passkeys/finish", s.addPasskeyFinish)
+					r.Delete("/account/passkeys/{id}", s.deletePasskey)
+					r.Post("/account/codes", s.addCodes)
+					r.Post("/account/codes/finish", s.addCodesFinish)
+					r.Delete("/account/codes", s.deleteCodes)
+					r.Post("/account/recovery-codes", s.newRecoveryCodes)
+				})
+			})
 
+			// Clients: people on a sales or customer success team, for that
+			// team's clients. Anyone who runs billing, for all of them.
+			r.Group(func(r chi.Router) {
+				r.Use(require(app.ScopeClients))
+				r.Get("/dashboard", s.dashboard)
 				r.Get("/clients", s.clients)
+				r.Get("/clients/{id}", s.client)
+				r.Put("/clients/{id}/teams/{team}", s.assignClient)
+				r.Get("/teams", s.teams)
+				r.Get("/agreements/{id}", s.agreement)
+				r.Get("/invoices/{id}", s.invoice)
+			})
+
+			// Billing: managers and admins.
+			r.Group(func(r chi.Router) {
+				r.Use(require(app.ScopeBilling))
+				r.Get("/people", s.people)
+				r.Post("/teams", s.createTeam)
+				r.Put("/teams/{id}", s.updateTeam)
+				r.Delete("/teams/{id}", s.deleteTeam)
+
 				r.Post("/clients", s.createClient)
 				r.Put("/clients/{id}", s.updateClient)
+				r.Delete("/clients/{id}/teams/{team}", s.unassignClient)
 
 				r.Post("/projects", s.createProject)
 				r.Put("/projects/{id}", s.updateProject)
 
 				r.Get("/agreements", s.agreements)
 				r.Post("/agreements", s.createAgreement)
-				r.Get("/agreements/{id}", s.agreement)
 				r.Delete("/agreements/{id}", s.deleteAgreement)
 				r.Post("/agreements/{id}/terms", s.changeTerms)
 				r.Put("/agreements/{id}/allowance", s.overrideAllowance)
@@ -108,14 +151,40 @@ func New(c Config) http.Handler {
 
 				r.Get("/month-end", s.monthEnd)
 				r.Get("/invoices", s.invoices)
-				r.Get("/invoices/{id}", s.invoice)
 				r.Post("/invoices/{id}/issue", s.issueInvoice)
 				r.Put("/invoices/{id}/status", s.markInvoice)
+			})
+
+			// Admin: people, sign-in and the company's details.
+			r.Group(func(r chi.Router) {
+				r.Use(require(app.ScopeAdmin))
+				r.Get("/settings", s.settings)
+				r.Put("/settings", s.updateSettings)
+				r.Get("/auth", s.authPanel)
+				r.Group(func(r chi.Router) {
+					r.Use(s.requireRecent)
+					r.Put("/people/{id}", s.updateAccess)
+					r.Post("/people/{id}/reset", s.resetPassword)
+					r.Post("/people/{id}/reset-sign-in", s.resetSignIn)
+					r.Post("/invites", s.invite)
+					r.Delete("/invites/{id}", s.cancelInvite)
+					r.Put("/auth", s.updateAuth)
+					r.Post("/auth/scim-token", s.newSCIMToken)
+					r.Put("/auth/groups/{id}", s.linkGroup)
+				})
 			})
 		})
 	})
 	r.Get("/*", web(c.Web))
 	return r
+}
+
+// slowDown limits how many requests a minute one address can make.
+func slowDown(limit int) func(http.Handler) http.Handler {
+	return httprate.Limit(limit, time.Minute, httprate.WithKeyByIP(),
+		httprate.WithLimitHandler(func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusTooManyRequests, "Too many attempts. Wait a minute, then try again.")
+		}))
 }
 
 // web serves the built files, and the app's page for every other address so
@@ -208,9 +277,10 @@ func (s *server) reply(w http.ResponseWriter, r *http.Request, body any, err err
 		writeJSON(w, http.StatusOK, body)
 	case errors.As(err, &problem):
 		status := map[app.Reason]int{
-			app.Invalid:  http.StatusUnprocessableEntity,
-			app.NotFound: http.StatusNotFound,
-			app.Conflict: http.StatusConflict,
+			app.Invalid:   http.StatusUnprocessableEntity,
+			app.NotFound:  http.StatusNotFound,
+			app.Conflict:  http.StatusConflict,
+			app.Forbidden: http.StatusForbidden,
 		}[problem.Reason]
 		writeError(w, status, problem.Message)
 	case errors.Is(err, context.Canceled):
@@ -238,8 +308,10 @@ func read(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 // id reads the {id} in the address. On failure it replies and returns false.
-func id(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	n, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+func id(w http.ResponseWriter, r *http.Request) (int64, bool) { return number(w, r, "id") }
+
+func number(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
+	n, err := strconv.ParseInt(chi.URLParam(r, name), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "There is nothing at this address.")
 		return 0, false

@@ -1,6 +1,7 @@
 // Command hoursettle runs the Hoursettle server.
 //
 // "hoursettle demo" fills an empty database with sample data first.
+// "hoursettle unlock <email>" lets a locked-out admin back in.
 package main
 
 import (
@@ -59,14 +60,26 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("update the database: %w", err)
 	}
 
-	hoursettle := app.New(pool, time.Now)
-	if len(os.Args) > 1 {
-		if os.Args[1] != "demo" || len(os.Args) > 2 {
-			return fmt.Errorf("unknown command %q", strings.Join(os.Args[1:], " "))
-		}
+	address := cmp.Or(os.Getenv("HOURSETTLE_URL"), app.DefaultURL)
+	hoursettle, err := app.New(pool, app.Options{URL: address, SecretKey: os.Getenv("HOURSETTLE_SECRET_KEY"), Log: log})
+	if err != nil {
+		return fmt.Errorf("check HOURSETTLE_URL and HOURSETTLE_SECRET_KEY: %w", err)
+	}
+	switch args := os.Args[1:]; {
+	case len(args) == 0:
+	case len(args) == 1 && args[0] == "demo":
 		if err := demo.Load(ctx, pool, time.Now()); err != nil {
 			return fmt.Errorf("load the sample data: %w", err)
 		}
+	case len(args) == 2 && args[0] == "unlock":
+		link, err := hoursettle.Unlock(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Passwords are on, and the passkeys and authenticator app of %s are removed.\nOpen this link to choose a new password:\n%s\n", args[1], link)
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q", strings.Join(args, " "))
 	}
 
 	sessions := scs.New()
@@ -76,7 +89,7 @@ func run(log *slog.Logger) error {
 	sessions.Lifetime = 14 * 24 * time.Hour
 	sessions.Cookie.Name = "hoursettle"
 	// Browsers send a secure cookie only over HTTPS.
-	sessions.Cookie.Secure = os.Getenv("HOURSETTLE_HTTPS") == "true"
+	sessions.Cookie.Secure = strings.HasPrefix(address, "https://")
 
 	server := &http.Server{
 		Addr:              cmp.Or(os.Getenv("HOURSETTLE_ADDR"), "localhost:8080"),

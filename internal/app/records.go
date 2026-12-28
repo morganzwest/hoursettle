@@ -37,16 +37,6 @@ func (c *Client) check() error {
 
 const clientTaken = "There is already a client with that name."
 
-// Clients lists every client, active ones first.
-func (a *App) Clients(ctx context.Context) ([]Client, error) {
-	rows, err := a.q.ListClients(ctx)
-	out := []Client{}
-	for _, r := range rows {
-		out = append(out, Client(r))
-	}
-	return out, err
-}
-
 // CreateClient adds a client.
 func (a *App) CreateClient(ctx context.Context, c Client) (int64, error) {
 	if err := c.check(); err != nil {
@@ -65,7 +55,7 @@ func (a *App) UpdateClient(ctx context.Context, c Client) error {
 	}
 	n, err := a.q.UpdateClient(ctx, store.UpdateClientParams(c))
 	if err == nil && n == 0 {
-		return &Error{NotFound, "That client does not exist."}
+		return errNoClient
 	}
 	return taken(err, clientTaken)
 }
@@ -83,38 +73,77 @@ type Project struct {
 	MemberIDs     []int64 `json:"memberIds"`
 }
 
-// Projects lists the projects a user can see: all of them for a manager, and
-// the ones they are assigned to for a member.
+func toProject(r store.ListProjectsRow) Project {
+	return Project{r.ID, r.Name, r.ClientID, r.ClientName, r.AgreementID, r.AgreementName, r.Active, r.MemberIds}
+}
+
+// Projects lists the projects a user can log time to: all of them for anyone
+// who runs billing, and the ones they are assigned to for everyone else.
 func (a *App) Projects(ctx context.Context, u User) ([]Project, error) {
-	var only *int64
-	if !u.IsManager() {
-		only = &u.ID
+	var p store.ListProjectsParams
+	if !u.Can(ScopeBilling) {
+		p.MemberID = &u.ID
 	}
-	rows, err := a.q.ListProjects(ctx, only)
+	rows, err := a.q.ListProjects(ctx, p)
 	out := []Project{}
 	for _, r := range rows {
-		out = append(out, Project{r.ID, r.Name, r.ClientID, r.ClientName, r.AgreementID, r.AgreementName, r.Active, r.MemberIds})
+		out = append(out, toProject(r))
 	}
 	return out, err
 }
 
-// SaveProject creates a project, or updates it if ID is set. Its client cannot
-// change. Time already logged stays with the agreement it was logged under.
-func (a *App) SaveProject(ctx context.Context, p Project) (int64, error) {
+// ProjectInput is a project to create or change. FixedPrice, for a new project
+// only, agrees one price for all of it.
+type ProjectInput struct {
+	Name        string      `json:"name"`
+	ClientID    *int64      `json:"clientId"`
+	AgreementID *int64      `json:"agreementId"`
+	Active      bool        `json:"active"`
+	MemberIDs   []int64     `json:"memberIds"`
+	FixedPrice  *FixedPrice `json:"fixedPrice"`
+}
+
+// FixedPrice is one price for a whole project.
+type FixedPrice struct {
+	Fee      billing.Pence    `json:"feePence"`
+	Estimate *billing.Minutes `json:"estimateMinutes"`
+	Start    billing.Date     `json:"start"`
+}
+
+// SaveProject creates a project, or updates it if id is not 0. Internal work
+// can be attached to a client later, but a project cannot move between clients.
+// Time already logged stays with the agreement it was logged under.
+func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64, error) {
 	if err := text(&p.Name, "a name for the project", 100); err != nil {
 		return 0, err
 	}
 	err := a.tx(ctx, func(q *store.Queries) error {
-		if p.ID != 0 {
-			current, err := q.GetProject(ctx, p.ID)
+		if id != 0 {
+			current, err := q.GetProject(ctx, id)
 			if err != nil {
 				return missing(err, "project")
 			}
-			p.ClientID = current.ClientID
-		} else if p.ClientID != nil {
+			if current.ClientID != nil {
+				p.ClientID = current.ClientID
+			}
+		}
+		if p.ClientID != nil {
 			if _, err := q.GetClient(ctx, *p.ClientID); err != nil {
 				return missing(err, "client")
 			}
+		}
+		if p.FixedPrice != nil {
+			if id != 0 || p.ClientID == nil || p.AgreementID != nil {
+				return invalid("Only a new project for a client can have a fixed price.")
+			}
+			agreement, err := createAgreement(ctx, q, AgreementInput{
+				ClientID: *p.ClientID, Name: p.Name, Kind: Fixed, Start: p.FixedPrice.Start,
+				FixedFee: p.FixedPrice.Fee, Estimate: p.FixedPrice.Estimate,
+			})
+			if err != nil {
+				return err
+			}
+			p.AgreementID = &agreement
 		}
 		if p.AgreementID != nil {
 			row, err := q.GetAgreement(ctx, *p.AgreementID)
@@ -126,20 +155,20 @@ func (a *App) SaveProject(ctx context.Context, p Project) (int64, error) {
 			}
 		}
 		var err error
-		if p.ID == 0 {
-			p.ID, err = q.CreateProject(ctx, store.CreateProjectParams{Name: p.Name, ClientID: p.ClientID, AgreementID: p.AgreementID})
+		if id == 0 {
+			id, err = q.CreateProject(ctx, store.CreateProjectParams{Name: p.Name, ClientID: p.ClientID, AgreementID: p.AgreementID})
 		} else {
-			err = q.UpdateProject(ctx, store.UpdateProjectParams{ID: p.ID, Name: p.Name, AgreementID: p.AgreementID, Active: p.Active})
+			err = q.UpdateProject(ctx, store.UpdateProjectParams{ID: id, Name: p.Name, ClientID: p.ClientID, AgreementID: p.AgreementID, Active: p.Active})
 		}
 		if err != nil {
 			return err
 		}
-		if err := q.ClearProjectMembers(ctx, p.ID); err != nil {
+		if err := q.ClearProjectMembers(ctx, id); err != nil {
 			return err
 		}
-		return q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: p.ID, UserIds: p.MemberIDs})
+		return q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs})
 	})
-	return p.ID, err
+	return id, err
 }
 
 // TimeInput is time to log or change.
@@ -186,7 +215,7 @@ func (a *App) Time(ctx context.Context, u User, from, to billing.Date, userID *i
 	if to.Before(from) || to.After(from.AddDays(366)) {
 		return nil, invalid("Choose a range of up to a year.")
 	}
-	if !u.IsManager() {
+	if !u.Can(ScopeBilling) {
 		userID = &u.ID
 	}
 	rows, err := a.q.ListTime(ctx, store.ListTimeParams{FromDate: from.Time(), ToDate: to.Time(), UserID: userID})
@@ -239,7 +268,7 @@ func (a *App) loggable(ctx context.Context, q *store.Queries, u User, id int64) 
 	if err != nil {
 		return p, missing(err, "project")
 	}
-	if !u.IsManager() {
+	if !u.Can(ScopeBilling) {
 		if ok, err := q.IsProjectMember(ctx, store.IsProjectMemberParams{ProjectID: id, UserID: u.ID}); err != nil {
 			return p, err
 		} else if !ok {
@@ -282,7 +311,7 @@ func (a *App) editable(ctx context.Context, q *store.Queries, u User, id int64) 
 	if err != nil {
 		return e, missing(err, "time entry")
 	}
-	if e.UserID != u.ID && !u.IsManager() {
+	if e.UserID != u.ID && !u.Can(ScopeBilling) {
 		return e, &Error{NotFound, "That time entry does not exist."}
 	}
 	if e.AgreementID != nil {

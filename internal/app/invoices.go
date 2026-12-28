@@ -164,6 +164,10 @@ func (a *App) Invoices(ctx context.Context) ([]InvoiceSummary, error) {
 	if err != nil {
 		return nil, err
 	}
+	return a.invoiceSummaries(ctx, rows)
+}
+
+func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow) ([]InvoiceSummary, error) {
 	settings, err := a.q.GetSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -189,12 +193,18 @@ func (a *App) Invoices(ctx context.Context) ([]InvoiceSummary, error) {
 	return out, nil
 }
 
-// Invoice returns one invoice. A draft shows the current company and client
-// details, which are fixed when it is issued.
-func (a *App) Invoice(ctx context.Context, id int64) (Invoice, error) {
+// Invoice returns one invoice, to anyone who may see its client's money. A
+// draft shows the current company and client details, which are fixed when it
+// is issued.
+func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 	r, err := a.q.GetInvoice(ctx, id)
 	if err != nil {
 		return Invoice{}, missing(err, "invoice")
+	}
+	if reach, err := a.reach(ctx, u); err != nil {
+		return Invoice{}, err
+	} else if !reach.seesMoney(r.ClientID) {
+		return Invoice{}, &Error{NotFound, "That invoice does not exist."}
 	}
 	due := datePtr(r.DueOn)
 	inv := Invoice{

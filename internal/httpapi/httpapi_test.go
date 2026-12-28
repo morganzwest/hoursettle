@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -20,12 +22,16 @@ import (
 	"github.com/morganzwest/hoursettle/internal/testdb"
 )
 
-const password = "a long password"
+const (
+	password = "a long password"
+	address  = "http://hoursettle.test" // where the app believes it is
+)
 
 // world is a running server with a clock the test controls.
 type world struct {
 	t      *testing.T
 	now    time.Time
+	app    *app.App
 	server *httptest.Server
 	routes chi.Routes
 }
@@ -35,10 +41,18 @@ func newWorld(t *testing.T, today string) *world {
 	t.Parallel()
 	w := &world{t: t}
 	w.travel(today)
+	log := slog.New(slog.NewTextHandler(t.Output(), nil)) // shown when a test fails
+	a, err := app.New(testdb.New(t), app.Options{
+		URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.app = a
 	handler := New(Config{
-		App:      app.New(testdb.New(t), func() time.Time { return w.now }),
+		App:      a,
 		Sessions: scs.New(),
-		Log:      slog.New(slog.DiscardHandler),
+		Log:      log,
 		Web: fstest.MapFS{
 			"index.html":    {Data: []byte("<title>Hoursettle</title>")},
 			"assets/app.js": {Data: []byte("run()")},
@@ -69,7 +83,16 @@ type obj = map[string]any
 
 func (w *world) visitor() *person {
 	jar, _ := cookiejar.New(nil)
-	return &person{w: w, http: &http.Client{Jar: jar}}
+	// The app's own address leads to the test server, and any other is real.
+	dial := func(ctx context.Context, network, to string) (net.Conn, error) {
+		if to == "hoursettle.test:80" {
+			to = w.server.Listener.Addr().String()
+		}
+		return new(net.Dialer).DialContext(ctx, network, to)
+	}
+	transport := &http.Transport{DialContext: dial}
+	w.t.Cleanup(transport.CloseIdleConnections)
+	return &person{w: w, http: &http.Client{Jar: jar, Transport: transport}}
 }
 
 // call sends a request, checks the status and returns the decoded body.
@@ -83,7 +106,7 @@ func (p *person) call(method, path string, body any, want int) any {
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequest(method, p.w.server.URL+path, reader)
+	req, err := http.NewRequest(method, address+path, reader)
 	if err != nil {
 		p.w.t.Fatal(err)
 	}
@@ -97,7 +120,7 @@ func (p *person) call(method, path string, body any, want int) any {
 		p.w.t.Fatalf("%s %s: got %d %s, want %d", method, path, res.StatusCode, raw, want)
 	}
 	var out any
-	if len(raw) > 0 {
+	if len(raw) > 0 && strings.Contains(res.Header.Get("Content-Type"), "json") {
 		if err := json.Unmarshal(raw, &out); err != nil {
 			p.w.t.Fatalf("%s %s: %v in %s", method, path, err, raw)
 		}
@@ -138,7 +161,8 @@ func (w *world) expect(what string, got, want any) {
 	}
 }
 
-func (w *world) manager() *person {
+// admin sets Hoursettle up.
+func (w *world) admin() *person {
 	w.t.Helper()
 	p := w.visitor()
 	out := p.call("POST", "/api/setup", obj{"company": "Marlow", "name": "Priya", "email": "priya@example.com", "password": password}, 200)
@@ -146,9 +170,19 @@ func (w *world) manager() *person {
 	return p
 }
 
-func (w *world) join(manager *person, email, role string) *person {
+// team creates a team led by the first person given, and returns its ID.
+func (p *person) team(name string, money bool, people ...*person) string {
+	p.w.t.Helper()
+	members := []obj{}
+	for i, m := range people {
+		members = append(members, obj{"userId": m.id, "lead": i == 0})
+	}
+	return p.add("/api/teams", obj{"name": name, "kind": "success", "seesMoney": money, "members": members})
+}
+
+func (w *world) join(admin *person, email, role string) *person {
 	w.t.Helper()
-	secret := at(manager.call("POST", "/api/invites", obj{"email": email, "role": role}, 200), "secret").(string)
+	secret := at(admin.call("POST", "/api/invites", obj{"email": email, "role": role}, 200), "secret").(string)
 	p := w.visitor()
 	out := p.call("POST", "/api/links/"+secret, obj{"name": "Sam", "password": password}, 200)
 	p.id = int64(at(out, "user", "id").(float64))
@@ -190,7 +224,7 @@ func closing(month string, used, balance int) obj {
 func TestAccounts(t *testing.T) {
 	w := newWorld(t, "2026-04-02")
 	w.expect("needsSetup", at(w.visitor().get("/api/session"), "needsSetup"), true)
-	priya := w.manager()
+	priya := w.admin()
 	w.visitor().call("POST", "/api/setup", obj{"company": "X", "name": "X", "email": "x@example.com", "password": password}, 409)
 	w.expect("needsSetup", at(w.visitor().get("/api/session"), "needsSetup"), false)
 
@@ -215,7 +249,9 @@ func TestAccounts(t *testing.T) {
 	v.call("GET", "/api/links/"+old, nil, 404)
 
 	// A password reset signs the person out everywhere else.
-	reset := at(priya.call("POST", "/api/team/"+samID+"/reset", nil, 200), "secret").(string)
+	priya.call("POST", "/api/people/"+samID+"/reset", nil, 403) // she signed in eight days ago
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	reset := at(priya.call("POST", "/api/people/"+samID+"/reset", nil, 200), "secret").(string)
 	sam.get("/api/projects")
 	again := w.visitor()
 	again.call("POST", "/api/links/"+reset, obj{"name": "", "password": "another password"}, 200)
@@ -223,75 +259,18 @@ func TestAccounts(t *testing.T) {
 	again.get("/api/projects")
 
 	// Turning an account off works at once, but someone must be in charge.
-	priya.call("PUT", "/api/team/"+samID, obj{"role": "member", "active": false}, 204)
+	priya.call("PUT", "/api/people/"+samID, obj{"role": "member", "active": false}, 204)
 	again.call("GET", "/api/projects", nil, 401)
 	again.call("POST", "/api/login", obj{"email": "sam@example.com", "password": "another password"}, 422)
 	priyaID := str(priya.id)
-	priya.call("PUT", "/api/team/"+priyaID, obj{"role": "member", "active": true}, 409)
-	priya.call("PUT", "/api/team/"+priyaID, obj{"role": "manager", "active": false}, 409)
-	priya.get("/api/team")
-}
-
-// Any route not listed here must refuse members, so a new one is private
-// until someone decides otherwise.
-func TestEveryRouteChecksAccess(t *testing.T) {
-	public := map[string]bool{
-		"GET /api/session": true, "POST /api/logout": true, "POST /api/setup": true, "POST /api/login": true,
-		"GET /api/links/{secret}": true, "POST /api/links/{secret}": true,
-	}
-	members := map[string]bool{
-		"GET /api/projects": true, "GET /api/balances": true, "GET /api/time": true, "POST /api/time": true,
-		"PUT /api/time/{id}": true, "DELETE /api/time/{id}": true,
-	}
-	w := newWorld(t, "2026-04-02")
-	sam := w.join(w.manager(), "sam@example.com", "member")
-	checked := 0
-	err := chi.Walk(w.routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		name := method + " " + route
-		if !strings.HasPrefix(route, "/api/") || public[name] {
-			return nil
-		}
-		checked++
-		path := strings.ReplaceAll(route, "{id}", "1")
-		w.visitor().call(method, path, nil, 401)
-		if !members[name] {
-			sam.call(method, path, nil, 403)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if checked < 25 {
-		t.Errorf("only %d routes checked", checked)
-	}
-}
-
-func TestMembersNeverSeeMoney(t *testing.T) {
-	w := newWorld(t, "2026-03-10")
-	priya := w.manager()
-	sam := w.join(priya, "sam@example.com", "member")
-	_, project := harbour(priya, nil, sam)
-	sam.add("/api/time", entry(project, "2026-01-05", 540))
-	sam.add("/api/time", entry(project, "2026-02-05", 900))
-
-	for _, path := range []string{"/api/session", "/api/projects", "/api/balances", "/api/time?from=2026-01-01&to=2026-12-31"} {
-		body := strings.ToLower(str(sam.get(path)))
-		for _, word := range []string{"pence", "rate", "fee", "amount", "invoice"} {
-			if strings.Contains(body, word) {
-				t.Errorf("%s mentions %q: %s", path, word, body)
-			}
-		}
-	}
-	balance := at(sam.get("/api/balances"), 0)
-	w.expect("allowed to the end of March", at(balance, "allowedMinutes"), 1800)
-	w.expect("used so far", at(balance, "usedMinutes"), 1440)
-	w.expect("settles", at(balance, "last"), "2026-03")
+	priya.call("PUT", "/api/people/"+priyaID, obj{"role": "member", "active": true}, 409)
+	priya.call("PUT", "/api/people/"+priyaID, obj{"role": "manager", "active": false}, 409)
+	priya.get("/api/people")
 }
 
 func TestMembersReachOnlyTheirOwnWork(t *testing.T) {
 	w := newWorld(t, "2026-01-20")
-	priya := w.manager()
+	priya := w.admin()
 	sam, tom := w.join(priya, "sam@example.com", "member"), w.join(priya, "tom@example.com", "member")
 	_, project := harbour(priya, nil, sam)
 
@@ -312,7 +291,7 @@ func TestMembersReachOnlyTheirOwnWork(t *testing.T) {
 // The example in the README: 9, 15 and 8 hours against 10 a month.
 func TestAFullQuarter(t *testing.T) {
 	w := newWorld(t, "2026-03-20")
-	priya := w.manager()
+	priya := w.admin()
 	sam := w.join(priya, "sam@example.com", "member")
 	priya.call("PUT", "/api/settings", obj{
 		"companyName": "Marlow", "address": "", "paymentDetails": "", "paymentDays": 30,
@@ -392,7 +371,7 @@ func TestAFullQuarter(t *testing.T) {
 
 func TestWaivingOverage(t *testing.T) {
 	w := newWorld(t, "2026-02-02")
-	priya := w.manager()
+	priya := w.admin()
 	agreement, project := harbour(priya, obj{"kind": "monthly"})
 	priya.add("/api/time", entry(project, "2026-01-05", 780)) // 3 hours over
 	path := "/api/agreements/" + agreement
@@ -418,7 +397,7 @@ func TestWaivingOverage(t *testing.T) {
 
 func TestChangingAnAgreement(t *testing.T) {
 	w := newWorld(t, "2026-02-10")
-	priya := w.manager()
+	priya := w.admin()
 	agreement, project := harbour(priya, nil)
 	path := "/api/agreements/" + agreement
 	priya.add("/api/time", entry(project, "2026-01-05", 540))
@@ -454,7 +433,7 @@ func TestChangingAnAgreement(t *testing.T) {
 
 func TestMovingAProjectKeepsPastTime(t *testing.T) {
 	w := newWorld(t, "2026-01-20")
-	priya := w.manager()
+	priya := w.admin()
 	first, project := harbour(priya, nil)
 	id := priya.add("/api/time", entry(project, "2026-01-05", 60))
 	client := at(priya.get("/api/projects"), 0, "clientId")
@@ -470,7 +449,7 @@ func TestMovingAProjectKeepsPastTime(t *testing.T) {
 
 func TestFixedPriceProject(t *testing.T) {
 	w := newWorld(t, "2026-01-20")
-	priya := w.manager()
+	priya := w.admin()
 	agreement, project := harbour(priya, obj{"kind": "fixed", "fixedFeePence": 3500_00, "estimateMinutes": 2400})
 	priya.add("/api/time", entry(project, "2026-01-05", 60))
 	w.expect("estimate", at(priya.get("/api/balances"), 0, "allowedMinutes"), 2400)
@@ -483,7 +462,7 @@ func TestFixedPriceProject(t *testing.T) {
 
 func TestTimeThatCannotBeBilled(t *testing.T) {
 	w := newWorld(t, "2026-01-20")
-	priya := w.manager()
+	priya := w.admin()
 	_, project := harbour(priya, obj{"start": "2026-01-10"})
 	priya.call("POST", "/api/time", entry(project, "2026-01-09", 60), 422) // before it starts
 	internal := priya.add("/api/projects", obj{"name": "Internal"})

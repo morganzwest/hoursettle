@@ -16,38 +16,10 @@ import (
 	"github.com/morganzwest/hoursettle/internal/store"
 )
 
-// Roles a user can have.
-const (
-	Member  = "member"
-	Manager = "manager"
-)
-
 const (
 	inviteLasts = 7 * 24 * time.Hour
 	resetLasts  = 24 * time.Hour
 )
-
-// User is a person who can sign in.
-type User struct {
-	ID     int64  `json:"id"`
-	Email  string `json:"email"`
-	Name   string `json:"name"`
-	Role   string `json:"role"`
-	Active bool   `json:"active"`
-
-	// SessionVersion changes when existing sessions should stop working.
-	SessionVersion int32 `json:"-"`
-}
-
-// IsManager reports whether the user runs billing.
-func (u User) IsManager() bool { return u.Role == Manager }
-
-func toUser(u store.User) User {
-	return User{u.ID, u.Email, u.Name, u.Role, u.Active, u.SessionVersion}
-}
-
-// ErrLogin is returned for a wrong email or password, without saying which.
-var ErrLogin = &Error{Invalid, "That email and password do not match."}
 
 // NeedsSetup reports whether nobody has set Hoursettle up yet.
 func (a *App) NeedsSetup(ctx context.Context) (bool, error) {
@@ -55,7 +27,7 @@ func (a *App) NeedsSetup(ctx context.Context) (bool, error) {
 	return n == 0, err
 }
 
-// SetupInput creates the first manager.
+// SetupInput creates the first admin.
 type SetupInput struct {
 	Company  string `json:"company"`
 	Name     string `json:"name"`
@@ -63,12 +35,12 @@ type SetupInput struct {
 	Password string `json:"password"`
 }
 
-// Setup names the company and creates its first manager. It works only once.
+// Setup names the company and creates its first admin. It works only once.
 func (a *App) Setup(ctx context.Context, in SetupInput) (User, error) {
 	if err := text(&in.Company, "your company name", 100); err != nil {
 		return User{}, err
 	}
-	params, err := newUser(in.Name, in.Email, in.Password, Manager)
+	params, err := newUser(in.Name, in.Email, in.Password, Admin)
 	if err != nil {
 		return User{}, err
 	}
@@ -86,7 +58,10 @@ func (a *App) Setup(ctx context.Context, in SetupInput) (User, error) {
 			return err
 		}
 		row, err := q.CreateUser(ctx, params)
-		user = toUser(row)
+		if err != nil {
+			return err
+		}
+		user, err = a.user(ctx, q, row)
 		return err
 	})
 	return user, err
@@ -105,7 +80,7 @@ func newUser(name, email, password, role string) (store.CreateUserParams, error)
 	if err != nil {
 		return p, err
 	}
-	return store.CreateUserParams{Email: email, Name: name, PasswordHash: hash, Role: role}, nil
+	return store.CreateUserParams{Email: email, Name: name, PasswordHash: &hash, Role: role}, nil
 }
 
 func checkEmail(email string) (string, error) {
@@ -130,29 +105,13 @@ func hashPassword(password string) (string, error) {
 // wrong email takes as long to reject as a wrong password.
 var nobody, _ = argon2id.CreateHash(rand.Text(), argon2id.DefaultParams)
 
-// Login checks an email and password.
-func (a *App) Login(ctx context.Context, email, password string) (User, error) {
-	row, err := a.q.GetUserByEmail(ctx, strings.TrimSpace(email))
-	hash := row.PasswordHash
-	if errors.Is(err, pgx.ErrNoRows) {
-		hash = nobody
-	} else if err != nil {
-		return User{}, err
-	}
-	match, err := argon2id.ComparePasswordAndHash(password, hash)
-	if err != nil {
-		return User{}, err
-	}
-	if !match || !row.Active {
-		return User{}, ErrLogin
-	}
-	return toUser(row), nil
-}
-
 // User returns one user.
 func (a *App) User(ctx context.Context, id int64) (User, error) {
 	row, err := a.q.GetUser(ctx, id)
-	return toUser(row), missing(err, "person")
+	if err != nil {
+		return User{}, missing(err, "person")
+	}
+	return a.user(ctx, a.q, row)
 }
 
 // Invite is a sign-up link that has not been used.
@@ -161,44 +120,76 @@ type Invite struct {
 	Email     string    `json:"email"`
 	Role      string    `json:"role"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	Team      string    `json:"team"` // empty for none
 }
 
-// Team is everyone with an account, and everyone invited to have one.
-type Team struct {
-	Users   []User   `json:"users"`
+// Person is a user as shown to those who manage them.
+type Person struct {
+	User
+	// Protection is how they sign in, for admins only.
+	Protection *Protection `json:"protection,omitempty"`
+}
+
+// Protection is the ways a person can sign in.
+type Protection struct {
+	Password bool  `json:"password"`
+	Passkeys int64 `json:"passkeys"`
+	Codes    bool  `json:"codes"`
+	SSO      bool  `json:"sso"`
+	SCIM     bool  `json:"scim"` // managed by the identity provider
+}
+
+// People is everyone with an account, and for admins, everyone invited.
+type People struct {
+	Users   []Person `json:"users"`
 	Invites []Invite `json:"invites"`
 }
 
-// Team lists users and open invites.
-func (a *App) Team(ctx context.Context) (Team, error) {
-	users, err := a.q.ListUsers(ctx)
+// People lists everyone. Only admins see invites and how people sign in.
+func (a *App) People(ctx context.Context, u User) (People, error) {
+	out := People{Users: []Person{}, Invites: []Invite{}}
+	rows, err := a.q.ListUsers(ctx)
 	if err != nil {
-		return Team{}, err
+		return out, err
 	}
-	invites, err := a.q.ListInvites(ctx, a.now())
-	if err != nil {
-		return Team{}, err
+	protection := map[int64]*Protection{}
+	if u.Can(ScopeAdmin) {
+		list, err := a.q.ListProtection(ctx)
+		if err != nil {
+			return out, err
+		}
+		for _, p := range list {
+			protection[p.ID] = &Protection{p.HasPassword, p.Passkeys, p.Codes, p.Sso, p.Scim}
+		}
+		invites, err := a.q.ListInvites(ctx, a.now())
+		if err != nil {
+			return out, err
+		}
+		for _, i := range invites {
+			out.Invites = append(out.Invites, Invite(i))
+		}
 	}
-	team := Team{Users: []User{}, Invites: []Invite{}}
-	for _, u := range users {
-		team.Users = append(team.Users, toUser(u))
+	for _, row := range rows {
+		user, err := a.user(ctx, a.q, row)
+		if err != nil {
+			return out, err
+		}
+		out.Users = append(out.Users, Person{user, protection[row.ID]})
 	}
-	for _, i := range invites {
-		team.Invites = append(team.Invites, Invite(i))
-	}
-	return team, nil
+	return out, nil
 }
 
 func checkRole(role string) error {
-	if role != Member && role != Manager {
-		return invalid("Choose member or manager.")
+	if role != Member && role != Manager && role != Admin {
+		return invalid("Choose member, manager or admin.")
 	}
 	return nil
 }
 
 // Invite returns the secret for a link that lets someone create an account.
-// Inviting the same email again replaces the earlier link.
-func (a *App) Invite(ctx context.Context, email, role string) (string, error) {
+// They join a team too if one is given. Inviting the same email again replaces
+// the earlier link.
+func (a *App) Invite(ctx context.Context, email, role string, team *int64) (string, error) {
 	email, err := checkEmail(email)
 	if err != nil {
 		return "", err
@@ -206,12 +197,17 @@ func (a *App) Invite(ctx context.Context, email, role string) (string, error) {
 	if err := checkRole(role); err != nil {
 		return "", err
 	}
+	if team != nil {
+		if _, err := a.q.GetTeam(ctx, *team); err != nil {
+			return "", missing(err, "team")
+		}
+	}
 	if _, err := a.q.GetUserByEmail(ctx, email); err == nil {
 		return "", conflict("%s already has an account.", email)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	return a.createLink(ctx, store.CreateLinkParams{Email: email, Role: role, ExpiresAt: a.now().Add(inviteLasts)})
+	return a.createLink(ctx, store.CreateLinkParams{Email: email, Role: role, TeamID: team, ExpiresAt: a.now().Add(inviteLasts)})
 }
 
 // ResetPassword returns the secret for a link that lets a user choose a new
@@ -255,9 +251,12 @@ func (a *App) CancelInvite(ctx context.Context, id int64) error {
 type Link struct {
 	Email string `json:"email"`
 	Reset bool   `json:"reset"`
+	// Options is how they can sign in: with passwords off, an invite is
+	// accepted by signing in with SSO instead.
+	Options SignInOptions `json:"options"`
 }
 
-var errLink = &Error{NotFound, "This link has expired or has already been used. Ask a manager for a new one."}
+var errLink = &Error{NotFound, "This link has expired or has already been used. Ask an admin for a new one."}
 
 // Link looks up a one-time link without using it.
 func (a *App) Link(ctx context.Context, secret string) (Link, error) {
@@ -265,18 +264,28 @@ func (a *App) Link(ctx context.Context, secret string) (Link, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Link{}, errLink
 	}
-	return Link{row.Email, row.UserID != nil}, err
+	if err != nil {
+		return Link{}, err
+	}
+	options, err := a.SignInOptions(ctx)
+	return Link{row.Email, row.UserID != nil, options}, err
 }
 
-// UseLink creates the invited account, or sets the new password.
+// UseLink creates the invited account, or sets the new password. The caller
+// must then ask NextStep whether that is enough to sign in.
 func (a *App) UseLink(ctx context.Context, secret, name, password string) (User, error) {
 	link, err := a.Link(ctx, secret)
 	if err != nil {
 		return User{}, err
 	}
+	if !link.Options.Password {
+		return User{}, errPasswordsOff
+	}
 	var params store.CreateUserParams
 	if link.Reset {
-		params.PasswordHash, err = hashPassword(password)
+		var hash string
+		hash, err = hashPassword(password)
+		params.PasswordHash = &hash
 	} else {
 		params, err = newUser(name, link.Email, password, Member)
 	}
@@ -302,11 +311,17 @@ func (a *App) UseLink(ctx context.Context, secret, name, password string) (User,
 			params.Role = row.Role
 			created, err = q.CreateUser(ctx, params)
 			err = taken(err, "That email already has an account.")
+			if err == nil && row.TeamID != nil {
+				err = q.AddTeamMember(ctx, store.AddTeamMemberParams{TeamID: *row.TeamID, UserID: created.ID})
+			}
 		}
 		if err == nil && !created.Active {
-			err = conflict("This account is turned off. Ask a manager to turn it back on.")
+			err = errAccountOff
 		}
-		user = toUser(created)
+		if err != nil {
+			return err
+		}
+		user, err = a.user(ctx, q, created)
 		return err
 	})
 	return user, err
@@ -318,7 +333,7 @@ func (a *App) UpdateAccess(ctx context.Context, id int64, role string, active bo
 		return err
 	}
 	return a.tx(ctx, func(q *store.Queries) error {
-		// Stops two managers demoting each other at the same moment.
+		// Stops two admins demoting each other at the same moment.
 		if err := q.LockUsers(ctx); err != nil {
 			return err
 		}
@@ -328,12 +343,17 @@ func (a *App) UpdateAccess(ctx context.Context, id int64, role string, active bo
 		if err := q.UpdateUserAccess(ctx, store.UpdateUserAccessParams{ID: id, Role: role, Active: active}); err != nil {
 			return err
 		}
-		n, err := q.CountManagers(ctx)
-		if err == nil && n == 0 {
-			err = conflict("There must be at least one active manager.")
-		}
-		return err
+		return keepAdmin(ctx, q)
 	})
+}
+
+// keepAdmin refuses a change that would leave nobody in charge.
+func keepAdmin(ctx context.Context, q *store.Queries) error {
+	n, err := q.CountAdmins(ctx)
+	if err == nil && n == 0 {
+		err = conflict("There must be at least one active admin.")
+	}
+	return err
 }
 
 // Settings are the company details used on invoices.

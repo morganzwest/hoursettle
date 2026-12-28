@@ -106,6 +106,16 @@ func normaliseTerms(kind string, t *Terms) {
 
 // CreateAgreement adds an agreement to a client.
 func (a *App) CreateAgreement(ctx context.Context, in AgreementInput) (int64, error) {
+	var id int64
+	err := a.tx(ctx, func(q *store.Queries) error {
+		var err error
+		id, err = createAgreement(ctx, q, in)
+		return err
+	})
+	return id, err
+}
+
+func createAgreement(ctx context.Context, q *store.Queries, in AgreementInput) (int64, error) {
 	if err := in.normalise(); err != nil {
 		return 0, err
 	}
@@ -125,18 +135,14 @@ func (a *App) CreateAgreement(ctx context.Context, in AgreementInput) (int64, er
 		return 0, invalid("Check the agreement: %s.", err)
 	}
 
-	var id int64
-	err := a.tx(ctx, func(q *store.Queries) error {
-		if _, err := q.GetClient(ctx, in.ClientID); err != nil {
-			return missing(err, "client")
-		}
-		var err error
-		if id, err = q.CreateAgreement(ctx, p); err != nil {
-			return err
-		}
-		return q.PutTerms(ctx, termsParams(id, in.Terms))
-	})
-	return id, err
+	if _, err := q.GetClient(ctx, in.ClientID); err != nil {
+		return 0, missing(err, "client")
+	}
+	id, err := q.CreateAgreement(ctx, p)
+	if err != nil {
+		return 0, err
+	}
+	return id, q.PutTerms(ctx, termsParams(id, in.Terms))
 }
 
 func termsParams(id int64, t Terms) store.PutTermsParams {
@@ -413,7 +419,7 @@ type AgreementDetail struct {
 
 // Agreements lists every agreement's settings.
 func (a *App) Agreements(ctx context.Context) ([]AgreementSummary, error) {
-	ledgers, err := a.ledgers(ctx)
+	ledgers, err := a.ledgers(ctx, nil)
 	out := []AgreementSummary{}
 	for _, l := range ledgers {
 		out = append(out, l.summary())
@@ -421,8 +427,10 @@ func (a *App) Agreements(ctx context.Context) ([]AgreementSummary, error) {
 	return out, err
 }
 
-func (a *App) ledgers(ctx context.Context) ([]*ledger, error) {
-	rows, err := a.q.ListAgreements(ctx)
+// ledgers loads every agreement with the given clients, or with any client if
+// clients is nil.
+func (a *App) ledgers(ctx context.Context, clients []int64) ([]*ledger, error) {
+	rows, err := a.q.ListAgreements(ctx, clients)
 	if err != nil {
 		return nil, err
 	}
@@ -437,11 +445,17 @@ func (a *App) ledgers(ctx context.Context) ([]*ledger, error) {
 	return out, nil
 }
 
-// Agreement returns one agreement and its history up to this month.
-func (a *App) Agreement(ctx context.Context, id int64) (AgreementDetail, error) {
+// Agreement returns one agreement and its history up to this month, to anyone
+// who may see its client's money.
+func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail, error) {
 	l, err := loadLedger(ctx, a.q, id)
 	if err != nil {
 		return AgreementDetail{}, err
+	}
+	if r, err := a.reach(ctx, u); err != nil {
+		return AgreementDetail{}, err
+	} else if !r.seesMoney(l.row.ClientID) {
+		return AgreementDetail{}, &Error{NotFound, "That agreement does not exist."}
 	}
 	d := AgreementDetail{
 		AgreementSummary: l.summary(), FirstOpen: l.firstOpen(), CanReopen: l.lastClosed != nil,

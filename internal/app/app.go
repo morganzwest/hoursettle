@@ -3,13 +3,20 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,15 +27,61 @@ import (
 
 // App runs Hoursettle against a database.
 type App struct {
-	pool *pgxpool.Pool
-	q    *store.Queries
-	now  func() time.Time
+	pool     *pgxpool.Pool
+	q        *store.Queries
+	now      func() time.Time
+	log      *slog.Logger
+	url      string // where people reach Hoursettle, without a trailing slash
+	vault    *vault
+	passkeys *webauthn.WebAuthn
+	http     *http.Client // for reaching an identity provider
+
+	mu     sync.Mutex
+	cached cachedProvider
 }
 
-// New returns an App. now supplies the current time, so tests can set it.
-func New(pool *pgxpool.Pool, now func() time.Time) *App {
-	return &App{pool: pool, q: store.New(pool), now: now}
+// Options are the settings that come from the server's environment.
+type Options struct {
+	// URL is where people reach Hoursettle. Passkeys and SSO are tied to it.
+	URL string
+	// SecretKey encrypts stored secrets. Authenticator codes and OpenID
+	// Connect stay off without one.
+	SecretKey string
+	Now       func() time.Time // time.Now if nil
+	Log       *slog.Logger     // discarded if nil
 }
+
+// DefaultURL is used when no URL is given.
+const DefaultURL = "http://localhost:8080"
+
+// New returns an App.
+func New(pool *pgxpool.Pool, o Options) (*App, error) {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	u, err := url.Parse(strings.TrimSuffix(cmp.Or(o.URL, DefaultURL), "/"))
+	if err != nil || u.Host == "" || u.Path != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, fmt.Errorf("%q is not an address like https://hours.example.com", o.URL)
+	}
+	v, err := newVault(o.SecretKey)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := newWebAuthn(u.String(), u.Hostname())
+	if err != nil {
+		return nil, err
+	}
+	return &App{
+		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
+		http: &http.Client{Timeout: 10 * time.Second},
+	}, nil
+}
+
+// Now is the current time.
+func (a *App) Now() time.Time { return a.now() }
 
 func (a *App) today() billing.Date { return billing.DateOf(a.now()) }
 
@@ -50,6 +103,8 @@ const (
 	NotFound
 	// Conflict means the request does not fit how things stand now.
 	Conflict
+	// Forbidden means they can see it, but may not do this to it.
+	Forbidden
 )
 
 // Error is a problem worth showing to the person who caused it. Any other
@@ -146,3 +201,5 @@ func formatMinutes(m billing.Minutes) string {
 }
 
 func formatPence(p billing.Pence) string { return fmt.Sprintf("£%d.%02d", p/100, p%100) }
+
+func formatID(id int64) string { return strconv.FormatInt(id, 10) }

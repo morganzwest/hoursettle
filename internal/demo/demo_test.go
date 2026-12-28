@@ -2,6 +2,7 @@ package demo
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,20 +26,42 @@ func TestLoad(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a := app.New(pool, func() time.Time { return now })
+			a, err := app.New(pool, app.Options{Now: func() time.Time { return now }})
+			if err != nil {
+				t.Fatal(err)
+			}
 			list, err := a.MonthEnd(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(list.Items) != 3 {
-				t.Fatalf("got %d agreements to close, want 3", len(list.Items))
-			}
+			open := 0
 			for _, item := range list.Items {
-				if item.Closed || item.Month != list.Month {
-					t.Errorf("%s: month %s, closed %v", item.Agreement.ClientName, item.Month, item.Closed)
+				if item.Month != list.Month {
+					t.Errorf("%s: month %s", item.Agreement.ClientName, item.Month)
+				}
+				if !item.Closed {
+					open++
 				}
 				if item.Agreement.ClientName == "Harbour" && item.Window.Billed != billing.Hours(2) {
 					t.Errorf("Harbour is billed %d minutes, want 120", item.Window.Billed)
+				}
+			}
+			if open != 3 {
+				t.Errorf("got %d agreements to close, want 3", open)
+			}
+
+			// Each kind of attention a client can need is there to be seen.
+			clients, err := a.ClientList(ctx, app.User{Scopes: []app.Scope{app.ScopeBilling}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			flags := map[string]string{}
+			for _, c := range clients {
+				flags[c.Name] = strings.Join(c.Flags, " ")
+			}
+			for name, want := range map[string]string{"Alder and Finch": "near", "Brightwater": "ending quiet", "Kestrel Foods": "nothing"} {
+				if flags[name] != want {
+					t.Errorf("%s is flagged %q, want %q", name, flags[name], want)
 				}
 			}
 		})

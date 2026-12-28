@@ -21,8 +21,8 @@ LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE;
 -- name: CountUsers :one
 SELECT count(*) FROM users;
 
--- name: CountManagers :one
-SELECT count(*) FROM users WHERE role = 'manager' AND active;
+-- name: CountAdmins :one
+SELECT count(*) FROM users WHERE role = 'admin' AND active;
 
 -- name: CreateUser :one
 INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *;
@@ -41,13 +41,19 @@ UPDATE users SET role = $2, active = $3,
     session_version = session_version + CASE WHEN active AND NOT $3 THEN 1 ELSE 0 END
 WHERE id = $1;
 
+-- name: GetUserByHandle :one
+SELECT * FROM users WHERE handle = $1;
+
+-- name: SignOutEverywhere :exec
+UPDATE users SET session_version = session_version + 1 WHERE id = $1;
+
 -- name: SetPassword :exec
 UPDATE users SET password_hash = $2, session_version = session_version + 1 WHERE id = $1;
 
 -- Links
 
 -- name: CreateLink :exec
-INSERT INTO links (token_hash, email, role, user_id, expires_at) VALUES ($1, $2, $3, $4, $5);
+INSERT INTO links (token_hash, email, role, user_id, expires_at, team_id) VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: GetLink :one
 SELECT * FROM links WHERE token_hash = $1 AND expires_at > $2;
@@ -56,7 +62,12 @@ SELECT * FROM links WHERE token_hash = $1 AND expires_at > $2;
 DELETE FROM links WHERE token_hash = $1 AND expires_at > $2 RETURNING *;
 
 -- name: ListInvites :many
-SELECT id, email, role, expires_at FROM links WHERE user_id IS NULL AND expires_at > $1 ORDER BY lower(email);
+SELECT l.id, l.email, l.role, l.expires_at, coalesce(t.name, '') AS team
+FROM links l LEFT JOIN teams t ON t.id = l.team_id
+WHERE l.user_id IS NULL AND l.expires_at > $1 ORDER BY lower(l.email);
+
+-- name: TakeInviteFor :one
+DELETE FROM links WHERE user_id IS NULL AND lower(email) = lower($1) AND expires_at > $2 RETURNING *;
 
 -- name: DeleteInvite :execrows
 DELETE FROM links WHERE id = $1 AND user_id IS NULL;
@@ -67,7 +78,9 @@ DELETE FROM links WHERE lower(email) = lower($1);
 -- Clients
 
 -- name: ListClients :many
-SELECT * FROM clients ORDER BY active DESC, lower(name);
+SELECT * FROM clients
+WHERE sqlc.narg(ids)::bigint[] IS NULL OR id = ANY(sqlc.narg(ids)::bigint[])
+ORDER BY active DESC, lower(name);
 
 -- name: GetClient :one
 SELECT * FROM clients WHERE id = $1;
@@ -83,6 +96,7 @@ UPDATE clients SET name = $2, contact_name = $3, contact_email = $4, address = $
 -- name: ListAgreements :many
 SELECT sqlc.embed(a), c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
+WHERE sqlc.narg(client_ids)::bigint[] IS NULL OR a.client_id = ANY(sqlc.narg(client_ids)::bigint[])
 ORDER BY lower(c.name), a.start_date, a.id;
 
 -- name: GetAgreement :one
@@ -135,8 +149,9 @@ SELECT p.*, coalesce(c.name, '') AS client_name, coalesce(a.name, '') AS agreeme
 FROM projects p
 LEFT JOIN clients c ON c.id = p.client_id
 LEFT JOIN agreements a ON a.id = p.agreement_id
-WHERE sqlc.narg(member_id)::bigint IS NULL
-   OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = sqlc.narg(member_id))
+WHERE (sqlc.narg(member_id)::bigint IS NULL
+   OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = sqlc.narg(member_id)))
+  AND (sqlc.narg(client_id)::bigint IS NULL OR p.client_id = sqlc.narg(client_id))
 ORDER BY p.active DESC, lower(coalesce(c.name, '')), lower(p.name), p.id;
 
 -- name: GetProject :one
@@ -146,7 +161,7 @@ SELECT * FROM projects WHERE id = $1;
 INSERT INTO projects (name, client_id, agreement_id) VALUES ($1, $2, $3) RETURNING id;
 
 -- name: UpdateProject :exec
-UPDATE projects SET name = $2, agreement_id = $3, active = $4 WHERE id = $1;
+UPDATE projects SET name = $2, client_id = $3, agreement_id = $4, active = $5 WHERE id = $1;
 
 -- name: ClearProjectMembers :exec
 DELETE FROM project_members WHERE project_id = $1;
@@ -258,3 +273,238 @@ DELETE FROM invoices WHERE id = $1;
 
 -- name: DeleteAgreement :exec
 DELETE FROM agreements WHERE id = $1;
+
+-- name: ListClientInvoices :many
+SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.tax_rate_bp, i.buyer_name,
+    a.name AS agreement_name,
+    coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
+FROM invoices i JOIN agreements a ON a.id = i.agreement_id
+WHERE i.client_id = $1
+ORDER BY i.number DESC NULLS FIRST, i.id DESC;
+
+-- Teams
+
+-- name: ListTeams :many
+SELECT * FROM teams ORDER BY kind, lower(name);
+
+-- name: GetTeam :one
+SELECT * FROM teams WHERE id = $1;
+
+-- name: CreateTeam :one
+INSERT INTO teams (name, kind, sees_money) VALUES ($1, $2, $3) RETURNING id;
+
+-- name: UpdateTeam :execrows
+UPDATE teams SET name = $2, kind = $3, sees_money = $4 WHERE id = $1;
+
+-- name: DeleteTeam :execrows
+DELETE FROM teams WHERE id = $1;
+
+-- name: ListTeamMembers :many
+SELECT m.team_id, m.user_id, m.lead, u.name, u.email, u.active
+FROM team_members m JOIN users u ON u.id = m.user_id
+ORDER BY m.team_id, m.lead DESC, lower(u.name), u.id;
+
+-- name: ListMemberships :many
+SELECT m.team_id, m.lead, t.name, t.kind, t.sees_money
+FROM team_members m JOIN teams t ON t.id = m.team_id
+WHERE m.user_id = $1 ORDER BY t.kind, lower(t.name);
+
+-- name: PutTeamMember :exec
+INSERT INTO team_members (team_id, user_id, lead) VALUES ($1, $2, $3)
+ON CONFLICT (team_id, user_id) DO UPDATE SET lead = excluded.lead;
+
+-- name: AddTeamMember :exec
+INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: RemoveTeamMembersExcept :exec
+DELETE FROM team_members WHERE team_id = $1 AND user_id <> ALL(sqlc.arg(keep)::bigint[]);
+
+-- name: ListClientTeams :many
+SELECT ct.client_id, ct.team_id, ct.owner_id, t.name AS team_name, t.kind, t.sees_money,
+    coalesce(u.name, '') AS owner_name
+FROM client_teams ct
+JOIN teams t ON t.id = ct.team_id
+LEFT JOIN users u ON u.id = ct.owner_id
+ORDER BY ct.client_id, t.kind, lower(t.name);
+
+-- name: PutClientTeam :exec
+INSERT INTO client_teams (client_id, team_id, owner_id) VALUES ($1, $2, $3)
+ON CONFLICT (client_id, team_id) DO UPDATE SET owner_id = excluded.owner_id;
+
+-- name: SetClientOwner :execrows
+UPDATE client_teams SET owner_id = $3 WHERE client_id = $1 AND team_id = $2;
+
+-- name: DeleteClientTeam :execrows
+DELETE FROM client_teams WHERE client_id = $1 AND team_id = $2;
+
+-- name: HoursByClientMonth :many
+SELECT p.client_id::bigint AS client_id, date_trunc('month', t.worked_on)::date AS month, sum(t.minutes)::bigint AS minutes
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE p.client_id = ANY(sqlc.arg(client_ids)::bigint[]) AND t.worked_on >= sqlc.arg(since)
+GROUP BY 1, 2;
+
+-- name: LastWorkByClient :many
+SELECT p.client_id::bigint AS client_id, max(t.worked_on)::date AS worked_on
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE p.client_id = ANY(sqlc.arg(client_ids)::bigint[])
+GROUP BY 1;
+
+-- name: BilledByClientMonth :many
+SELECT i.client_id, date_trunc('month', i.issued_on)::date AS month, sum(l.amount_pence)::bigint AS pence
+FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id
+WHERE i.client_id = ANY(sqlc.arg(client_ids)::bigint[]) AND i.status IN ('issued', 'paid') AND i.issued_on >= sqlc.arg(since)::date
+GROUP BY 1, 2;
+
+-- name: RecentWork :many
+SELECT t.id, t.worked_on, t.minutes, t.description, u.name AS user_name, p.name AS project_name
+FROM time_entries t
+JOIN users u ON u.id = t.user_id
+JOIN projects p ON p.id = t.project_id
+WHERE p.client_id = $1
+ORDER BY t.worked_on DESC, t.id DESC LIMIT 8;
+
+-- Sign-in
+
+-- name: GetAuth :one
+SELECT * FROM auth_settings;
+
+-- name: LockAuth :one
+SELECT * FROM auth_settings FOR UPDATE;
+
+-- name: UpdateAuth :exec
+UPDATE auth_settings SET password_on = $1, passkeys_on = $2, codes = $3, sso_domains = $4, sso_create = $5,
+    oidc_on = $6, oidc_name = $7, oidc_issuer = $8, oidc_client_id = $9, oidc_secret = $10,
+    saml_on = $11, saml_name = $12, saml_metadata = $13, scim_on = $14;
+
+-- name: SetSCIMToken :exec
+UPDATE auth_settings SET scim_token = $1, scim_token_at = $2;
+
+-- name: CreatePasskey :exec
+INSERT INTO passkeys (user_id, name, credential_id, credential, created_at) VALUES ($1, $2, $3, $4, $5);
+
+-- name: ListPasskeys :many
+SELECT * FROM passkeys WHERE user_id = $1 ORDER BY created_at, id;
+
+-- name: UsePasskey :exec
+UPDATE passkeys SET credential = $2, last_used_at = $3 WHERE credential_id = $1;
+
+-- name: DeletePasskey :execrows
+DELETE FROM passkeys WHERE id = $1 AND user_id = $2;
+
+-- name: DeletePasskeysOf :exec
+DELETE FROM passkeys WHERE user_id = $1;
+
+-- name: GetAuthenticator :one
+SELECT * FROM authenticators WHERE user_id = $1;
+
+-- name: LockAuthenticator :one
+SELECT * FROM authenticators WHERE user_id = $1 FOR UPDATE;
+
+-- name: PutAuthenticator :exec
+INSERT INTO authenticators (user_id, secret) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET secret = excluded.secret, last_step = 0 WHERE NOT authenticators.confirmed;
+
+-- name: AcceptCode :exec
+UPDATE authenticators SET confirmed = true, last_step = $2, failures = 0, locked_until = NULL WHERE user_id = $1;
+
+-- name: RejectCode :exec
+UPDATE authenticators SET failures = $2, locked_until = $3 WHERE user_id = $1;
+
+-- name: DeleteAuthenticator :exec
+DELETE FROM authenticators WHERE user_id = $1;
+
+-- name: AddRecoveryCodes :exec
+INSERT INTO recovery_codes (user_id, code_hash) SELECT sqlc.arg(user_id), unnest(sqlc.arg(hashes)::bytea[]);
+
+-- name: UseRecoveryCode :execrows
+DELETE FROM recovery_codes WHERE user_id = $1 AND code_hash = $2;
+
+-- name: CountRecoveryCodes :one
+SELECT count(*) FROM recovery_codes WHERE user_id = $1;
+
+-- name: DeleteRecoveryCodes :exec
+DELETE FROM recovery_codes WHERE user_id = $1;
+
+-- name: ListProtection :many
+SELECT u.id, (u.password_hash IS NOT NULL)::boolean AS has_password,
+    (SELECT count(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys,
+    EXISTS (SELECT 1 FROM authenticators a WHERE a.user_id = u.id AND a.confirmed) AS codes,
+    EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS sso,
+    (u.scim_id IS NOT NULL)::boolean AS scim
+FROM users u;
+
+-- name: GetIdentity :one
+SELECT user_id FROM identities WHERE provider = $1 AND issuer = $2 AND subject = $3;
+
+-- name: CreateIdentity :exec
+INSERT INTO identities (provider, issuer, subject, user_id) VALUES ($1, $2, $3, $4);
+
+-- name: CreateSAMLRequest :exec
+INSERT INTO saml_requests (relay_hash, request_id, expires_at) VALUES ($1, $2, $3);
+
+-- name: GetSAMLRequest :one
+SELECT * FROM saml_requests WHERE relay_hash = $1 AND expires_at > $2 AND answer IS NULL;
+
+-- name: AnswerSAMLRequest :execrows
+UPDATE saml_requests SET answer = $2 WHERE relay_hash = $1 AND answer IS NULL;
+
+-- name: TakeSAMLAnswer :one
+DELETE FROM saml_requests WHERE relay_hash = $1 AND expires_at > $2 AND answer IS NOT NULL RETURNING answer;
+
+-- name: DeleteOldSAMLRequests :exec
+DELETE FROM saml_requests WHERE expires_at <= $1;
+
+-- SCIM
+
+-- name: ListSCIMUsers :many
+SELECT * FROM users
+WHERE NOT scim_deleted
+  AND (sqlc.narg(email)::text IS NULL OR lower(email) = lower(sqlc.narg(email)))
+  AND (sqlc.narg(scim_id)::text IS NULL OR scim_id = sqlc.narg(scim_id))
+ORDER BY id;
+
+-- name: UpdateSCIMUser :exec
+UPDATE users SET email = $2, name = $3, scim_id = $4, active = $5, scim_deleted = $6,
+    session_version = session_version + CASE WHEN active AND NOT $5 THEN 1 ELSE 0 END
+WHERE id = $1;
+
+-- name: ListSCIMGroups :many
+SELECT g.*, coalesce((SELECT array_agg(m.user_id ORDER BY m.user_id) FROM scim_group_members m WHERE m.group_id = g.id), '{}')::bigint[] AS member_ids
+FROM scim_groups g
+WHERE (sqlc.narg(id)::bigint IS NULL OR g.id = sqlc.narg(id))
+  AND (sqlc.narg(name)::text IS NULL OR lower(g.name) = lower(sqlc.narg(name)))
+ORDER BY lower(g.name);
+
+-- name: CreateSCIMGroup :one
+INSERT INTO scim_groups (name, external_id) VALUES ($1, $2) RETURNING id;
+
+-- name: UpdateSCIMGroup :exec
+UPDATE scim_groups SET name = $2, external_id = $3 WHERE id = $1;
+
+-- name: LinkSCIMGroup :execrows
+UPDATE scim_groups SET team_id = $2 WHERE id = $1;
+
+-- name: DeleteSCIMGroup :execrows
+DELETE FROM scim_groups WHERE id = $1;
+
+-- name: ClearSCIMGroupMembers :exec
+DELETE FROM scim_group_members WHERE group_id = $1;
+
+-- name: AddSCIMGroupMembers :exec
+INSERT INTO scim_group_members (group_id, user_id)
+SELECT sqlc.arg(group_id), id FROM users WHERE id = ANY(sqlc.arg(user_ids)::bigint[]) AND NOT scim_deleted;
+
+-- name: SyncTeamRemovals :exec
+DELETE FROM team_members t
+WHERE t.team_id = $1 AND NOT EXISTS (
+    SELECT 1 FROM scim_groups g JOIN scim_group_members m ON m.group_id = g.id
+    WHERE g.team_id = t.team_id AND m.user_id = t.user_id);
+
+-- name: SyncTeamAdditions :exec
+INSERT INTO team_members (team_id, user_id)
+SELECT DISTINCT g.team_id, m.user_id FROM scim_groups g JOIN scim_group_members m ON m.group_id = g.id
+WHERE g.team_id = sqlc.arg(team_id)::bigint
+ON CONFLICT DO NOTHING;
+
+-- name: ListLinkedTeams :many
+SELECT DISTINCT team_id::bigint AS team_id FROM scim_groups WHERE team_id IS NOT NULL;

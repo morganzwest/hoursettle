@@ -8,7 +8,23 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const acceptCode = `-- name: AcceptCode :exec
+UPDATE authenticators SET confirmed = true, last_step = $2, failures = 0, locked_until = NULL WHERE user_id = $1
+`
+
+type AcceptCodeParams struct {
+	UserID   int64
+	LastStep int64
+}
+
+func (q *Queries) AcceptCode(ctx context.Context, arg AcceptCodeParams) error {
+	_, err := q.db.Exec(ctx, acceptCode, arg.UserID, arg.LastStep)
+	return err
+}
 
 const addProjectMembers = `-- name: AddProjectMembers :exec
 INSERT INTO project_members (project_id, user_id)
@@ -25,6 +41,104 @@ func (q *Queries) AddProjectMembers(ctx context.Context, arg AddProjectMembersPa
 	return err
 }
 
+const addRecoveryCodes = `-- name: AddRecoveryCodes :exec
+INSERT INTO recovery_codes (user_id, code_hash) SELECT $1, unnest($2::bytea[])
+`
+
+type AddRecoveryCodesParams struct {
+	UserID int64
+	Hashes [][]byte
+}
+
+func (q *Queries) AddRecoveryCodes(ctx context.Context, arg AddRecoveryCodesParams) error {
+	_, err := q.db.Exec(ctx, addRecoveryCodes, arg.UserID, arg.Hashes)
+	return err
+}
+
+const addSCIMGroupMembers = `-- name: AddSCIMGroupMembers :exec
+INSERT INTO scim_group_members (group_id, user_id)
+SELECT $1, id FROM users WHERE id = ANY($2::bigint[]) AND NOT scim_deleted
+`
+
+type AddSCIMGroupMembersParams struct {
+	GroupID int64
+	UserIds []int64
+}
+
+func (q *Queries) AddSCIMGroupMembers(ctx context.Context, arg AddSCIMGroupMembersParams) error {
+	_, err := q.db.Exec(ctx, addSCIMGroupMembers, arg.GroupID, arg.UserIds)
+	return err
+}
+
+const addTeamMember = `-- name: AddTeamMember :exec
+INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type AddTeamMemberParams struct {
+	TeamID int64
+	UserID int64
+}
+
+func (q *Queries) AddTeamMember(ctx context.Context, arg AddTeamMemberParams) error {
+	_, err := q.db.Exec(ctx, addTeamMember, arg.TeamID, arg.UserID)
+	return err
+}
+
+const answerSAMLRequest = `-- name: AnswerSAMLRequest :execrows
+UPDATE saml_requests SET answer = $2 WHERE relay_hash = $1 AND answer IS NULL
+`
+
+type AnswerSAMLRequestParams struct {
+	RelayHash []byte
+	Answer    []byte
+}
+
+func (q *Queries) AnswerSAMLRequest(ctx context.Context, arg AnswerSAMLRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, answerSAMLRequest, arg.RelayHash, arg.Answer)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const billedByClientMonth = `-- name: BilledByClientMonth :many
+SELECT i.client_id, date_trunc('month', i.issued_on)::date AS month, sum(l.amount_pence)::bigint AS pence
+FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id
+WHERE i.client_id = ANY($1::bigint[]) AND i.status IN ('issued', 'paid') AND i.issued_on >= $2::date
+GROUP BY 1, 2
+`
+
+type BilledByClientMonthParams struct {
+	ClientIds []int64
+	Since     time.Time
+}
+
+type BilledByClientMonthRow struct {
+	ClientID int64
+	Month    time.Time
+	Pence    int64
+}
+
+func (q *Queries) BilledByClientMonth(ctx context.Context, arg BilledByClientMonthParams) ([]BilledByClientMonthRow, error) {
+	rows, err := q.db.Query(ctx, billedByClientMonth, arg.ClientIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BilledByClientMonthRow{}
+	for rows.Next() {
+		var i BilledByClientMonthRow
+		if err := rows.Scan(&i.ClientID, &i.Month, &i.Pence); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearProjectMembers = `-- name: ClearProjectMembers :exec
 DELETE FROM project_members WHERE project_id = $1
 `
@@ -34,12 +148,32 @@ func (q *Queries) ClearProjectMembers(ctx context.Context, projectID int64) erro
 	return err
 }
 
-const countManagers = `-- name: CountManagers :one
-SELECT count(*) FROM users WHERE role = 'manager' AND active
+const clearSCIMGroupMembers = `-- name: ClearSCIMGroupMembers :exec
+DELETE FROM scim_group_members WHERE group_id = $1
 `
 
-func (q *Queries) CountManagers(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countManagers)
+func (q *Queries) ClearSCIMGroupMembers(ctx context.Context, groupID int64) error {
+	_, err := q.db.Exec(ctx, clearSCIMGroupMembers, groupID)
+	return err
+}
+
+const countAdmins = `-- name: CountAdmins :one
+SELECT count(*) FROM users WHERE role = 'admin' AND active
+`
+
+func (q *Queries) CountAdmins(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countAdmins)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countRecoveryCodes = `-- name: CountRecoveryCodes :one
+SELECT count(*) FROM recovery_codes WHERE user_id = $1
+`
+
+func (q *Queries) CountRecoveryCodes(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countRecoveryCodes, userID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -125,6 +259,27 @@ func (q *Queries) CreateClient(ctx context.Context, arg CreateClientParams) (Cli
 	return i, err
 }
 
+const createIdentity = `-- name: CreateIdentity :exec
+INSERT INTO identities (provider, issuer, subject, user_id) VALUES ($1, $2, $3, $4)
+`
+
+type CreateIdentityParams struct {
+	Provider string
+	Issuer   string
+	Subject  string
+	UserID   int64
+}
+
+func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) error {
+	_, err := q.db.Exec(ctx, createIdentity,
+		arg.Provider,
+		arg.Issuer,
+		arg.Subject,
+		arg.UserID,
+	)
+	return err
+}
+
 const createInvoice = `-- name: CreateInvoice :one
 
 INSERT INTO invoices (client_id, agreement_id, month, seller_name, seller_address, payment_details,
@@ -191,7 +346,7 @@ func (q *Queries) CreateInvoiceLine(ctx context.Context, arg CreateInvoiceLinePa
 
 const createLink = `-- name: CreateLink :exec
 
-INSERT INTO links (token_hash, email, role, user_id, expires_at) VALUES ($1, $2, $3, $4, $5)
+INSERT INTO links (token_hash, email, role, user_id, expires_at, team_id) VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type CreateLinkParams struct {
@@ -200,6 +355,7 @@ type CreateLinkParams struct {
 	Role      string
 	UserID    *int64
 	ExpiresAt time.Time
+	TeamID    *int64
 }
 
 // Links
@@ -210,6 +366,30 @@ func (q *Queries) CreateLink(ctx context.Context, arg CreateLinkParams) error {
 		arg.Role,
 		arg.UserID,
 		arg.ExpiresAt,
+		arg.TeamID,
+	)
+	return err
+}
+
+const createPasskey = `-- name: CreatePasskey :exec
+INSERT INTO passkeys (user_id, name, credential_id, credential, created_at) VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreatePasskeyParams struct {
+	UserID       int64
+	Name         string
+	CredentialID []byte
+	Credential   []byte
+	CreatedAt    time.Time
+}
+
+func (q *Queries) CreatePasskey(ctx context.Context, arg CreatePasskeyParams) error {
+	_, err := q.db.Exec(ctx, createPasskey,
+		arg.UserID,
+		arg.Name,
+		arg.CredentialID,
+		arg.Credential,
+		arg.CreatedAt,
 	)
 	return err
 }
@@ -254,6 +434,37 @@ type CreateProjectParams struct {
 
 func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createProject, arg.Name, arg.ClientID, arg.AgreementID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const createSAMLRequest = `-- name: CreateSAMLRequest :exec
+INSERT INTO saml_requests (relay_hash, request_id, expires_at) VALUES ($1, $2, $3)
+`
+
+type CreateSAMLRequestParams struct {
+	RelayHash []byte
+	RequestID string
+	ExpiresAt time.Time
+}
+
+func (q *Queries) CreateSAMLRequest(ctx context.Context, arg CreateSAMLRequestParams) error {
+	_, err := q.db.Exec(ctx, createSAMLRequest, arg.RelayHash, arg.RequestID, arg.ExpiresAt)
+	return err
+}
+
+const createSCIMGroup = `-- name: CreateSCIMGroup :one
+INSERT INTO scim_groups (name, external_id) VALUES ($1, $2) RETURNING id
+`
+
+type CreateSCIMGroupParams struct {
+	Name       string
+	ExternalID *string
+}
+
+func (q *Queries) CreateSCIMGroup(ctx context.Context, arg CreateSCIMGroupParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createSCIMGroup, arg.Name, arg.ExternalID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -307,6 +518,23 @@ func (q *Queries) CreateSettlement(ctx context.Context, arg CreateSettlementPara
 	return err
 }
 
+const createTeam = `-- name: CreateTeam :one
+INSERT INTO teams (name, kind, sees_money) VALUES ($1, $2, $3) RETURNING id
+`
+
+type CreateTeamParams struct {
+	Name      string
+	Kind      string
+	SeesMoney bool
+}
+
+func (q *Queries) CreateTeam(ctx context.Context, arg CreateTeamParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createTeam, arg.Name, arg.Kind, arg.SeesMoney)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createTime = `-- name: CreateTime :one
 INSERT INTO time_entries (user_id, project_id, agreement_id, worked_on, counts_in, minutes, description)
 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id
@@ -338,13 +566,13 @@ func (q *Queries) CreateTime(ctx context.Context, arg CreateTimeParams) (int64, 
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, email, name, password_hash, role, active, session_version, created_at
+INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted
 `
 
 type CreateUserParams struct {
 	Email        string
 	Name         string
-	PasswordHash string
+	PasswordHash *string
 	Role         string
 }
 
@@ -365,6 +593,9 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Active,
 		&i.SessionVersion,
 		&i.CreatedAt,
+		&i.Handle,
+		&i.ScimID,
+		&i.ScimDeleted,
 	)
 	return i, err
 }
@@ -376,6 +607,32 @@ DELETE FROM agreements WHERE id = $1
 func (q *Queries) DeleteAgreement(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteAgreement, id)
 	return err
+}
+
+const deleteAuthenticator = `-- name: DeleteAuthenticator :exec
+DELETE FROM authenticators WHERE user_id = $1
+`
+
+func (q *Queries) DeleteAuthenticator(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteAuthenticator, userID)
+	return err
+}
+
+const deleteClientTeam = `-- name: DeleteClientTeam :execrows
+DELETE FROM client_teams WHERE client_id = $1 AND team_id = $2
+`
+
+type DeleteClientTeamParams struct {
+	ClientID int64
+	TeamID   int64
+}
+
+func (q *Queries) DeleteClientTeam(ctx context.Context, arg DeleteClientTeamParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteClientTeam, arg.ClientID, arg.TeamID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteInvite = `-- name: DeleteInvite :execrows
@@ -408,6 +665,15 @@ func (q *Queries) DeleteLinksFor(ctx context.Context, lower string) error {
 	return err
 }
 
+const deleteOldSAMLRequests = `-- name: DeleteOldSAMLRequests :exec
+DELETE FROM saml_requests WHERE expires_at <= $1
+`
+
+func (q *Queries) DeleteOldSAMLRequests(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, deleteOldSAMLRequests, expiresAt)
+	return err
+}
+
 const deleteOverride = `-- name: DeleteOverride :exec
 DELETE FROM allowance_overrides WHERE agreement_id = $1 AND month = $2
 `
@@ -419,6 +685,32 @@ type DeleteOverrideParams struct {
 
 func (q *Queries) DeleteOverride(ctx context.Context, arg DeleteOverrideParams) error {
 	_, err := q.db.Exec(ctx, deleteOverride, arg.AgreementID, arg.Month)
+	return err
+}
+
+const deletePasskey = `-- name: DeletePasskey :execrows
+DELETE FROM passkeys WHERE id = $1 AND user_id = $2
+`
+
+type DeletePasskeyParams struct {
+	ID     int64
+	UserID int64
+}
+
+func (q *Queries) DeletePasskey(ctx context.Context, arg DeletePasskeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePasskey, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deletePasskeysOf = `-- name: DeletePasskeysOf :exec
+DELETE FROM passkeys WHERE user_id = $1
+`
+
+func (q *Queries) DeletePasskeysOf(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deletePasskeysOf, userID)
 	return err
 }
 
@@ -434,6 +726,39 @@ type DeletePeriodParams struct {
 func (q *Queries) DeletePeriod(ctx context.Context, arg DeletePeriodParams) error {
 	_, err := q.db.Exec(ctx, deletePeriod, arg.AgreementID, arg.Month)
 	return err
+}
+
+const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
+DELETE FROM recovery_codes WHERE user_id = $1
+`
+
+func (q *Queries) DeleteRecoveryCodes(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteRecoveryCodes, userID)
+	return err
+}
+
+const deleteSCIMGroup = `-- name: DeleteSCIMGroup :execrows
+DELETE FROM scim_groups WHERE id = $1
+`
+
+func (q *Queries) DeleteSCIMGroup(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSCIMGroup, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTeam = `-- name: DeleteTeam :execrows
+DELETE FROM teams WHERE id = $1
+`
+
+func (q *Queries) DeleteTeam(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTeam, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteTime = `-- name: DeleteTime :exec
@@ -477,6 +802,55 @@ func (q *Queries) GetAgreement(ctx context.Context, id int64) (GetAgreementRow, 
 	return i, err
 }
 
+const getAuth = `-- name: GetAuth :one
+
+SELECT only_row, password_on, passkeys_on, codes, sso_domains, sso_create, oidc_on, oidc_name, oidc_issuer, oidc_client_id, oidc_secret, saml_on, saml_name, saml_metadata, scim_on, scim_token, scim_token_at FROM auth_settings
+`
+
+// Sign-in
+func (q *Queries) GetAuth(ctx context.Context) (AuthSetting, error) {
+	row := q.db.QueryRow(ctx, getAuth)
+	var i AuthSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.PasswordOn,
+		&i.PasskeysOn,
+		&i.Codes,
+		&i.SsoDomains,
+		&i.SsoCreate,
+		&i.OidcOn,
+		&i.OidcName,
+		&i.OidcIssuer,
+		&i.OidcClientID,
+		&i.OidcSecret,
+		&i.SamlOn,
+		&i.SamlName,
+		&i.SamlMetadata,
+		&i.ScimOn,
+		&i.ScimToken,
+		&i.ScimTokenAt,
+	)
+	return i, err
+}
+
+const getAuthenticator = `-- name: GetAuthenticator :one
+SELECT user_id, secret, confirmed, last_step, failures, locked_until FROM authenticators WHERE user_id = $1
+`
+
+func (q *Queries) GetAuthenticator(ctx context.Context, userID int64) (Authenticator, error) {
+	row := q.db.QueryRow(ctx, getAuthenticator, userID)
+	var i Authenticator
+	err := row.Scan(
+		&i.UserID,
+		&i.Secret,
+		&i.Confirmed,
+		&i.LastStep,
+		&i.Failures,
+		&i.LockedUntil,
+	)
+	return i, err
+}
+
 const getClient = `-- name: GetClient :one
 SELECT id, name, contact_name, contact_email, address, active FROM clients WHERE id = $1
 `
@@ -493,6 +867,23 @@ func (q *Queries) GetClient(ctx context.Context, id int64) (Client, error) {
 		&i.Active,
 	)
 	return i, err
+}
+
+const getIdentity = `-- name: GetIdentity :one
+SELECT user_id FROM identities WHERE provider = $1 AND issuer = $2 AND subject = $3
+`
+
+type GetIdentityParams struct {
+	Provider string
+	Issuer   string
+	Subject  string
+}
+
+func (q *Queries) GetIdentity(ctx context.Context, arg GetIdentityParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getIdentity, arg.Provider, arg.Issuer, arg.Subject)
+	var user_id int64
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const getInvoice = `-- name: GetInvoice :one
@@ -526,7 +917,7 @@ func (q *Queries) GetInvoice(ctx context.Context, id int64) (Invoice, error) {
 }
 
 const getLink = `-- name: GetLink :one
-SELECT id, token_hash, email, role, user_id, expires_at FROM links WHERE token_hash = $1 AND expires_at > $2
+SELECT id, token_hash, email, role, user_id, expires_at, team_id FROM links WHERE token_hash = $1 AND expires_at > $2
 `
 
 type GetLinkParams struct {
@@ -544,6 +935,7 @@ func (q *Queries) GetLink(ctx context.Context, arg GetLinkParams) (Link, error) 
 		&i.Role,
 		&i.UserID,
 		&i.ExpiresAt,
+		&i.TeamID,
 	)
 	return i, err
 }
@@ -601,6 +993,27 @@ func (q *Queries) GetProject(ctx context.Context, id int64) (Project, error) {
 	return i, err
 }
 
+const getSAMLRequest = `-- name: GetSAMLRequest :one
+SELECT relay_hash, request_id, answer, expires_at FROM saml_requests WHERE relay_hash = $1 AND expires_at > $2 AND answer IS NULL
+`
+
+type GetSAMLRequestParams struct {
+	RelayHash []byte
+	ExpiresAt time.Time
+}
+
+func (q *Queries) GetSAMLRequest(ctx context.Context, arg GetSAMLRequestParams) (SamlRequest, error) {
+	row := q.db.QueryRow(ctx, getSAMLRequest, arg.RelayHash, arg.ExpiresAt)
+	var i SamlRequest
+	err := row.Scan(
+		&i.RelayHash,
+		&i.RequestID,
+		&i.Answer,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getSettings = `-- name: GetSettings :one
 
 SELECT only_row, company_name, address, payment_details, payment_days, tax_label, tax_rate_bp, next_invoice FROM settings
@@ -619,6 +1032,22 @@ func (q *Queries) GetSettings(ctx context.Context) (Setting, error) {
 		&i.TaxLabel,
 		&i.TaxRateBp,
 		&i.NextInvoice,
+	)
+	return i, err
+}
+
+const getTeam = `-- name: GetTeam :one
+SELECT id, name, kind, sees_money FROM teams WHERE id = $1
+`
+
+func (q *Queries) GetTeam(ctx context.Context, id int64) (Team, error) {
+	row := q.db.QueryRow(ctx, getTeam, id)
+	var i Team
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Kind,
+		&i.SeesMoney,
 	)
 	return i, err
 }
@@ -645,7 +1074,7 @@ func (q *Queries) GetTime(ctx context.Context, id int64) (TimeEntry, error) {
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, email, name, password_hash, role, active, session_version, created_at FROM users WHERE id = $1
+SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUser(ctx context.Context, id int64) (User, error) {
@@ -660,12 +1089,15 @@ func (q *Queries) GetUser(ctx context.Context, id int64) (User, error) {
 		&i.Active,
 		&i.SessionVersion,
 		&i.CreatedAt,
+		&i.Handle,
+		&i.ScimID,
+		&i.ScimDeleted,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, name, password_hash, role, active, session_version, created_at FROM users WHERE lower(email) = lower($1)
+SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users WHERE lower(email) = lower($1)
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, lower string) (User, error) {
@@ -680,8 +1112,72 @@ func (q *Queries) GetUserByEmail(ctx context.Context, lower string) (User, error
 		&i.Active,
 		&i.SessionVersion,
 		&i.CreatedAt,
+		&i.Handle,
+		&i.ScimID,
+		&i.ScimDeleted,
 	)
 	return i, err
+}
+
+const getUserByHandle = `-- name: GetUserByHandle :one
+SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users WHERE handle = $1
+`
+
+func (q *Queries) GetUserByHandle(ctx context.Context, handle pgtype.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByHandle, handle)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.PasswordHash,
+		&i.Role,
+		&i.Active,
+		&i.SessionVersion,
+		&i.CreatedAt,
+		&i.Handle,
+		&i.ScimID,
+		&i.ScimDeleted,
+	)
+	return i, err
+}
+
+const hoursByClientMonth = `-- name: HoursByClientMonth :many
+SELECT p.client_id::bigint AS client_id, date_trunc('month', t.worked_on)::date AS month, sum(t.minutes)::bigint AS minutes
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE p.client_id = ANY($1::bigint[]) AND t.worked_on >= $2
+GROUP BY 1, 2
+`
+
+type HoursByClientMonthParams struct {
+	ClientIds []int64
+	Since     time.Time
+}
+
+type HoursByClientMonthRow struct {
+	ClientID int64
+	Month    time.Time
+	Minutes  int64
+}
+
+func (q *Queries) HoursByClientMonth(ctx context.Context, arg HoursByClientMonthParams) ([]HoursByClientMonthRow, error) {
+	rows, err := q.db.Query(ctx, hoursByClientMonth, arg.ClientIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []HoursByClientMonthRow{}
+	for rows.Next() {
+		var i HoursByClientMonthRow
+		if err := rows.Scan(&i.ClientID, &i.Month, &i.Minutes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const isProjectMember = `-- name: IsProjectMember :one
@@ -753,6 +1249,38 @@ func (q *Queries) LastClosedMonth(ctx context.Context, agreementID int64) (time.
 	return month, err
 }
 
+const lastWorkByClient = `-- name: LastWorkByClient :many
+SELECT p.client_id::bigint AS client_id, max(t.worked_on)::date AS worked_on
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE p.client_id = ANY($1::bigint[])
+GROUP BY 1
+`
+
+type LastWorkByClientRow struct {
+	ClientID int64
+	WorkedOn time.Time
+}
+
+func (q *Queries) LastWorkByClient(ctx context.Context, clientIds []int64) ([]LastWorkByClientRow, error) {
+	rows, err := q.db.Query(ctx, lastWorkByClient, clientIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LastWorkByClientRow{}
+	for rows.Next() {
+		var i LastWorkByClientRow
+		if err := rows.Scan(&i.ClientID, &i.WorkedOn); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lastWorkedOn = `-- name: LastWorkedOn :one
 SELECT max(worked_on)::date AS worked_on FROM time_entries WHERE agreement_id = $1 HAVING count(*) > 0
 `
@@ -764,10 +1292,28 @@ func (q *Queries) LastWorkedOn(ctx context.Context, agreementID *int64) (time.Ti
 	return worked_on, err
 }
 
+const linkSCIMGroup = `-- name: LinkSCIMGroup :execrows
+UPDATE scim_groups SET team_id = $2 WHERE id = $1
+`
+
+type LinkSCIMGroupParams struct {
+	ID     int64
+	TeamID *int64
+}
+
+func (q *Queries) LinkSCIMGroup(ctx context.Context, arg LinkSCIMGroupParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkSCIMGroup, arg.ID, arg.TeamID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listAgreements = `-- name: ListAgreements :many
 
 SELECT a.id, a.client_id, a.name, a.kind, a.start_date, a.end_date, a.window_months, a.bill_overage, a.carry_unused, a.carry_cap_minutes, a.fixed_fee_pence, a.estimate_minutes, c.name AS client_name
 FROM agreements a JOIN clients c ON c.id = a.client_id
+WHERE $1::bigint[] IS NULL OR a.client_id = ANY($1::bigint[])
 ORDER BY lower(c.name), a.start_date, a.id
 `
 
@@ -777,8 +1323,8 @@ type ListAgreementsRow struct {
 }
 
 // Agreements
-func (q *Queries) ListAgreements(ctx context.Context) ([]ListAgreementsRow, error) {
-	rows, err := q.db.Query(ctx, listAgreements)
+func (q *Queries) ListAgreements(ctx context.Context, clientIds []int64) ([]ListAgreementsRow, error) {
+	rows, err := q.db.Query(ctx, listAgreements, clientIds)
 	if err != nil {
 		return nil, err
 	}
@@ -811,14 +1357,116 @@ func (q *Queries) ListAgreements(ctx context.Context) ([]ListAgreementsRow, erro
 	return items, nil
 }
 
+const listClientInvoices = `-- name: ListClientInvoices :many
+SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.tax_rate_bp, i.buyer_name,
+    a.name AS agreement_name,
+    coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
+FROM invoices i JOIN agreements a ON a.id = i.agreement_id
+WHERE i.client_id = $1
+ORDER BY i.number DESC NULLS FIRST, i.id DESC
+`
+
+type ListClientInvoicesRow struct {
+	ID            int64
+	Status        string
+	Number        *int32
+	Month         *time.Time
+	IssuedOn      *time.Time
+	DueOn         *time.Time
+	TaxRateBp     int32
+	BuyerName     string
+	AgreementName string
+	SubtotalPence int64
+}
+
+func (q *Queries) ListClientInvoices(ctx context.Context, clientID int64) ([]ListClientInvoicesRow, error) {
+	rows, err := q.db.Query(ctx, listClientInvoices, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListClientInvoicesRow{}
+	for rows.Next() {
+		var i ListClientInvoicesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.Number,
+			&i.Month,
+			&i.IssuedOn,
+			&i.DueOn,
+			&i.TaxRateBp,
+			&i.BuyerName,
+			&i.AgreementName,
+			&i.SubtotalPence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClientTeams = `-- name: ListClientTeams :many
+SELECT ct.client_id, ct.team_id, ct.owner_id, t.name AS team_name, t.kind, t.sees_money,
+    coalesce(u.name, '') AS owner_name
+FROM client_teams ct
+JOIN teams t ON t.id = ct.team_id
+LEFT JOIN users u ON u.id = ct.owner_id
+ORDER BY ct.client_id, t.kind, lower(t.name)
+`
+
+type ListClientTeamsRow struct {
+	ClientID  int64
+	TeamID    int64
+	OwnerID   *int64
+	TeamName  string
+	Kind      string
+	SeesMoney bool
+	OwnerName string
+}
+
+func (q *Queries) ListClientTeams(ctx context.Context) ([]ListClientTeamsRow, error) {
+	rows, err := q.db.Query(ctx, listClientTeams)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListClientTeamsRow{}
+	for rows.Next() {
+		var i ListClientTeamsRow
+		if err := rows.Scan(
+			&i.ClientID,
+			&i.TeamID,
+			&i.OwnerID,
+			&i.TeamName,
+			&i.Kind,
+			&i.SeesMoney,
+			&i.OwnerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listClients = `-- name: ListClients :many
 
-SELECT id, name, contact_name, contact_email, address, active FROM clients ORDER BY active DESC, lower(name)
+SELECT id, name, contact_name, contact_email, address, active FROM clients
+WHERE $1::bigint[] IS NULL OR id = ANY($1::bigint[])
+ORDER BY active DESC, lower(name)
 `
 
 // Clients
-func (q *Queries) ListClients(ctx context.Context) ([]Client, error) {
-	rows, err := q.db.Query(ctx, listClients)
+func (q *Queries) ListClients(ctx context.Context, ids []int64) ([]Client, error) {
+	rows, err := q.db.Query(ctx, listClients, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -845,7 +1493,9 @@ func (q *Queries) ListClients(ctx context.Context) ([]Client, error) {
 }
 
 const listInvites = `-- name: ListInvites :many
-SELECT id, email, role, expires_at FROM links WHERE user_id IS NULL AND expires_at > $1 ORDER BY lower(email)
+SELECT l.id, l.email, l.role, l.expires_at, coalesce(t.name, '') AS team
+FROM links l LEFT JOIN teams t ON t.id = l.team_id
+WHERE l.user_id IS NULL AND l.expires_at > $1 ORDER BY lower(l.email)
 `
 
 type ListInvitesRow struct {
@@ -853,6 +1503,7 @@ type ListInvitesRow struct {
 	Email     string
 	Role      string
 	ExpiresAt time.Time
+	Team      string
 }
 
 func (q *Queries) ListInvites(ctx context.Context, expiresAt time.Time) ([]ListInvitesRow, error) {
@@ -869,6 +1520,7 @@ func (q *Queries) ListInvites(ctx context.Context, expiresAt time.Time) ([]ListI
 			&i.Email,
 			&i.Role,
 			&i.ExpiresAt,
+			&i.Team,
 		); err != nil {
 			return nil, err
 		}
@@ -961,6 +1613,70 @@ func (q *Queries) ListInvoices(ctx context.Context) ([]ListInvoicesRow, error) {
 	return items, nil
 }
 
+const listLinkedTeams = `-- name: ListLinkedTeams :many
+SELECT DISTINCT team_id::bigint AS team_id FROM scim_groups WHERE team_id IS NOT NULL
+`
+
+func (q *Queries) ListLinkedTeams(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listLinkedTeams)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var team_id int64
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMemberships = `-- name: ListMemberships :many
+SELECT m.team_id, m.lead, t.name, t.kind, t.sees_money
+FROM team_members m JOIN teams t ON t.id = m.team_id
+WHERE m.user_id = $1 ORDER BY t.kind, lower(t.name)
+`
+
+type ListMembershipsRow struct {
+	TeamID    int64
+	Lead      bool
+	Name      string
+	Kind      string
+	SeesMoney bool
+}
+
+func (q *Queries) ListMemberships(ctx context.Context, userID int64) ([]ListMembershipsRow, error) {
+	rows, err := q.db.Query(ctx, listMemberships, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMembershipsRow{}
+	for rows.Next() {
+		var i ListMembershipsRow
+		if err := rows.Scan(
+			&i.TeamID,
+			&i.Lead,
+			&i.Name,
+			&i.Kind,
+			&i.SeesMoney,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOverrides = `-- name: ListOverrides :many
 SELECT agreement_id, month, minutes FROM allowance_overrides WHERE agreement_id = $1 ORDER BY month
 `
@@ -985,6 +1701,38 @@ func (q *Queries) ListOverrides(ctx context.Context, agreementID int64) ([]Allow
 	return items, nil
 }
 
+const listPasskeys = `-- name: ListPasskeys :many
+SELECT id, user_id, name, credential_id, credential, created_at, last_used_at FROM passkeys WHERE user_id = $1 ORDER BY created_at, id
+`
+
+func (q *Queries) ListPasskeys(ctx context.Context, userID int64) ([]Passkey, error) {
+	rows, err := q.db.Query(ctx, listPasskeys, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Passkey{}
+	for rows.Next() {
+		var i Passkey
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.CredentialID,
+			&i.Credential,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjects = `-- name: ListProjects :many
 
 SELECT p.id, p.name, p.client_id, p.agreement_id, p.active, coalesce(c.name, '') AS client_name, coalesce(a.name, '') AS agreement_name,
@@ -992,10 +1740,16 @@ SELECT p.id, p.name, p.client_id, p.agreement_id, p.active, coalesce(c.name, '')
 FROM projects p
 LEFT JOIN clients c ON c.id = p.client_id
 LEFT JOIN agreements a ON a.id = p.agreement_id
-WHERE $1::bigint IS NULL
-   OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1)
+WHERE ($1::bigint IS NULL
+   OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1))
+  AND ($2::bigint IS NULL OR p.client_id = $2)
 ORDER BY p.active DESC, lower(coalesce(c.name, '')), lower(p.name), p.id
 `
+
+type ListProjectsParams struct {
+	MemberID *int64
+	ClientID *int64
+}
 
 type ListProjectsRow struct {
 	ID            int64
@@ -1009,8 +1763,8 @@ type ListProjectsRow struct {
 }
 
 // Projects
-func (q *Queries) ListProjects(ctx context.Context, memberID *int64) ([]ListProjectsRow, error) {
-	rows, err := q.db.Query(ctx, listProjects, memberID)
+func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]ListProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listProjects, arg.MemberID, arg.ClientID)
 	if err != nil {
 		return nil, err
 	}
@@ -1027,6 +1781,145 @@ func (q *Queries) ListProjects(ctx context.Context, memberID *int64) ([]ListProj
 			&i.ClientName,
 			&i.AgreementName,
 			&i.MemberIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProtection = `-- name: ListProtection :many
+SELECT u.id, (u.password_hash IS NOT NULL)::boolean AS has_password,
+    (SELECT count(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys,
+    EXISTS (SELECT 1 FROM authenticators a WHERE a.user_id = u.id AND a.confirmed) AS codes,
+    EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS sso,
+    (u.scim_id IS NOT NULL)::boolean AS scim
+FROM users u
+`
+
+type ListProtectionRow struct {
+	ID          int64
+	HasPassword bool
+	Passkeys    int64
+	Codes       bool
+	Sso         bool
+	Scim        bool
+}
+
+func (q *Queries) ListProtection(ctx context.Context) ([]ListProtectionRow, error) {
+	rows, err := q.db.Query(ctx, listProtection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProtectionRow{}
+	for rows.Next() {
+		var i ListProtectionRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.HasPassword,
+			&i.Passkeys,
+			&i.Codes,
+			&i.Sso,
+			&i.Scim,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSCIMGroups = `-- name: ListSCIMGroups :many
+SELECT g.id, g.name, g.external_id, g.team_id, coalesce((SELECT array_agg(m.user_id ORDER BY m.user_id) FROM scim_group_members m WHERE m.group_id = g.id), '{}')::bigint[] AS member_ids
+FROM scim_groups g
+WHERE ($1::bigint IS NULL OR g.id = $1)
+  AND ($2::text IS NULL OR lower(g.name) = lower($2))
+ORDER BY lower(g.name)
+`
+
+type ListSCIMGroupsParams struct {
+	ID   *int64
+	Name *string
+}
+
+type ListSCIMGroupsRow struct {
+	ID         int64
+	Name       string
+	ExternalID *string
+	TeamID     *int64
+	MemberIds  []int64
+}
+
+func (q *Queries) ListSCIMGroups(ctx context.Context, arg ListSCIMGroupsParams) ([]ListSCIMGroupsRow, error) {
+	rows, err := q.db.Query(ctx, listSCIMGroups, arg.ID, arg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSCIMGroupsRow{}
+	for rows.Next() {
+		var i ListSCIMGroupsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.ExternalID,
+			&i.TeamID,
+			&i.MemberIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSCIMUsers = `-- name: ListSCIMUsers :many
+
+SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users
+WHERE NOT scim_deleted
+  AND ($1::text IS NULL OR lower(email) = lower($1))
+  AND ($2::text IS NULL OR scim_id = $2)
+ORDER BY id
+`
+
+type ListSCIMUsersParams struct {
+	Email  *string
+	ScimID *string
+}
+
+// SCIM
+func (q *Queries) ListSCIMUsers(ctx context.Context, arg ListSCIMUsersParams) ([]User, error) {
+	rows, err := q.db.Query(ctx, listSCIMUsers, arg.Email, arg.ScimID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []User{}
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Name,
+			&i.PasswordHash,
+			&i.Role,
+			&i.Active,
+			&i.SessionVersion,
+			&i.CreatedAt,
+			&i.Handle,
+			&i.ScimID,
+			&i.ScimDeleted,
 		); err != nil {
 			return nil, err
 		}
@@ -1064,6 +1957,79 @@ func (q *Queries) ListSettlements(ctx context.Context, agreementID int64) ([]Set
 			&i.AbsorbedMinutes,
 			&i.ExpiredMinutes,
 			&i.CarriedOutMinutes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTeamMembers = `-- name: ListTeamMembers :many
+SELECT m.team_id, m.user_id, m.lead, u.name, u.email, u.active
+FROM team_members m JOIN users u ON u.id = m.user_id
+ORDER BY m.team_id, m.lead DESC, lower(u.name), u.id
+`
+
+type ListTeamMembersRow struct {
+	TeamID int64
+	UserID int64
+	Lead   bool
+	Name   string
+	Email  string
+	Active bool
+}
+
+func (q *Queries) ListTeamMembers(ctx context.Context) ([]ListTeamMembersRow, error) {
+	rows, err := q.db.Query(ctx, listTeamMembers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTeamMembersRow{}
+	for rows.Next() {
+		var i ListTeamMembersRow
+		if err := rows.Scan(
+			&i.TeamID,
+			&i.UserID,
+			&i.Lead,
+			&i.Name,
+			&i.Email,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTeams = `-- name: ListTeams :many
+
+SELECT id, name, kind, sees_money FROM teams ORDER BY kind, lower(name)
+`
+
+// Teams
+func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
+	rows, err := q.db.Query(ctx, listTeams)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Team{}
+	for rows.Next() {
+		var i Team
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Kind,
+			&i.SeesMoney,
 		); err != nil {
 			return nil, err
 		}
@@ -1236,7 +2202,7 @@ func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthPara
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, email, name, password_hash, role, active, session_version, created_at FROM users ORDER BY active DESC, lower(name), id
+SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users ORDER BY active DESC, lower(name), id
 `
 
 func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
@@ -1257,6 +2223,9 @@ func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
 			&i.Active,
 			&i.SessionVersion,
 			&i.CreatedAt,
+			&i.Handle,
+			&i.ScimID,
+			&i.ScimDeleted,
 		); err != nil {
 			return nil, err
 		}
@@ -1277,6 +2246,53 @@ func (q *Queries) LockAgreement(ctx context.Context, id int64) (int64, error) {
 	var id_2 int64
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const lockAuth = `-- name: LockAuth :one
+SELECT only_row, password_on, passkeys_on, codes, sso_domains, sso_create, oidc_on, oidc_name, oidc_issuer, oidc_client_id, oidc_secret, saml_on, saml_name, saml_metadata, scim_on, scim_token, scim_token_at FROM auth_settings FOR UPDATE
+`
+
+func (q *Queries) LockAuth(ctx context.Context) (AuthSetting, error) {
+	row := q.db.QueryRow(ctx, lockAuth)
+	var i AuthSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.PasswordOn,
+		&i.PasskeysOn,
+		&i.Codes,
+		&i.SsoDomains,
+		&i.SsoCreate,
+		&i.OidcOn,
+		&i.OidcName,
+		&i.OidcIssuer,
+		&i.OidcClientID,
+		&i.OidcSecret,
+		&i.SamlOn,
+		&i.SamlName,
+		&i.SamlMetadata,
+		&i.ScimOn,
+		&i.ScimToken,
+		&i.ScimTokenAt,
+	)
+	return i, err
+}
+
+const lockAuthenticator = `-- name: LockAuthenticator :one
+SELECT user_id, secret, confirmed, last_step, failures, locked_until FROM authenticators WHERE user_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockAuthenticator(ctx context.Context, userID int64) (Authenticator, error) {
+	row := q.db.QueryRow(ctx, lockAuthenticator, userID)
+	var i Authenticator
+	err := row.Scan(
+		&i.UserID,
+		&i.Secret,
+		&i.Confirmed,
+		&i.LastStep,
+		&i.Failures,
+		&i.LockedUntil,
+	)
+	return i, err
 }
 
 const lockInvoice = `-- name: LockInvoice :one
@@ -1320,6 +2336,37 @@ func (q *Queries) LockUsers(ctx context.Context) error {
 	return err
 }
 
+const putAuthenticator = `-- name: PutAuthenticator :exec
+INSERT INTO authenticators (user_id, secret) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET secret = excluded.secret, last_step = 0 WHERE NOT authenticators.confirmed
+`
+
+type PutAuthenticatorParams struct {
+	UserID int64
+	Secret []byte
+}
+
+func (q *Queries) PutAuthenticator(ctx context.Context, arg PutAuthenticatorParams) error {
+	_, err := q.db.Exec(ctx, putAuthenticator, arg.UserID, arg.Secret)
+	return err
+}
+
+const putClientTeam = `-- name: PutClientTeam :exec
+INSERT INTO client_teams (client_id, team_id, owner_id) VALUES ($1, $2, $3)
+ON CONFLICT (client_id, team_id) DO UPDATE SET owner_id = excluded.owner_id
+`
+
+type PutClientTeamParams struct {
+	ClientID int64
+	TeamID   int64
+	OwnerID  *int64
+}
+
+func (q *Queries) PutClientTeam(ctx context.Context, arg PutClientTeamParams) error {
+	_, err := q.db.Exec(ctx, putClientTeam, arg.ClientID, arg.TeamID, arg.OwnerID)
+	return err
+}
+
 const putOverride = `-- name: PutOverride :exec
 INSERT INTO allowance_overrides (agreement_id, month, minutes) VALUES ($1, $2, $3)
 ON CONFLICT (agreement_id, month) DO UPDATE SET minutes = excluded.minutes
@@ -1333,6 +2380,22 @@ type PutOverrideParams struct {
 
 func (q *Queries) PutOverride(ctx context.Context, arg PutOverrideParams) error {
 	_, err := q.db.Exec(ctx, putOverride, arg.AgreementID, arg.Month, arg.Minutes)
+	return err
+}
+
+const putTeamMember = `-- name: PutTeamMember :exec
+INSERT INTO team_members (team_id, user_id, lead) VALUES ($1, $2, $3)
+ON CONFLICT (team_id, user_id) DO UPDATE SET lead = excluded.lead
+`
+
+type PutTeamMemberParams struct {
+	TeamID int64
+	UserID int64
+	Lead   bool
+}
+
+func (q *Queries) PutTeamMember(ctx context.Context, arg PutTeamMemberParams) error {
+	_, err := q.db.Exec(ctx, putTeamMember, arg.TeamID, arg.UserID, arg.Lead)
 	return err
 }
 
@@ -1362,6 +2425,80 @@ func (q *Queries) PutTerms(ctx context.Context, arg PutTermsParams) error {
 	return err
 }
 
+const recentWork = `-- name: RecentWork :many
+SELECT t.id, t.worked_on, t.minutes, t.description, u.name AS user_name, p.name AS project_name
+FROM time_entries t
+JOIN users u ON u.id = t.user_id
+JOIN projects p ON p.id = t.project_id
+WHERE p.client_id = $1
+ORDER BY t.worked_on DESC, t.id DESC LIMIT 8
+`
+
+type RecentWorkRow struct {
+	ID          int64
+	WorkedOn    time.Time
+	Minutes     int64
+	Description string
+	UserName    string
+	ProjectName string
+}
+
+func (q *Queries) RecentWork(ctx context.Context, clientID *int64) ([]RecentWorkRow, error) {
+	rows, err := q.db.Query(ctx, recentWork, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RecentWorkRow{}
+	for rows.Next() {
+		var i RecentWorkRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkedOn,
+			&i.Minutes,
+			&i.Description,
+			&i.UserName,
+			&i.ProjectName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rejectCode = `-- name: RejectCode :exec
+UPDATE authenticators SET failures = $2, locked_until = $3 WHERE user_id = $1
+`
+
+type RejectCodeParams struct {
+	UserID      int64
+	Failures    int32
+	LockedUntil *time.Time
+}
+
+func (q *Queries) RejectCode(ctx context.Context, arg RejectCodeParams) error {
+	_, err := q.db.Exec(ctx, rejectCode, arg.UserID, arg.Failures, arg.LockedUntil)
+	return err
+}
+
+const removeTeamMembersExcept = `-- name: RemoveTeamMembersExcept :exec
+DELETE FROM team_members WHERE team_id = $1 AND user_id <> ALL($2::bigint[])
+`
+
+type RemoveTeamMembersExceptParams struct {
+	TeamID int64
+	Keep   []int64
+}
+
+func (q *Queries) RemoveTeamMembersExcept(ctx context.Context, arg RemoveTeamMembersExceptParams) error {
+	_, err := q.db.Exec(ctx, removeTeamMembersExcept, arg.TeamID, arg.Keep)
+	return err
+}
+
 const setAgreementEnd = `-- name: SetAgreementEnd :exec
 UPDATE agreements SET end_date = $2 WHERE id = $1
 `
@@ -1374,6 +2511,24 @@ type SetAgreementEndParams struct {
 func (q *Queries) SetAgreementEnd(ctx context.Context, arg SetAgreementEndParams) error {
 	_, err := q.db.Exec(ctx, setAgreementEnd, arg.ID, arg.EndDate)
 	return err
+}
+
+const setClientOwner = `-- name: SetClientOwner :execrows
+UPDATE client_teams SET owner_id = $3 WHERE client_id = $1 AND team_id = $2
+`
+
+type SetClientOwnerParams struct {
+	ClientID int64
+	TeamID   int64
+	OwnerID  *int64
+}
+
+func (q *Queries) SetClientOwner(ctx context.Context, arg SetClientOwnerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setClientOwner, arg.ClientID, arg.TeamID, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setInvoiceStatus = `-- name: SetInvoiceStatus :exec
@@ -1396,12 +2551,83 @@ UPDATE users SET password_hash = $2, session_version = session_version + 1 WHERE
 
 type SetPasswordParams struct {
 	ID           int64
-	PasswordHash string
+	PasswordHash *string
 }
 
 func (q *Queries) SetPassword(ctx context.Context, arg SetPasswordParams) error {
 	_, err := q.db.Exec(ctx, setPassword, arg.ID, arg.PasswordHash)
 	return err
+}
+
+const setSCIMToken = `-- name: SetSCIMToken :exec
+UPDATE auth_settings SET scim_token = $1, scim_token_at = $2
+`
+
+type SetSCIMTokenParams struct {
+	ScimToken   []byte
+	ScimTokenAt *time.Time
+}
+
+func (q *Queries) SetSCIMToken(ctx context.Context, arg SetSCIMTokenParams) error {
+	_, err := q.db.Exec(ctx, setSCIMToken, arg.ScimToken, arg.ScimTokenAt)
+	return err
+}
+
+const signOutEverywhere = `-- name: SignOutEverywhere :exec
+UPDATE users SET session_version = session_version + 1 WHERE id = $1
+`
+
+func (q *Queries) SignOutEverywhere(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, signOutEverywhere, id)
+	return err
+}
+
+const syncTeamAdditions = `-- name: SyncTeamAdditions :exec
+INSERT INTO team_members (team_id, user_id)
+SELECT DISTINCT g.team_id, m.user_id FROM scim_groups g JOIN scim_group_members m ON m.group_id = g.id
+WHERE g.team_id = $1::bigint
+ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) SyncTeamAdditions(ctx context.Context, teamID int64) error {
+	_, err := q.db.Exec(ctx, syncTeamAdditions, teamID)
+	return err
+}
+
+const syncTeamRemovals = `-- name: SyncTeamRemovals :exec
+DELETE FROM team_members t
+WHERE t.team_id = $1 AND NOT EXISTS (
+    SELECT 1 FROM scim_groups g JOIN scim_group_members m ON m.group_id = g.id
+    WHERE g.team_id = t.team_id AND m.user_id = t.user_id)
+`
+
+func (q *Queries) SyncTeamRemovals(ctx context.Context, teamID int64) error {
+	_, err := q.db.Exec(ctx, syncTeamRemovals, teamID)
+	return err
+}
+
+const takeInviteFor = `-- name: TakeInviteFor :one
+DELETE FROM links WHERE user_id IS NULL AND lower(email) = lower($1) AND expires_at > $2 RETURNING id, token_hash, email, role, user_id, expires_at, team_id
+`
+
+type TakeInviteForParams struct {
+	Lower     string
+	ExpiresAt time.Time
+}
+
+func (q *Queries) TakeInviteFor(ctx context.Context, arg TakeInviteForParams) (Link, error) {
+	row := q.db.QueryRow(ctx, takeInviteFor, arg.Lower, arg.ExpiresAt)
+	var i Link
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.Email,
+		&i.Role,
+		&i.UserID,
+		&i.ExpiresAt,
+		&i.TeamID,
+	)
+	return i, err
 }
 
 const takeInvoiceNumber = `-- name: TakeInvoiceNumber :one
@@ -1416,7 +2642,7 @@ func (q *Queries) TakeInvoiceNumber(ctx context.Context) (int32, error) {
 }
 
 const takeLink = `-- name: TakeLink :one
-DELETE FROM links WHERE token_hash = $1 AND expires_at > $2 RETURNING id, token_hash, email, role, user_id, expires_at
+DELETE FROM links WHERE token_hash = $1 AND expires_at > $2 RETURNING id, token_hash, email, role, user_id, expires_at, team_id
 `
 
 type TakeLinkParams struct {
@@ -1434,8 +2660,68 @@ func (q *Queries) TakeLink(ctx context.Context, arg TakeLinkParams) (Link, error
 		&i.Role,
 		&i.UserID,
 		&i.ExpiresAt,
+		&i.TeamID,
 	)
 	return i, err
+}
+
+const takeSAMLAnswer = `-- name: TakeSAMLAnswer :one
+DELETE FROM saml_requests WHERE relay_hash = $1 AND expires_at > $2 AND answer IS NOT NULL RETURNING answer
+`
+
+type TakeSAMLAnswerParams struct {
+	RelayHash []byte
+	ExpiresAt time.Time
+}
+
+func (q *Queries) TakeSAMLAnswer(ctx context.Context, arg TakeSAMLAnswerParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, takeSAMLAnswer, arg.RelayHash, arg.ExpiresAt)
+	var answer []byte
+	err := row.Scan(&answer)
+	return answer, err
+}
+
+const updateAuth = `-- name: UpdateAuth :exec
+UPDATE auth_settings SET password_on = $1, passkeys_on = $2, codes = $3, sso_domains = $4, sso_create = $5,
+    oidc_on = $6, oidc_name = $7, oidc_issuer = $8, oidc_client_id = $9, oidc_secret = $10,
+    saml_on = $11, saml_name = $12, saml_metadata = $13, scim_on = $14
+`
+
+type UpdateAuthParams struct {
+	PasswordOn   bool
+	PasskeysOn   bool
+	Codes        string
+	SsoDomains   []string
+	SsoCreate    bool
+	OidcOn       bool
+	OidcName     string
+	OidcIssuer   string
+	OidcClientID string
+	OidcSecret   []byte
+	SamlOn       bool
+	SamlName     string
+	SamlMetadata string
+	ScimOn       bool
+}
+
+func (q *Queries) UpdateAuth(ctx context.Context, arg UpdateAuthParams) error {
+	_, err := q.db.Exec(ctx, updateAuth,
+		arg.PasswordOn,
+		arg.PasskeysOn,
+		arg.Codes,
+		arg.SsoDomains,
+		arg.SsoCreate,
+		arg.OidcOn,
+		arg.OidcName,
+		arg.OidcIssuer,
+		arg.OidcClientID,
+		arg.OidcSecret,
+		arg.SamlOn,
+		arg.SamlName,
+		arg.SamlMetadata,
+		arg.ScimOn,
+	)
+	return err
 }
 
 const updateClient = `-- name: UpdateClient :execrows
@@ -1467,12 +2753,13 @@ func (q *Queries) UpdateClient(ctx context.Context, arg UpdateClientParams) (int
 }
 
 const updateProject = `-- name: UpdateProject :exec
-UPDATE projects SET name = $2, agreement_id = $3, active = $4 WHERE id = $1
+UPDATE projects SET name = $2, client_id = $3, agreement_id = $4, active = $5 WHERE id = $1
 `
 
 type UpdateProjectParams struct {
 	ID          int64
 	Name        string
+	ClientID    *int64
 	AgreementID *int64
 	Active      bool
 }
@@ -1481,8 +2768,51 @@ func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) er
 	_, err := q.db.Exec(ctx, updateProject,
 		arg.ID,
 		arg.Name,
+		arg.ClientID,
 		arg.AgreementID,
 		arg.Active,
+	)
+	return err
+}
+
+const updateSCIMGroup = `-- name: UpdateSCIMGroup :exec
+UPDATE scim_groups SET name = $2, external_id = $3 WHERE id = $1
+`
+
+type UpdateSCIMGroupParams struct {
+	ID         int64
+	Name       string
+	ExternalID *string
+}
+
+func (q *Queries) UpdateSCIMGroup(ctx context.Context, arg UpdateSCIMGroupParams) error {
+	_, err := q.db.Exec(ctx, updateSCIMGroup, arg.ID, arg.Name, arg.ExternalID)
+	return err
+}
+
+const updateSCIMUser = `-- name: UpdateSCIMUser :exec
+UPDATE users SET email = $2, name = $3, scim_id = $4, active = $5, scim_deleted = $6,
+    session_version = session_version + CASE WHEN active AND NOT $5 THEN 1 ELSE 0 END
+WHERE id = $1
+`
+
+type UpdateSCIMUserParams struct {
+	ID          int64
+	Email       string
+	Name        string
+	ScimID      *string
+	Active      bool
+	ScimDeleted bool
+}
+
+func (q *Queries) UpdateSCIMUser(ctx context.Context, arg UpdateSCIMUserParams) error {
+	_, err := q.db.Exec(ctx, updateSCIMUser,
+		arg.ID,
+		arg.Email,
+		arg.Name,
+		arg.ScimID,
+		arg.Active,
+		arg.ScimDeleted,
 	)
 	return err
 }
@@ -1511,6 +2841,30 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.TaxRateBp,
 	)
 	return err
+}
+
+const updateTeam = `-- name: UpdateTeam :execrows
+UPDATE teams SET name = $2, kind = $3, sees_money = $4 WHERE id = $1
+`
+
+type UpdateTeamParams struct {
+	ID        int64
+	Name      string
+	Kind      string
+	SeesMoney bool
+}
+
+func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateTeam,
+		arg.ID,
+		arg.Name,
+		arg.Kind,
+		arg.SeesMoney,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateTime = `-- name: UpdateTime :exec
@@ -1557,6 +2911,38 @@ type UpdateUserAccessParams struct {
 func (q *Queries) UpdateUserAccess(ctx context.Context, arg UpdateUserAccessParams) error {
 	_, err := q.db.Exec(ctx, updateUserAccess, arg.ID, arg.Role, arg.Active)
 	return err
+}
+
+const usePasskey = `-- name: UsePasskey :exec
+UPDATE passkeys SET credential = $2, last_used_at = $3 WHERE credential_id = $1
+`
+
+type UsePasskeyParams struct {
+	CredentialID []byte
+	Credential   []byte
+	LastUsedAt   *time.Time
+}
+
+func (q *Queries) UsePasskey(ctx context.Context, arg UsePasskeyParams) error {
+	_, err := q.db.Exec(ctx, usePasskey, arg.CredentialID, arg.Credential, arg.LastUsedAt)
+	return err
+}
+
+const useRecoveryCode = `-- name: UseRecoveryCode :execrows
+DELETE FROM recovery_codes WHERE user_id = $1 AND code_hash = $2
+`
+
+type UseRecoveryCodeParams struct {
+	UserID   int64
+	CodeHash []byte
+}
+
+func (q *Queries) UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useRecoveryCode, arg.UserID, arg.CodeHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const usedByMonth = `-- name: UsedByMonth :many

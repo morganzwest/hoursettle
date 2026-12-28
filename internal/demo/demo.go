@@ -3,8 +3,8 @@ package demo
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,11 +22,14 @@ const Password = "hoursettle-demo"
 // The story ends in the present: Harbour's quarter finished last month and is
 // waiting to be closed.
 func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
-	a := app.New(pool, func() time.Time { return now })
-	if empty, err := a.NeedsSetup(ctx); err != nil || !empty {
+	l := &loader{ctx: ctx, now: now, today: billing.DateOf(now)}
+	var err error
+	if l.app, err = app.New(pool, app.Options{Now: func() time.Time { return l.now }}); err != nil {
 		return err
 	}
-	l := &loader{ctx: ctx, app: a, today: billing.DateOf(now)}
+	if empty, err := l.app.NeedsSetup(ctx); err != nil || !empty {
+		return err
+	}
 	l.load()
 	return l.err
 }
@@ -35,6 +38,7 @@ func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
 type loader struct {
 	ctx   context.Context
 	app   *app.App
+	now   time.Time // moves back to close past months on time
 	today billing.Date
 	err   error
 }
@@ -56,14 +60,35 @@ func (l *loader) load() {
 		CompanyName: "Marlow Consulting", Address: "14 Quay Street\nBristol", PaymentDays: 30,
 		PaymentDetails: "Pay by bank transfer, quoting the invoice number.", TaxLabel: "VAT", TaxRateBasisPts: 20_00,
 	}))
-	sam, tom := l.member("Sam Okoro", "sam@example.com"), l.member("Tom Reyes", "tom@example.com")
+	l.person("Grace Holt", "grace@example.com", app.Manager)
+	sam, tom := l.person("Sam Okoro", "sam@example.com", app.Member), l.person("Tom Reyes", "tom@example.com", app.Member)
+	nadia, leo := l.person("Nadia Rahman", "nadia@example.com", app.Member), l.person("Leo Carter", "leo@example.com", app.Member)
+	maya, owen := l.person("Maya Lind", "maya@example.com", app.Member), l.person("Owen Price", "owen@example.com", app.Member)
 
 	thisMonth := l.today.In()
 	m1, m2, m3 := thisMonth.Add(-3), thisMonth.Add(-2), thisMonth.Add(-1)
 
 	harbour := l.client("Harbour", "Accounts team", "Unit 6, Dock Road\nCardiff")
-	northfold := l.client("Northfold", "Ana Lind", "2 Mill Lane\nLeeds")
+	northfold := l.client("Northfold", "Ana Voss", "2 Mill Lane\nLeeds")
 	tidewell := l.client("Tidewell", "Joe Marsh", "")
+	alder := l.client("Alder and Finch", "Rosa Finch", "9 Court Street\nYork")
+	brightwater := l.client("Brightwater", "Dev Anand", "31 Lock Way\nBath")
+	kestrel := l.client("Kestrel Foods", "Ines Duarte", "")
+
+	// Sales see the money. Customer success see the hours.
+	sales := l.team("Sales", app.Sales, true, nadia, leo)
+	success := l.team("Customer Success", app.Success, false, maya, owen)
+	for _, c := range []struct {
+		client int64
+		team   int64
+		owner  *app.User
+	}{
+		{harbour, success, &maya}, {northfold, success, &owen}, {tidewell, success, &owen},
+		{alder, success, &maya}, {brightwater, success, nil},
+		{harbour, sales, &nadia}, {tidewell, sales, &leo}, {brightwater, sales, &leo}, {kestrel, sales, &nadia},
+	} {
+		l.assign(priya, c.client, c.team, c.owner)
+	}
 
 	support := l.agreement(app.AgreementInput{
 		ClientID: harbour, Name: "Support", Kind: app.Averaged, Start: m1.First(), WindowMonths: 3, BillOverage: true,
@@ -81,6 +106,18 @@ func (l *loader) load() {
 	estimate := billing.Hours(40)
 	launch := l.agreement(app.AgreementInput{
 		ClientID: tidewell, Name: "Site launch", Kind: app.Fixed, Start: m3.First(), FixedFee: 3500_00, Estimate: &estimate,
+	})
+
+	// Two older clients, for a longer history.
+	m0 := thisMonth.Add(-5)
+	care := l.agreement(app.AgreementInput{
+		ClientID: alder, Name: "Care plan", Kind: app.Monthly, Start: m0.First(), BillOverage: true,
+		Terms: app.Terms{MonthlyFee: 760_00, Allowance: billing.Hours(8), OverageRate: 95_00},
+	})
+	ending := l.today.AddDays(40)
+	hosting := l.agreement(app.AgreementInput{
+		ClientID: brightwater, Name: "Hosting support", Kind: app.Monthly, Start: m0.First(), End: &ending, BillOverage: true,
+		Terms: app.Terms{MonthlyFee: 420_00, Allowance: billing.Hours(4), OverageRate: 105_00},
 	})
 
 	website := l.project("Website", &harbour, &support, sam, tom)
@@ -108,6 +145,18 @@ func (l *loader) load() {
 	l.time(tom, pricing, m3, 19, 4*60+30, "Workshop")
 	l.time(tom, site, m3, 23, 6*60, "Page designs")
 
+	portal := l.project("Tenant portal", &alder, &care, tom)
+	hosted := l.project("Hosting", &brightwater, &hosting, tom)
+	for i, hours := range []billing.Minutes{6, 7, 9, 6, 7} {
+		l.time(tom, portal, m0.Add(i), 8, hours*60, "Portal updates")
+	}
+	l.log(tom, portal, thisMonth.First(), 7*60, "Rent reminders", true)
+	l.log(sam, stock, thisMonth.First(), 4*60, "Supplier import", true)
+	l.log(tom, site, thisMonth.First(), 5*60, "Page templates", true)
+	for i, hours := range []billing.Minutes{3, 5, 2, 1} {
+		l.time(tom, hosted, m0.Add(i), 13, hours*60, "Server upkeep")
+	}
+
 	// This week so far. Early in a month it can reach back into the last one,
 	// which would change the story above, so those days are left out.
 	monday := l.today.AddDays(-(int(l.today.Time().Weekday()) + 6) % 7)
@@ -128,17 +177,21 @@ func (l *loader) load() {
 		}
 	}
 
-	// Everything before last month has been closed and invoiced.
-	for _, id := range []int64{support, support, delivery, advice} {
-		l.closeOldest(priya, id, m3)
+	// Everything before last month has been closed and invoiced, and the two
+	// older clients are up to date.
+	for m := m0; m.Before(thisMonth); m = m.Add(1) {
+		if m != m3 {
+			l.close(priya, m, support, delivery, advice)
+		}
+		l.close(priya, m, care, hosting)
 	}
 }
 
-func (l *loader) member(name, email string) app.User {
+func (l *loader) person(name, email, role string) app.User {
 	if l.err != nil {
 		return app.User{}
 	}
-	secret, err := l.app.Invite(l.ctx, email, app.Member)
+	secret, err := l.app.Invite(l.ctx, email, role, nil)
 	l.keep(err)
 	user, err := l.app.UseLink(l.ctx, secret, name, Password)
 	l.keep(err)
@@ -154,6 +207,31 @@ func (l *loader) client(name, contact, address string) int64 {
 	return id
 }
 
+// team creates a team led by the first person given.
+func (l *loader) team(name, kind string, money bool, people ...app.User) int64 {
+	if l.err != nil {
+		return 0
+	}
+	in := app.TeamInput{Name: name, Kind: kind, SeesMoney: money}
+	for i, p := range people {
+		in.Members = append(in.Members, app.TeamPlace{UserID: p.ID, Lead: i == 0})
+	}
+	id, err := l.app.SaveTeam(l.ctx, 0, in)
+	l.keep(err)
+	return id
+}
+
+func (l *loader) assign(by app.User, client, team int64, owner *app.User) {
+	if l.err != nil {
+		return
+	}
+	var id *int64
+	if owner != nil {
+		id = &owner.ID
+	}
+	l.keep(l.app.AssignClient(l.ctx, by, client, team, id))
+}
+
 func (l *loader) agreement(in app.AgreementInput) int64 {
 	if l.err != nil {
 		return 0
@@ -167,11 +245,11 @@ func (l *loader) project(name string, client, agreement *int64, members ...app.U
 	if l.err != nil {
 		return 0
 	}
-	p := app.Project{Name: name, ClientID: client, AgreementID: agreement}
+	p := app.ProjectInput{Name: name, ClientID: client, AgreementID: agreement}
 	for _, m := range members {
 		p.MemberIDs = append(p.MemberIDs, m.ID)
 	}
-	id, err := l.app.SaveProject(l.ctx, p)
+	id, err := l.app.SaveProject(l.ctx, 0, p)
 	l.keep(err)
 	return id
 }
@@ -190,25 +268,29 @@ func (l *loader) log(u app.User, project int64, d billing.Date, minutes billing.
 	}
 }
 
-// closeOldest closes an agreement's oldest finished month, if it is before the
-// given one, and issues its invoice.
-func (l *loader) closeOldest(u app.User, agreement int64, before billing.Month) {
+// close closes a month of the agreements that have it open, on the day after it
+// finished, and issues the invoices. All are paid but the latest two for
+// Brightwater.
+func (l *loader) close(by app.User, m billing.Month, agreements ...int64) {
 	if l.err != nil {
 		return
 	}
+	defer func(now time.Time) { l.now = now }(l.now)
+	l.now = m.Add(1).First().Time().Add(9 * time.Hour)
 	list, err := l.app.MonthEnd(l.ctx)
 	l.keep(err)
 	for _, item := range list.Items {
-		if item.Agreement.ID != agreement || item.Closed || !item.Month.Before(before) {
+		if !slices.Contains(agreements, item.Agreement.ID) || item.Closed || item.Month != m {
 			continue
 		}
-		ref, err := l.app.CloseMonth(l.ctx, u, agreement, app.CloseInput{
-			Month: item.Month, Used: item.Line.Used, Balance: item.Window.Balance,
+		ref, err := l.app.CloseMonth(l.ctx, by, item.Agreement.ID, app.CloseInput{
+			Month: m, Used: item.Line.Used, Balance: item.Window.Balance,
 		})
 		if err == nil && ref != nil {
-			err = errors.Join(l.app.IssueInvoice(l.ctx, ref.ID), l.app.MarkInvoice(l.ctx, ref.ID, app.Paid))
+			if err = l.app.IssueInvoice(l.ctx, ref.ID); err == nil && (item.Agreement.ClientName != "Brightwater" || m.Before(l.today.In().Add(-2))) {
+				err = l.app.MarkInvoice(l.ctx, ref.ID, app.Paid)
+			}
 		}
 		l.keep(err)
-		return
 	}
 }

@@ -64,7 +64,7 @@ func (l *ledger) month(m billing.Month) (billing.Window, billing.MonthLine, erro
 // whose latest month is closed.
 func (a *App) MonthEnd(ctx context.Context) (MonthEnd, error) {
 	out := MonthEnd{Month: a.today().In().Add(-1), Items: []MonthEndItem{}}
-	ledgers, err := a.ledgers(ctx)
+	ledgers, err := a.ledgers(ctx, nil)
 	if err != nil {
 		return out, err
 	}

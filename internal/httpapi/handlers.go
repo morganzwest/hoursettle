@@ -69,12 +69,92 @@ func (s *server) deleteTime(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Managers only, from here on.
+// For teams, about their own clients.
 
-func (s *server) team(w http.ResponseWriter, r *http.Request) {
-	out, err := s.app.Team(r.Context())
+func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
+	var team *int64
+	if text := r.URL.Query().Get("team"); text != "" {
+		n, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Give team as a number.")
+			return
+		}
+		team = &n
+	}
+	out, err := s.app.Dashboard(r.Context(), currentUser(r), team)
 	s.reply(w, r, out, err)
 }
+
+func (s *server) clients(w http.ResponseWriter, r *http.Request) {
+	out, err := s.app.ClientList(r.Context(), currentUser(r))
+	s.reply(w, r, out, err)
+}
+
+func (s *server) client(w http.ResponseWriter, r *http.Request) {
+	if id, ok := id(w, r); ok {
+		out, err := s.app.Client(r.Context(), currentUser(r), id)
+		s.reply(w, r, out, err)
+	}
+}
+
+func (s *server) teams(w http.ResponseWriter, r *http.Request) {
+	out, err := s.app.Teams(r.Context(), currentUser(r))
+	s.reply(w, r, out, err)
+}
+
+func (s *server) assignClient(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		OwnerID *int64 `json:"ownerId"`
+	}
+	client, ok := id(w, r)
+	if !ok {
+		return
+	}
+	if team, ok := number(w, r, "team"); ok && read(w, r, &in) {
+		s.reply(w, r, nil, s.app.AssignClient(r.Context(), currentUser(r), client, team, in.OwnerID))
+	}
+}
+
+// For those who run billing.
+
+func (s *server) unassignClient(w http.ResponseWriter, r *http.Request) {
+	client, ok := id(w, r)
+	if !ok {
+		return
+	}
+	if team, ok := number(w, r, "team"); ok {
+		s.reply(w, r, nil, s.app.UnassignClient(r.Context(), client, team))
+	}
+}
+
+func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
+	var in app.TeamInput
+	if read(w, r, &in) {
+		id, err := s.app.SaveTeam(r.Context(), 0, in)
+		s.reply(w, r, created{id}, err)
+	}
+}
+
+func (s *server) updateTeam(w http.ResponseWriter, r *http.Request) {
+	var in app.TeamInput
+	if id, ok := id(w, r); ok && read(w, r, &in) {
+		_, err := s.app.SaveTeam(r.Context(), id, in)
+		s.reply(w, r, nil, err)
+	}
+}
+
+func (s *server) deleteTeam(w http.ResponseWriter, r *http.Request) {
+	if id, ok := id(w, r); ok {
+		s.reply(w, r, nil, s.app.DeleteTeam(r.Context(), id))
+	}
+}
+
+func (s *server) people(w http.ResponseWriter, r *http.Request) {
+	out, err := s.app.People(r.Context(), currentUser(r))
+	s.reply(w, r, out, err)
+}
+
+// For admins.
 
 func (s *server) updateAccess(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -93,13 +173,20 @@ func (s *server) resetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) resetSignIn(w http.ResponseWriter, r *http.Request) {
+	if id, ok := id(w, r); ok {
+		s.reply(w, r, nil, s.app.ResetSignIn(r.Context(), id))
+	}
+}
+
 func (s *server) invite(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Email string `json:"email"`
-		Role  string `json:"role"`
+		Email  string `json:"email"`
+		Role   string `json:"role"`
+		TeamID *int64 `json:"teamId"`
 	}
 	if read(w, r, &in) {
-		out, err := s.app.Invite(r.Context(), in.Email, in.Role)
+		out, err := s.app.Invite(r.Context(), in.Email, in.Role, in.TeamID)
 		s.reply(w, r, secret{out}, err)
 	}
 }
@@ -107,6 +194,35 @@ func (s *server) invite(w http.ResponseWriter, r *http.Request) {
 func (s *server) cancelInvite(w http.ResponseWriter, r *http.Request) {
 	if id, ok := id(w, r); ok {
 		s.reply(w, r, nil, s.app.CancelInvite(r.Context(), id))
+	}
+}
+
+func (s *server) authPanel(w http.ResponseWriter, r *http.Request) {
+	out, err := s.app.AuthPanel(r.Context())
+	s.reply(w, r, struct {
+		app.AuthPanel
+		Method string `json:"method"` // how the admin signed in
+	}{out, s.sessions.GetString(r.Context(), methodKey)}, err)
+}
+
+func (s *server) updateAuth(w http.ResponseWriter, r *http.Request) {
+	var in app.AuthSettings
+	if read(w, r, &in) {
+		s.reply(w, r, nil, s.app.UpdateAuth(r.Context(), in, s.sessions.GetString(r.Context(), methodKey)))
+	}
+}
+
+func (s *server) newSCIMToken(w http.ResponseWriter, r *http.Request) {
+	out, err := s.app.NewSCIMToken(r.Context())
+	s.reply(w, r, secret{out}, err)
+}
+
+func (s *server) linkGroup(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		TeamID *int64 `json:"teamId"`
+	}
+	if id, ok := id(w, r); ok && read(w, r, &in) {
+		s.reply(w, r, nil, s.app.LinkSCIMGroup(r.Context(), id, in.TeamID))
 	}
 }
 
@@ -120,11 +236,6 @@ func (s *server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if read(w, r, &in) {
 		s.reply(w, r, nil, s.app.UpdateSettings(r.Context(), in))
 	}
-}
-
-func (s *server) clients(w http.ResponseWriter, r *http.Request) {
-	out, err := s.app.Clients(r.Context())
-	s.reply(w, r, out, err)
 }
 
 func (s *server) createClient(w http.ResponseWriter, r *http.Request) {
@@ -144,19 +255,17 @@ func (s *server) updateClient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
-	var in app.Project
+	var in app.ProjectInput
 	if read(w, r, &in) {
-		in.ID = 0
-		id, err := s.app.SaveProject(r.Context(), in)
+		id, err := s.app.SaveProject(r.Context(), 0, in)
 		s.reply(w, r, created{id}, err)
 	}
 }
 
 func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
-	var in app.Project
+	var in app.ProjectInput
 	if id, ok := id(w, r); ok && read(w, r, &in) {
-		in.ID = id
-		_, err := s.app.SaveProject(r.Context(), in)
+		_, err := s.app.SaveProject(r.Context(), id, in)
 		s.reply(w, r, nil, err)
 	}
 }
@@ -176,7 +285,7 @@ func (s *server) createAgreement(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) agreement(w http.ResponseWriter, r *http.Request) {
 	if id, ok := id(w, r); ok {
-		out, err := s.app.Agreement(r.Context(), id)
+		out, err := s.app.Agreement(r.Context(), currentUser(r), id)
 		s.reply(w, r, out, err)
 	}
 }
@@ -250,7 +359,7 @@ func (s *server) invoices(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) invoice(w http.ResponseWriter, r *http.Request) {
 	if id, ok := id(w, r); ok {
-		out, err := s.app.Invoice(r.Context(), id)
+		out, err := s.app.Invoice(r.Context(), currentUser(r), id)
 		s.reply(w, r, out, err)
 	}
 }

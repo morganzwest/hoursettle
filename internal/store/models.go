@@ -6,6 +6,8 @@ package store
 
 import (
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Agreement struct {
@@ -37,6 +39,35 @@ type AllowanceOverride struct {
 	Minutes     int64
 }
 
+type AuthSetting struct {
+	OnlyRow      bool
+	PasswordOn   bool
+	PasskeysOn   bool
+	Codes        string
+	SsoDomains   []string
+	SsoCreate    bool
+	OidcOn       bool
+	OidcName     string
+	OidcIssuer   string
+	OidcClientID string
+	OidcSecret   []byte
+	SamlOn       bool
+	SamlName     string
+	SamlMetadata string
+	ScimOn       bool
+	ScimToken    []byte
+	ScimTokenAt  *time.Time
+}
+
+type Authenticator struct {
+	UserID      int64
+	Secret      []byte
+	Confirmed   bool
+	LastStep    int64
+	Failures    int32
+	LockedUntil *time.Time
+}
+
 type Client struct {
 	ID           int64
 	Name         string
@@ -44,6 +75,19 @@ type Client struct {
 	ContactEmail string
 	Address      string
 	Active       bool
+}
+
+type ClientTeam struct {
+	ClientID int64
+	TeamID   int64
+	OwnerID  *int64
+}
+
+type Identity struct {
+	Provider string
+	Issuer   string
+	Subject  string
+	UserID   int64
 }
 
 type Invoice struct {
@@ -81,6 +125,17 @@ type Link struct {
 	Role      string
 	UserID    *int64
 	ExpiresAt time.Time
+	TeamID    *int64
+}
+
+type Passkey struct {
+	ID           int64
+	UserID       int64
+	Name         string
+	CredentialID []byte
+	Credential   []byte
+	CreatedAt    time.Time
+	LastUsedAt   *time.Time
 }
 
 type Period struct {
@@ -105,6 +160,30 @@ type Project struct {
 type ProjectMember struct {
 	ProjectID int64
 	UserID    int64
+}
+
+type RecoveryCode struct {
+	UserID   int64
+	CodeHash []byte
+}
+
+type SamlRequest struct {
+	RelayHash []byte
+	RequestID string
+	Answer    []byte
+	ExpiresAt time.Time
+}
+
+type ScimGroup struct {
+	ID         int64
+	Name       string
+	ExternalID *string
+	TeamID     *int64
+}
+
+type ScimGroupMember struct {
+	GroupID int64
+	UserID  int64
 }
 
 type Session struct {
@@ -139,6 +218,19 @@ type Settlement struct {
 	CarriedOutMinutes int64
 }
 
+type Team struct {
+	ID        int64
+	Name      string
+	Kind      string
+	SeesMoney bool
+}
+
+type TeamMember struct {
+	TeamID int64
+	UserID int64
+	Lead   bool
+}
+
 type TimeEntry struct {
 	ID          int64
 	UserID      int64
@@ -155,9 +247,12 @@ type User struct {
 	ID             int64
 	Email          string
 	Name           string
-	PasswordHash   string
+	PasswordHash   *string
 	Role           string
 	Active         bool
 	SessionVersion int32
 	CreatedAt      time.Time
+	Handle         pgtype.UUID
+	ScimID         *string
+	ScimDeleted    bool
 }
