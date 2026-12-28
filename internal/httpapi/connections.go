@@ -142,7 +142,7 @@ func (s *server) importMissing(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) undoImport(w http.ResponseWriter, r *http.Request) {
 	if id, ok := id(w, r); ok {
-		s.reply(w, r, nil, s.app.UndoImport(r.Context(), id))
+		s.reply(w, r, nil, s.app.UndoImport(r.Context(), currentUser(r), id))
 	}
 }
 

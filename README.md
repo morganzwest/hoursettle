@@ -70,12 +70,21 @@ It also handles agreements that start or end partway through a month, terms that
 | | Sees | Can change |
 |---|---|---|
 | **Member** | Their own time, their projects and the hours left on them | Their own time |
-| **Member on a team** | Also the team's dashboard and clients, and their fees and invoices if the team is allowed to see money | A team's lead chooses who looks after each client |
+| **Member on a team** | Also the team's dashboard and clients, and their fees and invoices if the team is allowed to see money | A team's lead chooses who looks after each client, and approves the team's weeks |
 | **Manager** | Every client, agreement and invoice | Clients, agreements, projects, teams, everyone's time and month end. Can import |
-| **Admin** | Everything | Also people, roles, company details, email, the client portal, online payment, what people cost, profit, authentication and connections |
+| **Admin** | Everything | Also people, roles, company details, time settings, email, the client portal, online payment, what people cost, profit, authentication and connections |
 | **Client's contact** | In the portal only, what you have chosen to show their company | Their own password. They can agree to extra hours, and pay an invoice |
 
 The API enforces this. It leaves money out of its answers for anyone who may not see it, and treats a client out of someone's reach as if it did not exist.
+
+## Getting time logged and checked
+
+Each part is off until an admin turns it on:
+
+- **Weekly approval:** people submit their week, and a manager or team lead approves it or sends it back. Month end warns about weeks that are not approved, or waits for them.
+- **Missing time:** one email on Friday to anybody below their expected hours.
+- **Live timer:** start and stop it from any page.
+- **Calendar suggestions:** people connect their own Google or Outlook calendar, and add meetings to their time in one click. Nobody else sees them.
 
 ## Client portal
 

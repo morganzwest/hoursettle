@@ -28,7 +28,8 @@ const Password = "hoursettle-demo"
 // The story ends in the present: Harbour's quarter finished last month and is
 // waiting to be closed.
 func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time, options app.Options, mail string) error {
-	l := &loader{ctx: ctx, now: now, present: now, today: billing.DateOf(now), mail: mail, pretend: options.Stripe != nil && !options.ConnectionsOff && options.SecretKey != ""}
+	l := &loader{ctx: ctx, now: now, present: now, today: billing.DateOf(now), mail: mail, secrets: options.SecretKey != ""}
+	l.pretend = options.Stripe != nil && !options.ConnectionsOff && l.secrets
 	options.Now = func() time.Time { return l.now }
 	var err error
 	if l.app, err = app.New(pool, options); err != nil {
@@ -50,6 +51,7 @@ type loader struct {
 	present time.Time
 	today   billing.Date
 	mail    string // where to send email, if anywhere
+	secrets bool   // there is a key to encrypt them with
 	pretend bool   // there is a pretend Stripe to pay through
 	err     error
 	rhea    app.Contact // at Harbour
@@ -202,6 +204,14 @@ func (l *loader) load() {
 		}
 	}
 
+	// Last week was spent on work that is not billed, so that no balance moves.
+	// Sam has submitted it, and Tom has not.
+	for i, minutes := range []billing.Minutes{7*60 + 30, 7 * 60, 8 * 60, 7*60 + 30, 4 * 60} {
+		l.log(sam, internal, monday.AddDays(i-7), minutes, []string{"Security training", "Proposal for a new client"}[i%2], false)
+		l.log(tom, internal, monday.AddDays(i-7), minutes-60, []string{"Hiring", "Updating the handbook"}[i%2], false)
+	}
+	l.checking(monday, sam)
+
 	l.portal(harbour, northfold)
 	l.costs(priya.ID, 60_00)
 	l.costs(sam.ID, 38_00, 41_50)
@@ -256,6 +266,25 @@ func (l *loader) email() {
 		Enabled: true, Host: host, Port: int32(number), Security: mailer.None,
 		FromName: "Marlow Consulting", FromAddress: "accounts@marlow.example", Reminders: true, Days: []int32{3, 10, 21},
 	}))
+}
+
+// checking has people submit their weeks, from last week on, and turns on the
+// timer and calendars.
+func (l *loader) checking(monday billing.Date, submitted app.User) {
+	if l.err != nil {
+		return
+	}
+	defer func(now time.Time) { l.now = now }(l.now)
+	l.now = monday.Time().Add(-55 * time.Hour) // Friday at 5 pm
+	week := billing.Hours(37) + 30
+	l.keep(l.app.UpdateTimeSettings(l.ctx, app.TimeSettings{
+		Approval: "warn", ApprovalFrom: monday.AddDays(-7), WeekMinutes: &week, Nudges: l.mail != "", Timers: true, Calendars: l.secrets,
+	}))
+	var parts []billing.Date
+	for _, part := range billing.Stretches(monday.AddDays(-7)) {
+		parts = append(parts, part.First)
+	}
+	l.keep(l.app.SubmitWeek(l.ctx, submitted, app.WeekInput{Weeks: parts, Note: "Away on Friday afternoon"}))
 }
 
 //go:embed logo.png

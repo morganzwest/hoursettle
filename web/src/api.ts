@@ -51,7 +51,7 @@ export const api = {
   file: async (path: string, body: unknown) => (await request('POST', path, body)).blob(),
 }
 
-const message = (e: unknown) => {
+export const message = (e: unknown) => {
   if (e instanceof ApiError) {
     if (e.code === 'recent') needsSignIn.value = true
     return e.message

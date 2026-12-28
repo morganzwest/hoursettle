@@ -16,6 +16,7 @@ import SwitchField from '../components/SwitchField.vue'
 import { countOf, importBrief, importSpan, importSummary } from '../connections'
 import { longMonth, moment, today, words } from '../format'
 import { can } from '../session'
+import { features, loadTodo } from '../time'
 import type { ImportKind, ImportPreview, ImportRecord } from '../types'
 
 const kinds: Record<ImportKind, { label: string; columns: string; more: string }> = {
@@ -92,6 +93,7 @@ const save = async () => {
     const p = await api.post<ImportPreview>(path('', { save: preview.value!.check }), file.value!.body)
     clear()
     toast.success(`${countOf(p.kind, p.new)} saved`)
+    void loadTodo()
     await reload()
   })
   if (!done && file.value) {
@@ -124,6 +126,7 @@ const undoing = ref<ImportRecord>()
 const undo = async () => {
   await api.delete(`/imports/${undoing.value!.id}`)
   toast.success('Import undone')
+  void loadTodo()
   await reload()
   keepFocus()
 }
@@ -171,6 +174,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         <span class="font-medium">{{ preview.file }}:</span> {{ busy ? 'Checking it again.' : importSummary(preview) }}
         <span v-if="!busy" class="text-muted-foreground">{{ importSpan(preview) }}</span>
       </p>
+      <p v-if="preview.toApprove">{{ preview.toApprove === 1 ? 'One of your own weeks needs' : `${preview.toApprove} of your own weeks need` }} approving after this, as the time in {{ preview.toApprove === 1 ? 'it' : 'them' }} changes.</p>
       <p v-if="preview.unused.length" class="wrap-anywhere text-muted-foreground">Not used: {{ preview.unused.join(', ') }}.</p>
     </div>
 
@@ -272,7 +276,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     </CardContent>
   </Card>
   <ConfirmDialog
-    v-if="undoing" :open="true" title="Undo this import?" :description="`This deletes ${countOf('time', undoing.undo)} that came from ${undoing.file}, even if it has been changed since.`"
+    v-if="undoing" :open="true" title="Undo this import?" :description="`This deletes ${countOf('time', undoing.undo)} that came from ${undoing.file}, even if it has been changed since.${features.approval ? ' If some of it is yours, your weeks may need approving again.' : ''}`"
     confirm="Undo import" destructive :action="undo" @update:open="$event || (undoing = undefined)"
   />
 </template>

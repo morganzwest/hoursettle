@@ -47,6 +47,27 @@ func (q *Queries) AddBookContact(ctx context.Context, arg AddBookContactParams) 
 	return err
 }
 
+const addCalendar = `-- name: AddCalendar :exec
+INSERT INTO calendars (user_id, address, site, read_at) VALUES ($1, $2, $3, $4)
+`
+
+type AddCalendarParams struct {
+	UserID  int64
+	Address []byte
+	Site    string
+	ReadAt  *time.Time
+}
+
+func (q *Queries) AddCalendar(ctx context.Context, arg AddCalendarParams) error {
+	_, err := q.db.Exec(ctx, addCalendar,
+		arg.UserID,
+		arg.Address,
+		arg.Site,
+		arg.ReadAt,
+	)
+	return err
+}
+
 const addContactReset = `-- name: AddContactReset :exec
 INSERT INTO contact_resets (link_hash, contact_id, expires_at) VALUES ($1, $2, $3)
 `
@@ -190,6 +211,23 @@ func (q *Queries) AddImport(ctx context.Context, arg AddImportParams) (int64, er
 	return id, err
 }
 
+const addNudge = `-- name: AddNudge :execrows
+INSERT INTO nudges (user_id, week) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type AddNudgeParams struct {
+	UserID int64
+	Week   time.Time
+}
+
+func (q *Queries) AddNudge(ctx context.Context, arg AddNudgeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addNudge, arg.UserID, arg.Week)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const addPayment = `-- name: AddPayment :exec
 INSERT INTO payments (id, invoice_id, status, amount_pence, opened_by_name, opened_by_email, created_at, expires_at, next_check_at)
 VALUES ($1, $2, 'creating', $3, $4, $5, $6, $7, $8)
@@ -221,17 +259,19 @@ func (q *Queries) AddPayment(ctx context.Context, arg AddPaymentParams) error {
 }
 
 const addProjectMembers = `-- name: AddProjectMembers :exec
-INSERT INTO project_members (project_id, user_id)
-SELECT $1, id FROM users WHERE id = ANY($2::bigint[])
+INSERT INTO project_members (project_id, user_id, added_on)
+SELECT $1, id, $2 FROM users WHERE id = ANY($3::bigint[])
+ON CONFLICT DO NOTHING
 `
 
 type AddProjectMembersParams struct {
 	ProjectID int64
+	AddedOn   time.Time
 	UserIds   []int64
 }
 
 func (q *Queries) AddProjectMembers(ctx context.Context, arg AddProjectMembersParams) error {
-	_, err := q.db.Exec(ctx, addProjectMembers, arg.ProjectID, arg.UserIds)
+	_, err := q.db.Exec(ctx, addProjectMembers, arg.ProjectID, arg.AddedOn, arg.UserIds)
 	return err
 }
 
@@ -346,6 +386,29 @@ func (q *Queries) AddWebhookMessage(ctx context.Context, arg AddWebhookMessagePa
 		arg.MessageID,
 		arg.Event,
 		arg.Body,
+		arg.NextAt,
+	)
+	return err
+}
+
+const addWeekEmail = `-- name: AddWeekEmail :exec
+INSERT INTO emails (kind, recipient, user_id, week, next_at, created_at, first_at) VALUES ($1, $2, $3, $4, $5, $5, $5)
+`
+
+type AddWeekEmailParams struct {
+	Kind      string
+	Recipient string
+	UserID    *int64
+	Week      *time.Time
+	NextAt    time.Time
+}
+
+func (q *Queries) AddWeekEmail(ctx context.Context, arg AddWeekEmailParams) error {
+	_, err := q.db.Exec(ctx, addWeekEmail,
+		arg.Kind,
+		arg.Recipient,
+		arg.UserID,
+		arg.Week,
 		arg.NextAt,
 	)
 	return err
@@ -480,6 +543,23 @@ func (q *Queries) BookInvoiceSent(ctx context.Context, arg BookInvoiceSentParams
 	return result.RowsAffected(), nil
 }
 
+const calendarRead = `-- name: CalendarRead :execrows
+UPDATE calendars SET read_at = $2 WHERE id = $1
+`
+
+type CalendarReadParams struct {
+	ID     int64
+	ReadAt *time.Time
+}
+
+func (q *Queries) CalendarRead(ctx context.Context, arg CalendarReadParams) (int64, error) {
+	result, err := q.db.Exec(ctx, calendarRead, arg.ID, arg.ReadAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelAllWebhookMessages = `-- name: CancelAllWebhookMessages :exec
 UPDATE webhook_messages SET status = 'cancelled', problem = 'Connections are turned off on the server.' WHERE status = 'waiting'
 `
@@ -531,6 +611,21 @@ UPDATE webhook_messages SET status = 'cancelled', problem = 'The address was tur
 
 func (q *Queries) CancelWebhookMessages(ctx context.Context, webhookID int64) error {
 	_, err := q.db.Exec(ctx, cancelWebhookMessages, webhookID)
+	return err
+}
+
+const cancelWeekEmails = `-- name: CancelWeekEmails :exec
+UPDATE emails SET status = 'cancelled' WHERE status = 'waiting' AND kind = $1 AND user_id = $2 AND week = $3
+`
+
+type CancelWeekEmailsParams struct {
+	Kind   string
+	UserID *int64
+	Week   *time.Time
+}
+
+func (q *Queries) CancelWeekEmails(ctx context.Context, arg CancelWeekEmailsParams) error {
+	_, err := q.db.Exec(ctx, cancelWeekEmails, arg.Kind, arg.UserID, arg.Week)
 	return err
 }
 
@@ -588,7 +683,7 @@ UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
 WHERE id = (
     SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz AND e.kind IN ('forgot', 'portal-forgot')
     ORDER BY e.id LIMIT 1 FOR UPDATE SKIP LOCKED
-) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, first_at, sent_at, request_id
+) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, first_at, sent_at, user_id, week, request_id
 `
 
 type ClaimAskingParams struct {
@@ -616,6 +711,8 @@ func (q *Queries) ClaimAsking(ctx context.Context, arg ClaimAskingParams) (Email
 		&i.CreatedAt,
 		&i.FirstAt,
 		&i.SentAt,
+		&i.UserID,
+		&i.Week,
 		&i.RequestID,
 	)
 	return i, err
@@ -683,8 +780,8 @@ const claimEmail = `-- name: ClaimEmail :one
 UPDATE emails SET attempts = attempts + 1, next_at = $1::timestamptz
 WHERE id = (
     SELECT e.id FROM emails e WHERE e.status = 'waiting' AND e.next_at <= $2::timestamptz AND e.kind NOT IN ('forgot', 'portal-forgot')
-    ORDER BY e.invoice_id IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
-) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, first_at, sent_at, request_id
+    ORDER BY e.invoice_id IS NOT NULL OR e.week IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
+) RETURNING id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, first_at, sent_at, user_id, week, request_id
 `
 
 type ClaimEmailParams struct {
@@ -714,6 +811,8 @@ func (q *Queries) ClaimEmail(ctx context.Context, arg ClaimEmailParams) (Email, 
 		&i.CreatedAt,
 		&i.FirstAt,
 		&i.SentAt,
+		&i.UserID,
+		&i.Week,
 		&i.RequestID,
 	)
 	return i, err
@@ -751,15 +850,6 @@ func (q *Queries) ClaimWebhookMessage(ctx context.Context, arg ClaimWebhookMessa
 		&i.TriedAt,
 	)
 	return i, err
-}
-
-const clearProjectMembers = `-- name: ClearProjectMembers :exec
-DELETE FROM project_members WHERE project_id = $1
-`
-
-func (q *Queries) ClearProjectMembers(ctx context.Context, projectID int64) error {
-	_, err := q.db.Exec(ctx, clearProjectMembers, projectID)
-	return err
 }
 
 const clearSCIMGroupMembers = `-- name: ClearSCIMGroupMembers :exec
@@ -890,6 +980,17 @@ func (q *Queries) CountEmails(ctx context.Context, createdAt time.Time) (CountEm
 	return i, err
 }
 
+const countIgnored = `-- name: CountIgnored :one
+SELECT count(*) FROM meetings WHERE user_id = $1 AND entry_id IS NULL
+`
+
+func (q *Queries) CountIgnored(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countIgnored, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countKeys = `-- name: CountKeys :one
 SELECT count(*) FROM api_keys
 `
@@ -940,6 +1041,32 @@ SELECT count(*) FROM webhooks
 
 func (q *Queries) CountWebhooks(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countWebhooks)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countWeekEmails = `-- name: CountWeekEmails :one
+SELECT count(*) FROM emails
+WHERE lower(recipient) = lower($1) AND kind = $2 AND user_id = $3 AND week = $4 AND status <> 'cancelled' AND created_at > $5
+`
+
+type CountWeekEmailsParams struct {
+	Lower  string
+	Kind   string
+	UserID *int64
+	Week   *time.Time
+	Since  time.Time
+}
+
+func (q *Queries) CountWeekEmails(ctx context.Context, arg CountWeekEmailsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countWeekEmails,
+		arg.Lower,
+		arg.Kind,
+		arg.UserID,
+		arg.Week,
+		arg.Since,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -1424,7 +1551,7 @@ func (q *Queries) CreateTime(ctx context.Context, arg CreateTimeParams) (int64, 
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted
+INSERT INTO users (email, name, password_hash, role, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted
 `
 
 type CreateUserParams struct {
@@ -1432,6 +1559,7 @@ type CreateUserParams struct {
 	Name         string
 	PasswordHash *string
 	Role         string
+	CreatedAt    time.Time
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -1440,6 +1568,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.Name,
 		arg.PasswordHash,
 		arg.Role,
+		arg.CreatedAt,
 	)
 	var i User
 	err := row.Scan(
@@ -1510,6 +1639,27 @@ func (q *Queries) DeleteAuthenticator(ctx context.Context, userID int64) error {
 	return err
 }
 
+const deleteCalendar = `-- name: DeleteCalendar :execrows
+DELETE FROM calendars WHERE user_id = $1
+`
+
+func (q *Queries) DeleteCalendar(ctx context.Context, userID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCalendar, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteCalendars = `-- name: DeleteCalendars :exec
+DELETE FROM calendars
+`
+
+func (q *Queries) DeleteCalendars(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteCalendars)
+	return err
+}
+
 const deleteClientTeam = `-- name: DeleteClientTeam :execrows
 DELETE FROM client_teams WHERE client_id = $1 AND team_id = $2
 `
@@ -1568,6 +1718,15 @@ DELETE FROM emails WHERE id = $1
 
 func (q *Queries) DeleteEmail(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteEmail, id)
+	return err
+}
+
+const deleteExpectedHours = `-- name: DeleteExpectedHours :exec
+DELETE FROM expected_hours WHERE user_id = $1
+`
+
+func (q *Queries) DeleteExpectedHours(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteExpectedHours, userID)
 	return err
 }
 
@@ -1656,6 +1815,15 @@ DELETE FROM emails WHERE created_at < $1 AND status <> 'waiting' AND invoice_id 
 // What an invoice was sent is kept with it.
 func (q *Queries) DeleteOldEmails(ctx context.Context, createdAt time.Time) error {
 	_, err := q.db.Exec(ctx, deleteOldEmails, createdAt)
+	return err
+}
+
+const deleteOldNudges = `-- name: DeleteOldNudges :exec
+DELETE FROM nudges WHERE week < $1
+`
+
+func (q *Queries) DeleteOldNudges(ctx context.Context, week time.Time) error {
+	_, err := q.db.Exec(ctx, deleteOldNudges, week)
 	return err
 }
 
@@ -1809,6 +1977,23 @@ func (q *Queries) DeleteTime(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteTimer = `-- name: DeleteTimer :execrows
+DELETE FROM timers WHERE user_id = $1 AND id = $2
+`
+
+type DeleteTimerParams struct {
+	UserID int64
+	ID     int64
+}
+
+func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTimer, arg.UserID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteWebhook = `-- name: DeleteWebhook :exec
 DELETE FROM webhooks WHERE id = $1
 `
@@ -1835,6 +2020,19 @@ DELETE FROM book_invoices WHERE invoice_id = $1 AND state IN ('waiting', 'stoppe
 func (q *Queries) DropBookInvoice(ctx context.Context, invoiceID int64) error {
 	_, err := q.db.Exec(ctx, dropBookInvoice, invoiceID)
 	return err
+}
+
+const earliestLateWeek = `-- name: EarliestLateWeek :one
+SELECT coalesce(min(s.first_day), '9999-12-31'::date)::date AS first_day FROM timesheets s
+WHERE s.late AND s.status <> 'approved' AND (s.status <> 'open' OR EXISTS (SELECT 1 FROM time_entries t
+    WHERE t.user_id = s.user_id AND t.worked_on BETWEEN s.first_day AND s.first_day + 6))
+`
+
+func (q *Queries) EarliestLateWeek(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, earliestLateWeek)
+	var first_day time.Time
+	err := row.Scan(&first_day)
+	return first_day, err
 }
 
 const emailStands = `-- name: EmailStands :one
@@ -2032,6 +2230,25 @@ func (q *Queries) FlagPaymentsOfVoid(ctx context.Context, invoiceID *int64) erro
 	return err
 }
 
+const forgetIgnored = `-- name: ForgetIgnored :exec
+DELETE FROM meetings WHERE entry_id IS NULL AND ($1::bigint IS NULL OR user_id = $1)
+`
+
+// Forgets what one person has ignored, or everybody.
+func (q *Queries) ForgetIgnored(ctx context.Context, userID *int64) error {
+	_, err := q.db.Exec(ctx, forgetIgnored, userID)
+	return err
+}
+
+const forgetLateWeeks = `-- name: ForgetLateWeeks :exec
+UPDATE timesheets SET late = false WHERE late
+`
+
+func (q *Queries) ForgetLateWeeks(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, forgetLateWeeks)
+	return err
+}
+
 const getAccounting = `-- name: GetAccounting :one
 
 SELECT only_row, provider, client_id, client_secret, sandbox, connection, book_id, remote_id, access_token, access_until, refresh_token, signed_out, checked_at, next_check_at, problem, retry_at FROM accounting
@@ -2213,6 +2430,23 @@ func (q *Queries) GetBookInvoice(ctx context.Context, arg GetBookInvoiceParams) 
 		&i.OurPence,
 		&i.PaidPence,
 		&i.SeenAt,
+	)
+	return i, err
+}
+
+const getCalendar = `-- name: GetCalendar :one
+SELECT user_id, id, address, site, read_at FROM calendars WHERE user_id = $1
+`
+
+func (q *Queries) GetCalendar(ctx context.Context, userID int64) (Calendar, error) {
+	row := q.db.QueryRow(ctx, getCalendar, userID)
+	var i Calendar
+	err := row.Scan(
+		&i.UserID,
+		&i.ID,
+		&i.Address,
+		&i.Site,
+		&i.ReadAt,
 	)
 	return i, err
 }
@@ -2707,6 +2941,75 @@ func (q *Queries) GetTime(ctx context.Context, id int64) (TimeEntry, error) {
 	return i, err
 }
 
+const getTimeSettings = `-- name: GetTimeSettings :one
+
+SELECT only_row, approval, approval_from, week_minutes, nudges, nudges_from, nudges_skip, timers, calendars FROM time_settings
+`
+
+// Weeks, timers and calendars
+func (q *Queries) GetTimeSettings(ctx context.Context) (TimeSetting, error) {
+	row := q.db.QueryRow(ctx, getTimeSettings)
+	var i TimeSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.Approval,
+		&i.ApprovalFrom,
+		&i.WeekMinutes,
+		&i.Nudges,
+		&i.NudgesFrom,
+		&i.NudgesSkip,
+		&i.Timers,
+		&i.Calendars,
+	)
+	return i, err
+}
+
+const getTimer = `-- name: GetTimer :one
+SELECT user_id, id, started_at, started_on, project_id, description, billable FROM timers WHERE user_id = $1
+`
+
+func (q *Queries) GetTimer(ctx context.Context, userID int64) (Timer, error) {
+	row := q.db.QueryRow(ctx, getTimer, userID)
+	var i Timer
+	err := row.Scan(
+		&i.UserID,
+		&i.ID,
+		&i.StartedAt,
+		&i.StartedOn,
+		&i.ProjectID,
+		&i.Description,
+		&i.Billable,
+	)
+	return i, err
+}
+
+const getTimesheet = `-- name: GetTimesheet :one
+SELECT user_id, first_day, status, changed, late, note, submitted_at, reason, decided_by, decided_at FROM timesheets WHERE user_id = $1 AND first_day = $2
+`
+
+type GetTimesheetParams struct {
+	UserID   int64
+	FirstDay time.Time
+}
+
+func (q *Queries) GetTimesheet(ctx context.Context, arg GetTimesheetParams) (Timesheet, error) {
+	row := q.db.QueryRow(ctx, getTimesheet, arg.UserID, arg.FirstDay)
+	var i Timesheet
+	err := row.Scan(
+		&i.UserID,
+		&i.FirstDay,
+		&i.Status,
+		&i.Changed,
+		&i.Late,
+		&i.Note,
+		&i.SubmittedAt,
+		&i.Reason,
+		&i.DecidedBy,
+		&i.DecidedAt,
+	)
+	return i, err
+}
+
 const getUser = `-- name: GetUser :one
 SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users WHERE id = $1
 `
@@ -2861,6 +3164,15 @@ func (q *Queries) HoldEmail(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const holdNudges = `-- name: HoldNudges :exec
+UPDATE time_settings SET nudges_from = $1
+`
+
+func (q *Queries) HoldNudges(ctx context.Context, nudgesFrom time.Time) error {
+	_, err := q.db.Exec(ctx, holdNudges, nudgesFrom)
+	return err
 }
 
 const hoursByClientMonth = `-- name: HoursByClientMonth :many
@@ -3087,6 +3399,95 @@ func (q *Queries) LastInvoiceNumber(ctx context.Context) (int32, error) {
 	return number, err
 }
 
+const lastOfDescriptions = `-- name: LastOfDescriptions :many
+SELECT DISTINCT ON (lower(t.description)) lower(t.description)::text AS description, t.project_id,
+    (t.agreement_id IS NOT NULL AND p.agreement_id IS NOT NULL)::boolean AS billable
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE t.user_id = $1 AND t.worked_on >= $2 AND lower(t.description) = ANY($3::text[]) AND p.active
+  AND ($4::boolean OR EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = p.id AND x.user_id = t.user_id))
+ORDER BY lower(t.description), t.worked_on DESC, t.id DESC
+`
+
+type LastOfDescriptionsParams struct {
+	UserID       int64
+	Since        time.Time
+	Descriptions []string
+	AnyProject   bool
+}
+
+type LastOfDescriptionsRow struct {
+	Description string
+	ProjectID   int64
+	Billable    bool
+}
+
+// The same for descriptions.
+func (q *Queries) LastOfDescriptions(ctx context.Context, arg LastOfDescriptionsParams) ([]LastOfDescriptionsRow, error) {
+	rows, err := q.db.Query(ctx, lastOfDescriptions,
+		arg.UserID,
+		arg.Since,
+		arg.Descriptions,
+		arg.AnyProject,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LastOfDescriptionsRow{}
+	for rows.Next() {
+		var i LastOfDescriptionsRow
+		if err := rows.Scan(&i.Description, &i.ProjectID, &i.Billable); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lastOfSeries = `-- name: LastOfSeries :many
+SELECT DISTINCT ON (m.series) m.series, t.project_id, (t.agreement_id IS NOT NULL AND p.agreement_id IS NOT NULL)::boolean AS billable
+FROM meetings m JOIN time_entries t ON t.id = m.entry_id JOIN projects p ON p.id = t.project_id
+WHERE m.user_id = $1 AND m.series = ANY($2::bytea[]) AND p.active
+  AND ($3::boolean OR EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = p.id AND x.user_id = m.user_id))
+ORDER BY m.series, t.worked_on DESC, t.id DESC
+`
+
+type LastOfSeriesParams struct {
+	UserID     int64
+	Series     [][]byte
+	AnyProject bool
+}
+
+type LastOfSeriesRow struct {
+	Series    []byte
+	ProjectID int64
+	Billable  bool
+}
+
+// What was last logged for each series, on projects the person can still use.
+func (q *Queries) LastOfSeries(ctx context.Context, arg LastOfSeriesParams) ([]LastOfSeriesRow, error) {
+	rows, err := q.db.Query(ctx, lastOfSeries, arg.UserID, arg.Series, arg.AnyProject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LastOfSeriesRow{}
+	for rows.Next() {
+		var i LastOfSeriesRow
+		if err := rows.Scan(&i.Series, &i.ProjectID, &i.Billable); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lastWorkByClient = `-- name: LastWorkByClient :many
 SELECT p.client_id::bigint AS client_id, max(t.worked_on)::date AS worked_on
 FROM time_entries t JOIN projects p ON p.id = t.project_id
@@ -3240,6 +3641,104 @@ func (q *Queries) ListAgreements(ctx context.Context, arg ListAgreementsParams) 
 			&i.Agreement.EstimateMinutes,
 			&i.ClientName,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listApprovedLately = `-- name: ListApprovedLately :many
+SELECT s.user_id, u.name, s.first_day FROM timesheets s
+JOIN users u ON u.id = s.user_id
+WHERE s.status = 'approved' AND s.decided_at >= $1 AND s.user_id <> $2
+  AND (s.late OR s.first_day >= $3)
+  AND ($4::boolean OR s.decided_by = $2)
+  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+      WHERE t.user_id = s.user_id AND t.agreement_id IS NOT NULL
+        AND t.worked_on BETWEEN s.first_day
+            AND least(date_trunc('week', s.first_day::timestamp) + interval '6 days', date_trunc('month', s.first_day::timestamp) + interval '1 month - 1 day')::date
+      HAVING bool_and(x.month IS NOT NULL))
+ORDER BY s.decided_at DESC, lower(u.name), s.first_day LIMIT 500
+`
+
+type ListApprovedLatelyParams struct {
+	Since   *time.Time
+	Viewer  int64
+	Starts  time.Time
+	Anybody bool
+}
+
+type ListApprovedLatelyRow struct {
+	UserID   int64
+	Name     string
+	FirstDay time.Time
+}
+
+func (q *Queries) ListApprovedLately(ctx context.Context, arg ListApprovedLatelyParams) ([]ListApprovedLatelyRow, error) {
+	rows, err := q.db.Query(ctx, listApprovedLately,
+		arg.Since,
+		arg.Viewer,
+		arg.Starts,
+		arg.Anybody,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListApprovedLatelyRow{}
+	for rows.Next() {
+		var i ListApprovedLatelyRow
+		if err := rows.Scan(&i.UserID, &i.Name, &i.FirstDay); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listApprovers = `-- name: ListApprovers :many
+SELECT u.id, u.name FROM users u
+WHERE u.active AND (u.role <> 'member' OR (
+    EXISTS (SELECT 1 FROM team_members l JOIN team_members m ON m.team_id = l.team_id
+        WHERE l.user_id = u.id AND l.lead AND m.user_id = $1)
+    AND NOT EXISTS (SELECT 1 FROM time_entries t JOIN projects p ON p.id = t.project_id
+        WHERE t.user_id = $1 AND t.worked_on BETWEEN $2::date AND $3::date AND p.client_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.id)
+          AND NOT EXISTS (SELECT 1 FROM client_teams c JOIN team_members m ON m.team_id = c.team_id
+              WHERE c.client_id = p.client_id AND m.user_id = u.id))))
+ORDER BY (u.role = 'member') DESC, (u.role = 'manager') DESC, lower(u.name), u.id
+`
+
+type ListApproversParams struct {
+	UserID   int64
+	FirstDay time.Time
+	LastDay  time.Time
+}
+
+type ListApproversRow struct {
+	ID   int64
+	Name string
+}
+
+// Who could approve a week: managers, and leads of a team the person is on if
+// they can see everything in it. The person themselves may be one of them.
+func (q *Queries) ListApprovers(ctx context.Context, arg ListApproversParams) ([]ListApproversRow, error) {
+	rows, err := q.db.Query(ctx, listApprovers, arg.UserID, arg.FirstDay, arg.LastDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListApproversRow{}
+	for rows.Next() {
+		var i ListApproversRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -3608,7 +4107,7 @@ func (q *Queries) ListEmailFailures(ctx context.Context) ([]ListEmailFailuresRow
 }
 
 const listEmails = `-- name: ListEmails :many
-SELECT e.id, e.kind, e.recipient, e.is_copy, e.invoice_id, e.reminder_day, e.note, e.secret, e.link_hash, e.status, e.attempts, e.next_at, e.problem, e.created_at, e.first_at, e.sent_at, e.request_id, i.number, i.buyer_name FROM emails e LEFT JOIN invoices i ON i.id = e.invoice_id
+SELECT e.id, e.kind, e.recipient, e.is_copy, e.invoice_id, e.reminder_day, e.note, e.secret, e.link_hash, e.status, e.attempts, e.next_at, e.problem, e.created_at, e.first_at, e.sent_at, e.user_id, e.week, e.request_id, i.number, i.buyer_name FROM emails e LEFT JOIN invoices i ON i.id = e.invoice_id
 WHERE e.kind NOT IN ('forgot', 'portal-forgot') AND e.created_at > $1::timestamptz
   AND ($2::text IS NULL OR e.status = $2)
   AND ($3::bigint IS NULL OR e.id < $3)
@@ -3639,6 +4138,8 @@ type ListEmailsRow struct {
 	CreatedAt   time.Time
 	FirstAt     time.Time
 	SentAt      *time.Time
+	UserID      *int64
+	Week        *time.Time
 	RequestID   *int64
 	Number      *int32
 	BuyerName   *string
@@ -3675,6 +4176,8 @@ func (q *Queries) ListEmails(ctx context.Context, arg ListEmailsParams) ([]ListE
 			&i.CreatedAt,
 			&i.FirstAt,
 			&i.SentAt,
+			&i.UserID,
+			&i.Week,
 			&i.RequestID,
 			&i.Number,
 			&i.BuyerName,
@@ -3719,6 +4222,30 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 			&i.Area,
 			&i.Summary,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpectedHours = `-- name: ListExpectedHours :many
+SELECT user_id, week_minutes, nudges_from FROM expected_hours ORDER BY user_id
+`
+
+func (q *Queries) ListExpectedHours(ctx context.Context) ([]ExpectedHour, error) {
+	rows, err := q.db.Query(ctx, listExpectedHours)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExpectedHour{}
+	for rows.Next() {
+		var i ExpectedHour
+		if err := rows.Scan(&i.UserID, &i.WeekMinutes, &i.NudgesFrom); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -3862,6 +4389,35 @@ func (q *Queries) ListImportedAgreements(ctx context.Context, importID *int64) (
 	return items, nil
 }
 
+const listImportedDays = `-- name: ListImportedDays :many
+SELECT DISTINCT user_id, worked_on FROM time_entries WHERE import_id = $1 ORDER BY 1, 2
+`
+
+type ListImportedDaysRow struct {
+	UserID   int64
+	WorkedOn time.Time
+}
+
+func (q *Queries) ListImportedDays(ctx context.Context, importID *int64) ([]ListImportedDaysRow, error) {
+	rows, err := q.db.Query(ctx, listImportedDays, importID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListImportedDaysRow{}
+	for rows.Next() {
+		var i ListImportedDaysRow
+		if err := rows.Scan(&i.UserID, &i.WorkedOn); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listImports = `-- name: ListImports :many
 SELECT i.id, i.kind, i.file, i.added, i.by_name, i.created_at, i.undone_at, (SELECT count(*) FROM time_entries t WHERE t.import_id = i.id) AS remaining,
     EXISTS (SELECT 1 FROM time_entries t JOIN periods p ON p.agreement_id = t.agreement_id AND p.month = t.counts_in WHERE t.import_id = i.id) AS locked
@@ -3959,7 +4515,7 @@ func (q *Queries) ListInvites(ctx context.Context, expiresAt time.Time) ([]ListI
 }
 
 const listInvoiceEmails = `-- name: ListInvoiceEmails :many
-SELECT id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, first_at, sent_at, request_id FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC, id DESC
+SELECT id, kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, status, attempts, next_at, problem, created_at, first_at, sent_at, user_id, week, request_id FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC, id DESC
 `
 
 func (q *Queries) ListInvoiceEmails(ctx context.Context, invoiceID *int64) ([]Email, error) {
@@ -3988,6 +4544,8 @@ func (q *Queries) ListInvoiceEmails(ctx context.Context, invoiceID *int64) ([]Em
 			&i.CreatedAt,
 			&i.FirstAt,
 			&i.SentAt,
+			&i.UserID,
+			&i.Week,
 			&i.RequestID,
 		); err != nil {
 			return nil, err
@@ -4309,6 +4867,87 @@ func (q *Queries) ListLinkedTeams(ctx context.Context) ([]int64, error) {
 	return items, nil
 }
 
+const listLoggedByHand = `-- name: ListLoggedByHand :many
+SELECT t.worked_on, lower(t.description)::text AS description FROM time_entries t
+WHERE t.user_id = $1 AND t.worked_on >= $2 AND lower(t.description) = ANY($3::text[])
+  AND NOT EXISTS (SELECT 1 FROM meetings m WHERE m.entry_id = t.id)
+`
+
+type ListLoggedByHandParams struct {
+	UserID       int64
+	Since        time.Time
+	Descriptions []string
+}
+
+type ListLoggedByHandRow struct {
+	WorkedOn    time.Time
+	Description string
+}
+
+// Time with one of some descriptions that did not come from a calendar.
+func (q *Queries) ListLoggedByHand(ctx context.Context, arg ListLoggedByHandParams) ([]ListLoggedByHandRow, error) {
+	rows, err := q.db.Query(ctx, listLoggedByHand, arg.UserID, arg.Since, arg.Descriptions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLoggedByHandRow{}
+	for rows.Next() {
+		var i ListLoggedByHandRow
+		if err := rows.Scan(&i.WorkedOn, &i.Description); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMeetings = `-- name: ListMeetings :many
+SELECT m.meeting, m.series, m.entry_id, coalesce(t.worked_on, '0001-01-01')::date AS worked_on
+FROM meetings m LEFT JOIN time_entries t ON t.id = m.entry_id
+WHERE m.user_id = $1 AND m.series = ANY($2::bytea[])
+`
+
+type ListMeetingsParams struct {
+	UserID int64
+	Series [][]byte
+}
+
+type ListMeetingsRow struct {
+	Meeting  []byte
+	Series   []byte
+	EntryID  *int64
+	WorkedOn time.Time
+}
+
+func (q *Queries) ListMeetings(ctx context.Context, arg ListMeetingsParams) ([]ListMeetingsRow, error) {
+	rows, err := q.db.Query(ctx, listMeetings, arg.UserID, arg.Series)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMeetingsRow{}
+	for rows.Next() {
+		var i ListMeetingsRow
+		if err := rows.Scan(
+			&i.Meeting,
+			&i.Series,
+			&i.EntryID,
+			&i.WorkedOn,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMemberships = `-- name: ListMemberships :many
 SELECT m.team_id, m.lead, t.name, t.kind, t.sees_money
 FROM team_members m JOIN teams t ON t.id = m.team_id
@@ -4368,6 +5007,30 @@ func (q *Queries) ListNotInBook(ctx context.Context, bookID int64) ([]int64, err
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNudged = `-- name: ListNudged :many
+SELECT user_id FROM nudges WHERE week = $1
+`
+
+func (q *Queries) ListNudged(ctx context.Context, week time.Time) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listNudged, week)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var user_id int64
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -5547,6 +6210,42 @@ func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthPara
 	return items, nil
 }
 
+const listTimesheets = `-- name: ListTimesheets :many
+SELECT user_id, first_day, status FROM timesheets
+WHERE first_day >= $1 AND ($2::bigint IS NULL OR user_id = $2)
+`
+
+type ListTimesheetsParams struct {
+	FirstDay time.Time
+	UserID   *int64
+}
+
+type ListTimesheetsRow struct {
+	UserID   int64
+	FirstDay time.Time
+	Status   string
+}
+
+func (q *Queries) ListTimesheets(ctx context.Context, arg ListTimesheetsParams) ([]ListTimesheetsRow, error) {
+	rows, err := q.db.Query(ctx, listTimesheets, arg.FirstDay, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTimesheetsRow{}
+	for rows.Next() {
+		var i ListTimesheetsRow
+		if err := rows.Scan(&i.UserID, &i.FirstDay, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listToCheck = `-- name: ListToCheck :many
 SELECT b.invoice_id, b.remote_id::text AS remote_id FROM book_invoices b JOIN invoices i ON i.id = b.invoice_id
 WHERE b.book_id = $1 AND b.state = 'sent' AND i.status IN ('issued', 'paid')
@@ -5577,6 +6276,56 @@ func (q *Queries) ListToCheck(ctx context.Context, arg ListToCheckParams) ([]Lis
 	for rows.Next() {
 		var i ListToCheckRow
 		if err := rows.Scan(&i.InvoiceID, &i.RemoteID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnapproved = `-- name: ListUnapproved :many
+SELECT DISTINCT t.user_id, u.name, w.first_day::date AS first_day, coalesce(s.status, 'open')::text AS status
+FROM time_entries t
+JOIN users u ON u.id = t.user_id
+CROSS JOIN LATERAL (SELECT greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day) w
+LEFT JOIN timesheets s ON s.user_id = t.user_id AND s.first_day = w.first_day
+WHERE t.agreement_id = $1 AND t.counts_in = $2
+  AND coalesce(s.status, 'open') <> 'approved' AND (coalesce(s.late, false) OR w.first_day >= $3::date)
+ORDER BY 3, 2, 1
+`
+
+type ListUnapprovedParams struct {
+	AgreementID *int64
+	Month       time.Time
+	Starts      time.Time
+}
+
+type ListUnapprovedRow struct {
+	UserID   int64
+	Name     string
+	FirstDay time.Time
+	Status   string
+}
+
+// Weeks with time that counts in a month and is not approved.
+func (q *Queries) ListUnapproved(ctx context.Context, arg ListUnapprovedParams) ([]ListUnapprovedRow, error) {
+	rows, err := q.db.Query(ctx, listUnapproved, arg.AgreementID, arg.Month, arg.Starts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUnapprovedRow{}
+	for rows.Next() {
+		var i ListUnapprovedRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Name,
+			&i.FirstDay,
+			&i.Status,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5757,6 +6506,69 @@ func (q *Queries) ListUnreached(ctx context.Context, requestID *int64) ([]string
 	return items, nil
 }
 
+const listUnsubmitted = `-- name: ListUnsubmitted :many
+SELECT DISTINCT lower(u.name) AS sorted, u.id, u.name, greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date AS first_day,
+    coalesce((SELECT s.status FROM timesheets s WHERE s.user_id = u.id
+        AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date), 'open')::text AS status
+FROM projects p
+JOIN project_members m ON m.project_id = p.id
+JOIN users u ON u.id = m.user_id
+CROSS JOIN generate_series($1::date::timestamp, $2::date::timestamp, interval '1 day') AS d(day)
+WHERE p.agreement_id = $3 AND p.active AND u.active AND extract(isodow FROM d.day) < 6
+  AND d.day >= greatest(u.created_at::date, m.added_on)
+  AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
+  AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
+      AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
+  AND NOT EXISTS (SELECT 1 FROM time_entries t LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+      WHERE t.user_id = u.id AND t.agreement_id IS NOT NULL
+        AND t.worked_on BETWEEN greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date
+            AND least(date_trunc('week', d.day) + interval '6 days', date_trunc('month', d.day) + interval '1 month - 1 day')::date
+      HAVING bool_and(x.month IS NOT NULL))
+ORDER BY 1, 2, 4
+`
+
+type ListUnsubmittedParams struct {
+	FirstDay    time.Time
+	LastDay     time.Time
+	AgreementID *int64
+}
+
+type ListUnsubmittedRow struct {
+	Sorted   string
+	ID       int64
+	Name     string
+	FirstDay time.Time
+	Status   string
+}
+
+// People on an agreement's projects with a week in the month they have not
+// submitted. A week whose billable time is all in closed months is finished.
+func (q *Queries) ListUnsubmitted(ctx context.Context, arg ListUnsubmittedParams) ([]ListUnsubmittedRow, error) {
+	rows, err := q.db.Query(ctx, listUnsubmitted, arg.FirstDay, arg.LastDay, arg.AgreementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUnsubmittedRow{}
+	for rows.Next() {
+		var i ListUnsubmittedRow
+		if err := rows.Scan(
+			&i.Sorted,
+			&i.ID,
+			&i.Name,
+			&i.FirstDay,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
 SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users ORDER BY active DESC, lower(name), id
 `
@@ -5914,6 +6726,126 @@ func (q *Queries) ListWebhooksDue(ctx context.Context, nextAt time.Time) ([]int6
 	return items, nil
 }
 
+const listWeeks = `-- name: ListWeeks :many
+WITH worked AS (
+    SELECT t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date AS first_day,
+        sum(t.minutes)::bigint AS minutes,
+        coalesce(sum(t.minutes) FILTER (WHERE t.agreement_id IS NOT NULL), 0)::bigint AS billable,
+        coalesce(sum(t.minutes) FILTER (WHERE x.month IS NOT NULL), 0)::bigint AS locked,
+        bool_and(p.client_id IS NULL
+            OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1)
+            OR EXISTS (SELECT 1 FROM client_teams c JOIN team_members m ON m.team_id = c.team_id
+                WHERE c.client_id = p.client_id AND m.user_id = $1)) AS covered,
+        md5(jsonb_agg(jsonb_build_array(t.id, t.project_id, t.worked_on, t.minutes, t.agreement_id IS NULL, t.description) ORDER BY t.id)::text) AS version
+    FROM time_entries t
+    JOIN projects p ON p.id = t.project_id
+    LEFT JOIN periods x ON x.agreement_id = t.agreement_id AND x.month = t.counts_in
+    WHERE ($2::bigint IS NULL OR t.user_id = $2)
+      AND t.worked_on BETWEEN $3::date AND $4::date
+      -- What cannot be waiting, such as years of weeks from before one late change, is left out before it is added up.
+      AND (NOT $5::boolean OR (
+          (t.worked_on >= $6::date
+              OR (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) IN (SELECT l.user_id, l.first_day FROM timesheets l WHERE l.late))
+          AND (t.user_id, greatest(date_trunc('week', t.worked_on::timestamp), date_trunc('month', t.worked_on::timestamp))::date) NOT IN (SELECT a.user_id, a.first_day FROM timesheets a WHERE a.status = 'approved')))
+    GROUP BY 1, 2
+), weeks AS (
+    SELECT coalesce(w.user_id, s.user_id) AS user_id, coalesce(w.first_day, s.first_day) AS first_day,
+        coalesce(w.minutes, 0) AS minutes, coalesce(w.billable, 0) AS billable, coalesce(w.locked, 0) AS locked,
+        coalesce(w.covered, true) AS covered, coalesce(w.version, '') AS version,
+        coalesce(s.status, 'open') AS status, coalesce(s.changed, false) AS changed, coalesce(s.late, false) AS late,
+        coalesce(s.note, '') AS note, coalesce(s.reason, '') AS reason, s.submitted_at, s.decided_by
+    FROM worked w FULL JOIN timesheets s ON s.user_id = w.user_id AND s.first_day = w.first_day
+)
+SELECT w.user_id::bigint AS user_id, u.name, u.active, w.first_day::date AS first_day, w.minutes::bigint AS minutes, w.billable::bigint AS billable,
+    w.locked::bigint AS locked, w.covered::boolean AS covered, w.version::text AS version, w.status::text AS status, w.changed::boolean AS changed,
+    w.late::boolean AS late, w.note::text AS note, w.reason::text AS reason, w.submitted_at, coalesce(d.name, '') AS decided_by
+FROM weeks w JOIN users u ON u.id = w.user_id LEFT JOIN users d ON d.id = w.decided_by
+WHERE ($2::bigint IS NULL OR w.user_id = $2)
+  AND w.first_day BETWEEN $3::date AND $4::date
+  AND (NOT $5::boolean OR w.status <> 'approved' AND (w.late OR w.first_day >= $6::date))
+  AND ($7::bigint IS NULL OR EXISTS (SELECT 1 FROM team_members l JOIN team_members m ON m.team_id = l.team_id
+      WHERE l.user_id = $7 AND l.lead AND m.user_id = w.user_id))
+ORDER BY w.first_day, lower(u.name), u.id
+`
+
+type ListWeeksParams struct {
+	Viewer  int64
+	UserID  *int64
+	FromDay time.Time
+	ToDay   time.Time
+	Waiting bool
+	Starts  time.Time
+	LedBy   *int64
+}
+
+type ListWeeksRow struct {
+	UserID      int64
+	Name        string
+	Active      bool
+	FirstDay    time.Time
+	Minutes     int64
+	Billable    int64
+	Locked      int64
+	Covered     bool
+	Version     string
+	Status      string
+	Changed     bool
+	Late        bool
+	Note        string
+	Reason      string
+	SubmittedAt *time.Time
+	DecidedBy   string
+}
+
+// Weeks, or parts of them, that have time in them or were submitted. With
+// "waiting", only those that need approval and do not have it. "covered" is
+// whether all the time is for clients of the viewer's teams, on their
+// projects, or internal. "version" changes with the time.
+func (q *Queries) ListWeeks(ctx context.Context, arg ListWeeksParams) ([]ListWeeksRow, error) {
+	rows, err := q.db.Query(ctx, listWeeks,
+		arg.Viewer,
+		arg.UserID,
+		arg.FromDay,
+		arg.ToDay,
+		arg.Waiting,
+		arg.Starts,
+		arg.LedBy,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWeeksRow{}
+	for rows.Next() {
+		var i ListWeeksRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Name,
+			&i.Active,
+			&i.FirstDay,
+			&i.Minutes,
+			&i.Billable,
+			&i.Locked,
+			&i.Covered,
+			&i.Version,
+			&i.Status,
+			&i.Changed,
+			&i.Late,
+			&i.Note,
+			&i.Reason,
+			&i.SubmittedAt,
+			&i.DecidedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkedOutside = `-- name: ListWorkedOutside :many
 SELECT DISTINCT agreement_id::bigint AS agreement_id FROM time_entries
 WHERE agreement_id IS NOT NULL AND counts_in NOT BETWEEN $1 AND $2
@@ -5938,6 +6870,63 @@ func (q *Queries) ListWorkedOutside(ctx context.Context, arg ListWorkedOutsidePa
 			return nil, err
 		}
 		items = append(items, agreement_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkers = `-- name: ListWorkers :many
+SELECT u.id, u.name, u.email, u.created_at, e.week_minutes AS own_minutes, coalesce(e.nudges_from, '0001-01-01')::date AS own_from,
+    EXISTS (SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = u.id AND p.active) AS on_project,
+    coalesce((SELECT min(m.added_on) FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = u.id AND p.active), '0001-01-01')::date AS on_since
+FROM users u LEFT JOIN expected_hours e ON e.user_id = u.id
+WHERE u.active AND ($1::bigint IS NULL OR u.id = $1)
+  AND ($2::bigint IS NULL OR EXISTS (SELECT 1 FROM team_members l JOIN team_members m ON m.team_id = l.team_id
+      WHERE l.user_id = $2 AND l.lead AND m.user_id = u.id))
+ORDER BY lower(u.name), u.id
+`
+
+type ListWorkersParams struct {
+	UserID *int64
+	LedBy  *int64
+}
+
+type ListWorkersRow struct {
+	ID         int64
+	Name       string
+	Email      string
+	CreatedAt  time.Time
+	OwnMinutes *int32
+	OwnFrom    time.Time
+	OnProject  bool
+	OnSince    time.Time
+}
+
+// People with an account, and what decides the hours expected of them.
+func (q *Queries) ListWorkers(ctx context.Context, arg ListWorkersParams) ([]ListWorkersRow, error) {
+	rows, err := q.db.Query(ctx, listWorkers, arg.UserID, arg.LedBy)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWorkersRow{}
+	for rows.Next() {
+		var i ListWorkersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Email,
+			&i.CreatedAt,
+			&i.OwnMinutes,
+			&i.OwnFrom,
+			&i.OnProject,
+			&i.OnSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -6022,6 +7011,71 @@ SELECT id FROM agreements WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE
 
 func (q *Queries) LockAgreements(ctx context.Context, ids []int64) ([]int64, error) {
 	rows, err := q.db.Query(ctx, lockAgreements, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAgreementsOfTime = `-- name: LockAgreementsOfTime :many
+SELECT id FROM agreements WHERE id IN (
+    SELECT t.agreement_id FROM time_entries t WHERE t.id = $1
+    UNION SELECT p.agreement_id FROM projects p WHERE p.id = $2)
+ORDER BY id FOR UPDATE
+`
+
+type LockAgreementsOfTimeParams struct {
+	EntryID   int64
+	ProjectID *int64
+}
+
+// What an entry is on, and what a project it may move to is on. In order, as others do.
+func (q *Queries) LockAgreementsOfTime(ctx context.Context, arg LockAgreementsOfTimeParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockAgreementsOfTime, arg.EntryID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAgreementsOfWeek = `-- name: LockAgreementsOfWeek :many
+SELECT id FROM agreements WHERE id IN (SELECT t.agreement_id FROM time_entries t
+    WHERE t.user_id = $1 AND t.worked_on BETWEEN $2 AND $3)
+ORDER BY id FOR UPDATE
+`
+
+type LockAgreementsOfWeekParams struct {
+	UserID   int64
+	FirstDay time.Time
+	LastDay  time.Time
+}
+
+func (q *Queries) LockAgreementsOfWeek(ctx context.Context, arg LockAgreementsOfWeekParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockAgreementsOfWeek, arg.UserID, arg.FirstDay, arg.LastDay)
 	if err != nil {
 		return nil, err
 	}
@@ -6285,6 +7339,55 @@ func (q *Queries) LockPayment(ctx context.Context, id pgtype.UUID) (Payment, err
 	return i, err
 }
 
+const lockPeople = `-- name: LockPeople :many
+SELECT id FROM users WHERE id = ANY($1::bigint[]) ORDER BY id FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockPeople(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockPeople, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockPerson = `-- name: LockPerson :one
+SELECT id, email, name, password_hash, role, active, session_version, created_at, handle, scim_id, scim_deleted FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Changing somebody's time, week, timer or calendar takes this first, and an
+// agreement's lock after it, so that no two changes wait for each other.
+func (q *Queries) LockPerson(ctx context.Context, id int64) (User, error) {
+	row := q.db.QueryRow(ctx, lockPerson, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.PasswordHash,
+		&i.Role,
+		&i.Active,
+		&i.SessionVersion,
+		&i.CreatedAt,
+		&i.Handle,
+		&i.ScimID,
+		&i.ScimDeleted,
+	)
+	return i, err
+}
+
 const lockPortalSettings = `-- name: LockPortalSettings :one
 SELECT only_row, enabled, colour, welcome, view FROM portal_settings FOR UPDATE
 `
@@ -6362,6 +7465,27 @@ func (q *Queries) LockStripeSettings(ctx context.Context) (StripeSetting, error)
 	return i, err
 }
 
+const lockTimeSettings = `-- name: LockTimeSettings :one
+SELECT only_row, approval, approval_from, week_minutes, nudges, nudges_from, nudges_skip, timers, calendars FROM time_settings FOR UPDATE
+`
+
+func (q *Queries) LockTimeSettings(ctx context.Context) (TimeSetting, error) {
+	row := q.db.QueryRow(ctx, lockTimeSettings)
+	var i TimeSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.Approval,
+		&i.ApprovalFrom,
+		&i.WeekMinutes,
+		&i.Nudges,
+		&i.NudgesFrom,
+		&i.NudgesSkip,
+		&i.Timers,
+		&i.Calendars,
+	)
+	return i, err
+}
+
 const lockUsers = `-- name: LockUsers :exec
 
 LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE
@@ -6426,6 +7550,42 @@ type LookForVoidedParams struct {
 func (q *Queries) LookForVoided(ctx context.Context, arg LookForVoidedParams) error {
 	_, err := q.db.Exec(ctx, lookForVoided, arg.InvoiceID, arg.NextAt)
 	return err
+}
+
+const minutesByDay = `-- name: MinutesByDay :many
+SELECT worked_on, sum(minutes)::bigint AS minutes FROM time_entries
+WHERE user_id = $1 AND worked_on BETWEEN $2 AND $3 GROUP BY worked_on ORDER BY worked_on
+`
+
+type MinutesByDayParams struct {
+	UserID  int64
+	FromDay time.Time
+	ToDay   time.Time
+}
+
+type MinutesByDayRow struct {
+	WorkedOn time.Time
+	Minutes  int64
+}
+
+func (q *Queries) MinutesByDay(ctx context.Context, arg MinutesByDayParams) ([]MinutesByDayRow, error) {
+	rows, err := q.db.Query(ctx, minutesByDay, arg.UserID, arg.FromDay, arg.ToDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MinutesByDayRow{}
+	for rows.Next() {
+		var i MinutesByDayRow
+		if err := rows.Scan(&i.WorkedOn, &i.Minutes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const missedMessage = `-- name: MissedMessage :one
@@ -6507,6 +7667,17 @@ type MovePartParams struct {
 func (q *Queries) MovePart(ctx context.Context, arg MovePartParams) error {
 	_, err := q.db.Exec(ctx, movePart, arg.ID, arg.InvoiceID, arg.Position)
 	return err
+}
+
+const ownerOfTime = `-- name: OwnerOfTime :one
+SELECT user_id FROM time_entries WHERE id = $1
+`
+
+func (q *Queries) OwnerOfTime(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, ownerOfTime, id)
+	var user_id int64
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const paidOnline = `-- name: PaidOnline :one
@@ -6788,6 +7959,22 @@ func (q *Queries) PutCost(ctx context.Context, arg PutCostParams) error {
 	return err
 }
 
+const putExpectedHours = `-- name: PutExpectedHours :exec
+INSERT INTO expected_hours (user_id, week_minutes, nudges_from) VALUES ($1, $2, $3)
+ON CONFLICT (user_id) DO UPDATE SET week_minutes = excluded.week_minutes, nudges_from = excluded.nudges_from
+`
+
+type PutExpectedHoursParams struct {
+	UserID      int64
+	WeekMinutes int32
+	NudgesFrom  time.Time
+}
+
+func (q *Queries) PutExpectedHours(ctx context.Context, arg PutExpectedHoursParams) error {
+	_, err := q.db.Exec(ctx, putExpectedHours, arg.UserID, arg.WeekMinutes, arg.NudgesFrom)
+	return err
+}
+
 const putLogo = `-- name: PutLogo :exec
 INSERT INTO logo (type, image, version) VALUES ($1, $2, $3)
 ON CONFLICT (only_row) DO UPDATE SET type = excluded.type, image = excluded.image, version = excluded.version
@@ -6802,6 +7989,32 @@ type PutLogoParams struct {
 func (q *Queries) PutLogo(ctx context.Context, arg PutLogoParams) error {
 	_, err := q.db.Exec(ctx, putLogo, arg.Type, arg.Image, arg.Version)
 	return err
+}
+
+const putMeeting = `-- name: PutMeeting :execrows
+INSERT INTO meetings (user_id, meeting, series, entry_id) VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id, series, meeting) DO UPDATE SET entry_id = excluded.entry_id WHERE meetings.entry_id IS NULL
+`
+
+type PutMeetingParams struct {
+	UserID  int64
+	Meeting []byte
+	Series  []byte
+	EntryID *int64
+}
+
+// One that is already in the time log stays with that entry.
+func (q *Queries) PutMeeting(ctx context.Context, arg PutMeetingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, putMeeting,
+		arg.UserID,
+		arg.Meeting,
+		arg.Series,
+		arg.EntryID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const putOverride = `-- name: PutOverride :exec
@@ -6858,6 +8071,42 @@ func (q *Queries) PutTerms(ctx context.Context, arg PutTermsParams) error {
 		arg.MonthlyFeePence,
 		arg.AllowanceMinutes,
 		arg.OverageRatePence,
+	)
+	return err
+}
+
+const putTimesheet = `-- name: PutTimesheet :exec
+INSERT INTO timesheets (user_id, first_day, status, changed, late, note, submitted_at, reason, decided_by, decided_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (user_id, first_day) DO UPDATE SET status = excluded.status, changed = excluded.changed, late = excluded.late,
+    note = excluded.note, submitted_at = excluded.submitted_at, reason = excluded.reason, decided_by = excluded.decided_by, decided_at = excluded.decided_at
+`
+
+type PutTimesheetParams struct {
+	UserID      int64
+	FirstDay    time.Time
+	Status      string
+	Changed     bool
+	Late        bool
+	Note        string
+	SubmittedAt *time.Time
+	Reason      string
+	DecidedBy   *int64
+	DecidedAt   *time.Time
+}
+
+func (q *Queries) PutTimesheet(ctx context.Context, arg PutTimesheetParams) error {
+	_, err := q.db.Exec(ctx, putTimesheet,
+		arg.UserID,
+		arg.FirstDay,
+		arg.Status,
+		arg.Changed,
+		arg.Late,
+		arg.Note,
+		arg.SubmittedAt,
+		arg.Reason,
+		arg.DecidedBy,
+		arg.DecidedAt,
 	)
 	return err
 }
@@ -6986,6 +8235,20 @@ func (q *Queries) ReminderMustWait(ctx context.Context, arg ReminderMustWaitPara
 	return exists, err
 }
 
+const removeProjectMembers = `-- name: RemoveProjectMembers :exec
+DELETE FROM project_members WHERE project_id = $1 AND user_id <> ALL($2::bigint[])
+`
+
+type RemoveProjectMembersParams struct {
+	ProjectID int64
+	Keep      []int64
+}
+
+func (q *Queries) RemoveProjectMembers(ctx context.Context, arg RemoveProjectMembersParams) error {
+	_, err := q.db.Exec(ctx, removeProjectMembers, arg.ProjectID, arg.Keep)
+	return err
+}
+
 const removeTeamMembersExcept = `-- name: RemoveTeamMembersExcept :exec
 DELETE FROM team_members WHERE team_id = $1 AND user_id <> ALL($2::bigint[])
 `
@@ -7029,6 +8292,21 @@ type RequeueForContactParams struct {
 // Those of one client that stopped, once somebody has said who it is there.
 func (q *Queries) RequeueForContact(ctx context.Context, arg RequeueForContactParams) error {
 	_, err := q.db.Exec(ctx, requeueForContact, arg.BookID, arg.ClientID, arg.NextAt)
+	return err
+}
+
+const restoreMeeting = `-- name: RestoreMeeting :exec
+DELETE FROM meetings WHERE user_id = $1 AND series = $2 AND meeting = $3 AND entry_id IS NULL
+`
+
+type RestoreMeetingParams struct {
+	UserID  int64
+	Series  []byte
+	Meeting []byte
+}
+
+func (q *Queries) RestoreMeeting(ctx context.Context, arg RestoreMeetingParams) error {
+	_, err := q.db.Exec(ctx, restoreMeeting, arg.UserID, arg.Series, arg.Meeting)
 	return err
 }
 
@@ -7541,6 +8819,27 @@ func (q *Queries) ShareStripeSettings(ctx context.Context) (StripeSetting, error
 	return i, err
 }
 
+const shareTimeSettings = `-- name: ShareTimeSettings :one
+SELECT only_row, approval, approval_from, week_minutes, nudges, nudges_from, nudges_skip, timers, calendars FROM time_settings FOR SHARE
+`
+
+func (q *Queries) ShareTimeSettings(ctx context.Context) (TimeSetting, error) {
+	row := q.db.QueryRow(ctx, shareTimeSettings)
+	var i TimeSetting
+	err := row.Scan(
+		&i.OnlyRow,
+		&i.Approval,
+		&i.ApprovalFrom,
+		&i.WeekMinutes,
+		&i.Nudges,
+		&i.NudgesFrom,
+		&i.NudgesSkip,
+		&i.Timers,
+		&i.Calendars,
+	)
+	return i, err
+}
+
 const signOutEverywhere = `-- name: SignOutEverywhere :exec
 UPDATE users SET session_version = session_version + 1 WHERE id = $1
 `
@@ -7550,8 +8849,37 @@ func (q *Queries) SignOutEverywhere(ctx context.Context, id int64) error {
 	return err
 }
 
+const startTimer = `-- name: StartTimer :execrows
+INSERT INTO timers (user_id, started_at, started_on, project_id, description, billable) VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT DO NOTHING
+`
+
+type StartTimerParams struct {
+	UserID      int64
+	StartedAt   time.Time
+	StartedOn   time.Time
+	ProjectID   *int64
+	Description string
+	Billable    bool
+}
+
+func (q *Queries) StartTimer(ctx context.Context, arg StartTimerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startTimer,
+		arg.UserID,
+		arg.StartedAt,
+		arg.StartedOn,
+		arg.ProjectID,
+		arg.Description,
+		arg.Billable,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const stopEmails = `-- name: StopEmails :exec
-UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'forgot', 'portal-forgot') THEN 'cancelled' ELSE 'failed' END,
+UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'forgot', 'portal-forgot', 'nudge', 'week-returned') THEN 'cancelled' ELSE 'failed' END,
     problem = $1, secret = NULL
 WHERE status = 'waiting'
 `
@@ -8196,6 +9524,62 @@ func (q *Queries) UpdateTime(ctx context.Context, arg UpdateTimeParams) error {
 		arg.Description,
 	)
 	return err
+}
+
+const updateTimeSettings = `-- name: UpdateTimeSettings :exec
+UPDATE time_settings SET approval = $1, approval_from = $2, week_minutes = $3, nudges = $4, nudges_from = $5,
+    nudges_skip = $6, timers = $7, calendars = $8
+`
+
+type UpdateTimeSettingsParams struct {
+	Approval     string
+	ApprovalFrom time.Time
+	WeekMinutes  *int32
+	Nudges       bool
+	NudgesFrom   time.Time
+	NudgesSkip   *time.Time
+	Timers       bool
+	Calendars    bool
+}
+
+func (q *Queries) UpdateTimeSettings(ctx context.Context, arg UpdateTimeSettingsParams) error {
+	_, err := q.db.Exec(ctx, updateTimeSettings,
+		arg.Approval,
+		arg.ApprovalFrom,
+		arg.WeekMinutes,
+		arg.Nudges,
+		arg.NudgesFrom,
+		arg.NudgesSkip,
+		arg.Timers,
+		arg.Calendars,
+	)
+	return err
+}
+
+const updateTimer = `-- name: UpdateTimer :execrows
+UPDATE timers SET project_id = $3, description = $4, billable = $5 WHERE user_id = $1 AND id = $2
+`
+
+type UpdateTimerParams struct {
+	UserID      int64
+	ID          int64
+	ProjectID   *int64
+	Description string
+	Billable    bool
+}
+
+func (q *Queries) UpdateTimer(ctx context.Context, arg UpdateTimerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateTimer,
+		arg.UserID,
+		arg.ID,
+		arg.ProjectID,
+		arg.Description,
+		arg.Billable,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateUserAccess = `-- name: UpdateUserAccess :exec

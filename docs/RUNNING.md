@@ -32,7 +32,7 @@ Then run `docker compose up -d --wait` again.
 | In `.env` | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. It is fixed the first time the database starts. |
-| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email, online payment, Xero, QuickBooks and webhooks. If it is lost or changed, they all have to be set up again. |
+| `HOURSETTLE_SECRET_KEY` | Encrypts the secrets behind authenticator codes, OpenID Connect, email, online payment, people's calendars, Xero, QuickBooks and webhooks. If it is lost or changed, they all have to be set up again. |
 | `HOURSETTLE_URL` | The address people open. Passkeys and SSO work only there, and passkeys need a name, not a number. Links in email lead there. |
 | `HOURSETTLE_EMAIL` | `off` stops all email, whatever is set inside Hoursettle. |
 | `HOURSETTLE_CONNECTIONS` | `off` stops webhooks, Xero, QuickBooks and Stripe, whatever is set inside Hoursettle. |
@@ -66,6 +66,10 @@ Optional. Clients pay an invoice from the client portal, on a page that your own
 To try it first, do the same in Stripe's test mode. A test key only tries the connection, and clients see nothing. The webhook has a different signing secret in live mode.
 
 You choose the ways to pay in Stripe's own settings, and make refunds there. After refunding an invoice, mark it as unpaid in Hoursettle, and void it if it is no longer owed.
+
+## Calendars
+
+If you turn on calendar suggestions, the server fetches each person's calendar from Google, Microsoft or wherever it is. It needs `HOURSETTLE_SECRET_KEY`, and has to reach public addresses over HTTPS (port 443) directly, as it does not use a proxy. It refuses addresses on private networks.
 
 ## Connect Xero or QuickBooks
 

@@ -50,7 +50,7 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/invoices/{id}` | One invoice, with its lines and what it is for |
 | `PUT /v1/invoices/{id}/status` | Marks it: `{"status": "paid"}`, `issued` for not paid, or `void`. If it is that already, nothing happens. |
 
-Time logged with a key follows the same rules as time a person logs. Members have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`.
+Time logged with a key follows the same rules as time a person logs. Members have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`. If a company approves weeks, time that changes in an approved week sends it back for approval, as it does when the person changes it.
 
 ### Replies
 

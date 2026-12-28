@@ -99,8 +99,15 @@ func TestSCIM(t *testing.T) {
 	patch("/Users/"+maya, `{"op":"Replace","path":"name.givenName","value":"May"}`, 200)
 	w.expect("given name alone", at(d.call("GET", "/Users/"+maya, "", 200), "displayName"), "May Lind")
 	patch("/Users/"+maya, `{"op":"Replace","path":"active","value":"perhaps"}`, 400)
+	if _, err := w.pool.Exec(t.Context(), "INSERT INTO calendars (user_id, address, site) VALUES ($1, 'x', 'calendar.example')", maya); err != nil {
+		t.Fatal(err)
+	}
 	w.expect("off", at(patch("/Users/"+maya, `{"op":"Replace","path":"active","value":"False"}`, 200), "active"), false)
 	browser.call("GET", "/api/projects", nil, 401)
+	var calendars int
+	if err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM calendars").Scan(&calendars); err != nil || calendars != 0 {
+		t.Errorf("%d calendars left, %v", calendars, err)
+	}
 	w.expect("back on", at(patch("/Users/"+maya, `{"op":"replace","value":{"active":true}}`, 200), "active"), true)
 
 	// A link sent to an old address is no way in once the address has changed.

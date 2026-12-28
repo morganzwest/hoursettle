@@ -41,6 +41,7 @@ type world struct {
 	server *httptest.Server
 	routes chi.Routes
 	stripe *fakestripe.Server
+	site   http.HandlerFunc // where calendars are
 }
 
 func newWorld(t *testing.T, today string) *world {
@@ -56,7 +57,7 @@ func newWorldWith(t *testing.T, today string, change func(*app.Options)) *world 
 	log := slog.New(slog.NewTextHandler(t.Output(), nil)) // shown when a test fails
 	w.pool = testdb.New(t)
 	w.stripe = fakestripe.New(func() time.Time { return w.now })
-	options := app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log, Stripe: w.stripe}
+	options := app.Options{URL: address, SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return w.now }, Log: log, Calendars: calendarSite{w}, Stripe: w.stripe}
 	change(&options)
 	a, err := app.New(w.pool, options)
 	if err != nil {

@@ -147,6 +147,12 @@ export function weekRange(from: string): string {
   return `${dayMonth(from)} to ${dayMonth(to)}`
 }
 
+/** The same, where there is little room. */
+export function shortWeekRange(from: string): string {
+  const to = addDays(from, 6)
+  return `${from.slice(0, 7) === to.slice(0, 7) ? dayNumber(from) : shortDate(from)} to ${shortDate(to)}`
+}
+
 export const invoiceNumber = (n: number) => String(n).padStart(4, '0')
 
 /** Basis points as 20% or 12.5%. */

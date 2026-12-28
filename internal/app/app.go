@@ -51,6 +51,7 @@ type App struct {
 	drawing chan struct{} // holds one for each PDF being downloaded
 	logo    cachedLogo
 
+	calendars      *calendarReader
 	connectionsOff bool
 	connecting     *connecting
 	webhooks       *http.Client
@@ -70,8 +71,11 @@ type Options struct {
 	SecretKey string
 	// EmailOff stops all email, whatever the settings say.
 	EmailOff bool
-	Now      func() time.Time // time.Now if nil
-	Log      *slog.Logger     // discarded if nil
+	// Calendars fetches people's calendars, in tests. If nil, it is a client
+	// that only reaches public addresses.
+	Calendars http.RoundTripper
+	Now       func() time.Time // time.Now if nil
+	Log       *slog.Logger     // discarded if nil
 
 	// ConnectionsOff stops webhooks, accounting and Stripe, whatever the
 	// settings say.
@@ -120,7 +124,8 @@ func New(pool *pgxpool.Pool, o Options) (*App, error) {
 		pool: pool, q: store.New(pool), now: o.Now, log: o.Log, url: u.String(), vault: v, passkeys: keys,
 		http: &http.Client{Timeout: 10 * time.Second}, emailOff: o.EmailOff, woken: make(chan struct{}, 1), asked: make(chan struct{}, 1),
 		paying: make(chan struct{}, 1), stripeHTTP: stripe, pretend: o.Stripe != nil,
-		drawing: make(chan struct{}, 2), connectionsOff: o.ConnectionsOff, connecting: newConnecting(),
+		calendars: newCalendarReader(o.Calendars),
+		drawing:   make(chan struct{}, 2), connectionsOff: o.ConnectionsOff, connecting: newConnecting(),
 		webhooks: webhooks, anyAddress: o.Webhooks != nil, booksAt: o.BooksAt, importing: make(chan struct{}, 2),
 	}, nil
 }
