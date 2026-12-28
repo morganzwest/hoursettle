@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { DialogFooter } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useAction, useLoad, useWatching } from '../api'
+import { api, keepFocus, useAction, useLoad, useWatching } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -83,6 +83,7 @@ const sendInvite = (send: boolean) =>
 const cancelInvite = async (id: number) => {
   if (await run(() => api.delete(`/invites/${id}`))) toast.success('Invite cancelled')
   await reload()
+  keepFocus()
 }
 </script>
 
@@ -150,7 +151,7 @@ const cancelInvite = async (id: number) => {
         <ul class="divide-y">
           <li v-for="i in data.invites" :key="i.id" class="flex items-center justify-between gap-3 py-1.5 first:pt-0 last:pb-0">
             <div class="min-w-0">
-              <p class="truncate font-medium">{{ i.email }}</p>
+              <p class="font-medium wrap-anywhere">{{ i.email }}</p>
               <p class="text-xs text-muted-foreground">{{ roleNames[i.role] }}{{ i.team ? `, ${i.team}` : '' }}. Link works until {{ shortDate(i.expiresAt.slice(0, 10)) }}</p>
               <p v-if="i.emailStatus === 'failed'" class="text-xs text-destructive">Not emailed. {{ i.emailProblem }} Invite them again, or make a link.</p>
               <p v-else-if="i.emailStatus === 'waiting'" class="text-xs text-muted-foreground">Waiting to be emailed. {{ i.emailProblem }}</p>
@@ -171,10 +172,10 @@ const cancelInvite = async (id: number) => {
       </FormField>
       <ErrorNote :message="inviteAction.error.value" />
       <DialogFooter v-if="session?.email">
-        <Button type="button" variant="outline" :disabled="inviteAction.busy.value || !invite.email" @click="sendInvite(false)">Make a link instead</Button>
-        <Button :disabled="inviteAction.busy.value">Send invite</Button>
+        <Button type="button" variant="outline" :aria-disabled="inviteAction.busy.value" :disabled="!invite.email" @click="sendInvite(false)">Make a link instead</Button>
+        <Button :aria-disabled="inviteAction.busy.value">Send invite</Button>
       </DialogFooter>
-      <Button v-else class="w-full" :disabled="inviteAction.busy.value">Create invite link</Button>
+      <Button v-else class="w-full" :aria-disabled="inviteAction.busy.value">Create invite link</Button>
     </form>
   </AppDialog>
   <AppDialog v-model:open="link.open" :title="link.title" description="Send this to them privately. It works once, and is not shown again.">

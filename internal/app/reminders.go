@@ -28,9 +28,10 @@ type Reminder struct {
 	On    *billing.Date `json:"on,omitempty"`
 	To    []string      `json:"to,omitempty"`
 
-	day int32
-	due billing.Date
-	row store.ListRemindableRow
+	day  int32
+	due  billing.Date
+	last []string // whoever the invoice was last emailed to
+	row  store.ListRemindableRow
 }
 
 // Reminders go out in office hours, so that nobody is chased on a Sunday night.
@@ -68,14 +69,14 @@ func (a *App) nextReminderDay() billing.Date {
 // planReminder works out what an invoice gets next. If several reminders are
 // due it is the latest one, and those that fell due before they were switched
 // on, or while they were paused, are left out.
-func planReminder(r store.ListRemindableRow, days []int32, start *time.Time, next billing.Date) Reminder {
-	out := Reminder{State: reminderDone, due: billing.DateOf(*r.DueOn), row: r}
+func planReminder(r store.ListRemindableRow, last []string, days []int32, start *time.Time, next billing.Date) Reminder {
+	out := Reminder{State: reminderDone, due: billing.DateOf(*r.DueOn), last: last, row: r}
 	from := billing.DateOf(r.Starts)
 	if start != nil && billing.DateOf(*start).After(from) {
 		from = billing.DateOf(*start)
 	}
-	if last := billing.DateOf(r.LastSent); !last.Before(next) {
-		next = workday(last.AddDays(1))
+	if day := billing.DateOf(r.LastSent); !day.Before(next) {
+		next = workday(day.AddDays(1))
 	}
 	for _, d := range days {
 		due := out.due.AddDays(int(d))
@@ -99,7 +100,7 @@ func planReminder(r store.ListRemindableRow, days []int32, start *time.Time, nex
 	case out.On == nil:
 	default:
 		out.State = reminderNext
-		if out.To = invoiceAddresses(r.SentTo, r.InvoiceEmail, r.ContactEmail); len(out.To) == 0 {
+		if out.To = invoiceAddresses(last, r.InvoiceEmail, r.ContactEmail); len(out.To) == 0 {
 			out.State = reminderNowhere
 		}
 	}
@@ -120,16 +121,69 @@ func invoiceAddresses(last []string, invoices, contact string) []string {
 	return []string{}
 }
 
+// lastReached returns the clients' addresses that an invoice was last emailed
+// to. If that was to make up for a sending that missed somebody, whoever that
+// one did reach still counts. The emails are of one invoice, newest first.
+func lastReached(emails []store.ListSendingsRow) []string {
+	out := []string{}
+	missed := false // whether a reminder since then did not reach everybody
+	failed := map[string]bool{}
+	for i := 0; i < len(emails); {
+		// All of one sending have the same time.
+		at, kind := emails[i].CreatedAt, emails[i].Kind
+		incomplete, reached := missed, []string{}
+		failures := []string{}
+		for ; i < len(emails) && emails[i].CreatedAt.Equal(at) && emails[i].Kind == kind; i++ {
+			address := strings.ToLower(emails[i].Recipient)
+			if emails[i].Status == "failed" {
+				failures = append(failures, address)
+			} else if emails[i].Status == "sent" && !emails[i].Ours && (len(out) == 0 || !failed[address]) {
+				reached = append(reached, emails[i].Recipient)
+			}
+		}
+		for _, address := range failures {
+			failed[address] = true
+		}
+		if kind == mailReminder {
+			missed = missed || len(failures) > 0
+			continue
+		}
+		missed = false
+		// Somebody it was still waiting to go to was sent it again.
+		moved := slices.ContainsFunc(emails, func(e store.ListSendingsRow) bool {
+			return e.Kind == mailInvoice && e.CreatedAt.After(at) && !e.FirstAt.After(at)
+		})
+		if len(out) > 0 && len(reached) > 0 && !incomplete && !moved && len(failures) == 0 {
+			break
+		}
+		for _, r := range slices.Backward(reached) {
+			if !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, r) }) {
+				out = slices.Insert(out, 0, r)
+			}
+		}
+	}
+	return out
+}
+
 // reminders plans the next reminder for one unpaid invoice, or all of them.
 func (a *App) reminders(ctx context.Context, s store.EmailSetting, invoice *int64) ([]Reminder, error) {
+	sent, err := a.q.ListSendings(ctx, invoice)
+	if err != nil {
+		return nil, err
+	}
+	of := map[int64][]store.ListSendingsRow{}
+	for _, e := range sent {
+		of[*e.InvoiceID] = append(of[*e.InvoiceID], e)
+	}
 	rows, err := a.q.ListRemindable(ctx, invoice)
 	out := []Reminder{}
 	for _, r := range rows {
+		last := lastReached(of[r.ID])
 		if !s.Enabled || !s.Reminders || a.canSend() != nil {
-			out = append(out, Reminder{State: reminderOff, due: billing.DateOf(*r.DueOn), row: r})
+			out = append(out, Reminder{State: reminderOff, due: billing.DateOf(*r.DueOn), last: last, row: r})
 			continue
 		}
-		out = append(out, planReminder(r, s.ReminderDays, s.RemindersFrom, a.nextReminderDay()))
+		out = append(out, planReminder(r, last, s.ReminderDays, s.RemindersFrom, a.nextReminderDay()))
 	}
 	return out, err
 }
@@ -314,7 +368,7 @@ func (a *App) InvoiceEmails(ctx context.Context, id int64) (InvoiceEmails, error
 			return out, err
 		}
 		if len(plans) > 0 {
-			last = plans[0].row.SentTo
+			last = plans[0].last
 			if plans[0].State != reminderOff {
 				out.Reminder = &plans[0]
 			}
@@ -340,19 +394,23 @@ func (a *App) InvoiceEmails(ctx context.Context, id int64) (InvoiceEmails, error
 	return out, nil
 }
 
-// lastFailed returns the addresses that the latest sending did not reach. The
+// lastFailed returns the addresses that the latest sending did not reach. A
+// reminder that arrived does not make up for an invoice that did not. The
 // emails are newest first, and all of one sending have the same time.
 func lastFailed(emails []store.Email) []string {
 	var out []string
-	var latest *time.Time
+	var latest, last *store.Email
 	for _, e := range emails {
 		if e.IsCopy {
 			continue
 		}
 		if latest == nil {
-			latest = &e.CreatedAt
+			latest = &e
+		} else if !e.CreatedAt.Equal(last.CreatedAt) && (len(out) > 0 || last.Kind == mailInvoice) {
+			break
 		}
-		if e.CreatedAt.Equal(*latest) && e.Status == "failed" {
+		last = &e
+		if e.Status == "failed" && (e.Kind == mailInvoice || e.CreatedAt.Equal(latest.CreatedAt)) {
 			out = append(out, e.Recipient)
 		}
 	}
@@ -434,6 +492,9 @@ func (a *App) EmailStatus(ctx context.Context) (EmailStatus, error) {
 		out.Failed = append(out.Failed, FailedInvoice{f.ID, *f.Number})
 	}
 	s, on, err := a.mailSettings(ctx, a.q)
+	if err == nil && s.Enabled && !on {
+		out.Problem = a.canSend().Error()
+	}
 	if err != nil || !on {
 		return out, err
 	}

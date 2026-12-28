@@ -95,14 +95,14 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
   <ErrorNote :message="error" />
   <template v-if="c">
     <Tabs v-model="tab">
-      <div class="mb-1 flex max-w-full flex-wrap items-center justify-between gap-x-6 gap-y-2 overflow-x-auto">
-        <TabsList>
+      <div class="mb-1 flex max-w-full flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <div class="max-w-full overflow-x-auto"><TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="retainers">Retainers {{ retainers.length }}</TabsTrigger>
           <TabsTrigger value="projects">Projects {{ c.projectList.length }}</TabsTrigger>
           <TabsTrigger v-if="c.invoices" value="invoices">Invoices {{ c.invoices.length }}</TabsTrigger>
           <TabsTrigger v-if="billing" value="portal">Portal</TabsTrigger>
-        </TabsList>
+        </TabsList></div>
         <p class="text-sm text-muted-foreground">{{ details }}</p>
       </div>
 

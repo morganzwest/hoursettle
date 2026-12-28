@@ -144,9 +144,9 @@ const status = (c: Contact) => (c.emailStatus === 'failed' ? `Not emailed. ${c.e
       <TextField v-model="person.email" label="Email" type="email" required />
       <ErrorNote :message="inviteAction.error.value" />
       <DialogFooter>
-        <Button v-if="canSend" type="button" variant="outline" :disabled="inviteAction.busy.value || !person.name || !person.email" @click="invite(false)">Make a link instead</Button>
+        <Button v-if="canSend" type="button" variant="outline" :aria-disabled="inviteAction.busy.value" :disabled="!person.name || !person.email" @click="invite(false)">Make a link instead</Button>
         <Button v-else type="button" variant="outline" @click="inviting = false">Cancel</Button>
-        <Button :disabled="inviteAction.busy.value">{{ canSend ? 'Send invite' : 'Create link' }}</Button>
+        <Button :aria-disabled="inviteAction.busy.value">{{ canSend ? 'Send invite' : 'Create link' }}</Button>
       </DialogFooter>
     </form>
   </AppDialog>

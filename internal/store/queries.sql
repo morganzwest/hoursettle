@@ -720,16 +720,19 @@ UPDATE email_settings SET enabled = $1, host = $2, port = $3, security = $4, use
 UPDATE email_settings SET problem = $1, retry_at = $2
 WHERE host = $3 AND port = $4 AND security = $5 AND username = $6 AND password IS NOT DISTINCT FROM $7;
 
--- While nothing can be sent, the day that reminders start keeps moving, so
--- that those due meanwhile are left out.
--- name: DelayReminders :exec
-UPDATE email_settings SET reminders_from = $1 WHERE enabled AND reminders AND (reminders_from IS NULL OR reminders_from < $1);
+-- The server was started without email, though it is turned on.
+-- name: HoldEmail :execrows
+UPDATE email_settings SET held = true WHERE enabled AND NOT held;
+
+-- Reminders that fell due meanwhile are left out.
+-- name: ReleaseEmail :exec
+UPDATE email_settings SET held = false, reminders_from = $1 WHERE held;
 
 -- Sending the same again before it has gone replaces what it says. If it is
 -- going out right now, raising "attempts" has it go again with the new words.
 -- name: AddEmail :exec
-INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+INSERT INTO emails (kind, recipient, is_copy, invoice_id, reminder_day, note, secret, link_hash, next_at, created_at, first_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9)
 ON CONFLICT (invoice_id, kind, lower(recipient)) WHERE status = 'waiting' AND invoice_id IS NOT NULL
 DO UPDATE SET note = excluded.note, created_at = excluded.created_at, is_copy = emails.is_copy AND excluded.is_copy,
     attempts = emails.attempts + (emails.note <> excluded.note)::integer,
@@ -760,6 +763,11 @@ WHERE id = (
     ORDER BY e.invoice_id IS NOT NULL, e.next_at, e.id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) RETURNING *;
 
+-- Whether a message is still the one that was claimed: not cancelled, nor
+-- given other words.
+-- name: EmailStands :one
+SELECT EXISTS (SELECT 1 FROM emails WHERE id = $1 AND attempts = $2 AND status = 'waiting');
+
 -- What was sent was sent, even if it was cancelled meanwhile.
 -- name: FinishEmail :exec
 UPDATE emails SET status = sqlc.arg(status), problem = $3, sent_at = $4, secret = NULL
@@ -786,7 +794,7 @@ WHERE status = 'waiting' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id =
 -- When email is turned off. Whoever sent something is told that it never went.
 -- name: StopEmails :exec
 UPDATE emails SET status = CASE WHEN kind IN ('reminder', 'forgot', 'portal-forgot') THEN 'cancelled' ELSE 'failed' END,
-    problem = 'Email was turned off before it went.', secret = NULL
+    problem = $1, secret = NULL
 WHERE status = 'waiting';
 
 -- name: CancelClientReminders :exec
@@ -815,36 +823,31 @@ SELECT * FROM emails WHERE invoice_id = $1 AND status <> 'cancelled' ORDER BY cr
 -- name: ListSentWith :many
 SELECT recipient FROM emails WHERE invoice_id = $1 AND kind = $2 AND created_at = $3 AND NOT is_copy ORDER BY id;
 
--- Invoices still owed whose latest sending did not reach everybody.
+-- Invoices still owed whose latest sending did not reach everybody. A reminder
+-- does not make up for an invoice that never arrived.
 -- name: ListEmailFailures :many
 SELECT DISTINCT i.id, i.number FROM invoices i JOIN emails e ON e.invoice_id = i.id
 WHERE i.status = 'issued' AND e.status = 'failed' AND NOT e.is_copy
-  AND NOT EXISTS (SELECT 1 FROM emails n WHERE n.invoice_id = i.id AND n.created_at > e.created_at AND n.status IN ('sent', 'waiting') AND NOT n.is_copy)
+  AND NOT EXISTS (SELECT 1 FROM emails n WHERE n.invoice_id = i.id AND n.created_at > e.created_at AND n.status IN ('sent', 'waiting') AND NOT n.is_copy
+      AND (n.kind = 'invoice' OR e.kind = 'reminder'))
 ORDER BY i.number;
 
+-- What was sent about unpaid invoices, newest first. "Ours" are the company's
+-- own people and addresses.
+-- name: ListSendings :many
+SELECT e.id, e.invoice_id, e.kind, e.recipient, e.status, e.created_at, e.first_at,
+    (lower(e.recipient) IN (lower(s.from_address), lower(s.reply_to), lower(s.copy_to))
+        OR EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(e.recipient)))::boolean AS ours
+FROM emails e JOIN invoices i ON i.id = e.invoice_id CROSS JOIN email_settings s
+WHERE i.status = 'issued' AND NOT e.is_copy AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
+ORDER BY e.invoice_id, e.created_at DESC, e.id;
+
 -- Unpaid invoices that could have a reminder, with what decides when.
--- "sent_to" is whoever the invoice was last emailed to, leaving out the
--- company's own people and addresses. If that was to make up for a sending
--- that missed somebody, it is also whoever the one before did reach.
 -- name: ListRemindable :many
-WITH to_clients AS (
-    SELECT e.id, e.invoice_id, e.recipient, e.created_at FROM emails e CROSS JOIN email_settings s
-    WHERE e.kind = 'invoice' AND e.status = 'sent' AND NOT e.is_copy
-      AND lower(e.recipient) NOT IN (lower(s.from_address), lower(s.reply_to), lower(s.copy_to))
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(e.recipient))
-)
 SELECT i.id, i.number, i.client_id, i.buyer_name, i.due_on, c.reminders_paused, i.reminders_stopped,
     coalesce(greatest(i.reminders_from, c.reminders_from), '0001-01-01')::date AS starts, c.invoice_email, c.contact_email,
     coalesce((SELECT max(r.day) FROM invoice_reminders r WHERE r.invoice_id = i.id), -1)::integer AS last_day,
-    coalesce((SELECT max(r.sent_on) FROM invoice_reminders r WHERE r.invoice_id = i.id), '0001-01-01')::date AS last_sent,
-    ARRAY(SELECT min(t.recipient) FROM to_clients t
-        WHERE t.invoice_id = i.id AND NOT EXISTS (
-            SELECT 1 FROM to_clients whole
-            WHERE whole.invoice_id = i.id AND whole.created_at >= t.created_at
-              AND whole.created_at < (SELECT max(l.created_at) FROM to_clients l WHERE l.invoice_id = i.id)
-              AND NOT EXISTS (SELECT 1 FROM emails f WHERE f.invoice_id = i.id AND f.kind = 'invoice' AND f.status = 'failed'
-                  AND NOT f.is_copy AND f.created_at = whole.created_at))
-        GROUP BY lower(t.recipient) ORDER BY min(t.id))::text[] AS sent_to
+    coalesce((SELECT max(r.sent_on) FROM invoice_reminders r WHERE r.invoice_id = i.id), '0001-01-01')::date AS last_sent
 FROM invoices i JOIN clients c ON c.id = i.client_id
 WHERE i.status = 'issued' AND (sqlc.narg(invoice)::bigint IS NULL OR i.id = sqlc.narg(invoice))
   AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.amount_pence <> 0)

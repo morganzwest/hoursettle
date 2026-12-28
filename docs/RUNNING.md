@@ -67,7 +67,7 @@ Run it every day from a scheduler, and keep copies on another computer. Keep a c
 
 This **replaces everything** in Hoursettle with the backup.
 
-**If you use late payment reminders, put `HOURSETTLE_EMAIL=off` in `.env` first.** The backup does not know about payments marked since, or reminders sent since, so clients who have paid could be chased. After restoring, bring payments up to date, then remove the line and run `docker compose up -d` again. Reminders due while it was off are left out, and none goes until the day after. For a copy that you only want to try something on, keep `HOURSETTLE_EMAIL=off`.
+**If Hoursettle sends email, put `HOURSETTLE_EMAIL=off` in `.env` first.** The backup does not know about payments marked or email sent since, so clients who have paid could be chased, and email that was waiting could go twice. After restoring, bring payments up to date, then remove the line and run `docker compose up -d` again. What was waiting is dropped, reminders due while it was off are left out, and none goes until the day after. For a copy that you only want to try something on, keep `HOURSETTLE_EMAIL=off`.
 
 ```sh
 docker compose stop app
