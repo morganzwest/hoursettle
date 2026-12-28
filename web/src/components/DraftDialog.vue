@@ -5,8 +5,8 @@ import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
-import { api, ApiError, useAction } from '../api'
-import { money, parseMoney, parsePercent } from '../format'
+import { api, ApiError, keepFocus, useAction } from '../api'
+import { money, parseMoney, parsePercent, percent } from '../format'
 import { takeOff, type Discount } from '../invoices'
 import type { Invoice } from '../types'
 import AppDialog from './AppDialog.vue'
@@ -58,6 +58,7 @@ const discarding = ref(false)
 const shown = computed({
   get: () => open.value,
   set: (on) => {
+    if (busy.value) return
     if (!on && typed() !== saved) discarding.value = true
     else open.value = on
   },
@@ -76,6 +77,19 @@ async function remove(list: Row[], what: string, i: number) {
   const next = list[Math.min(i, list.length - 1)]
   document.getElementById(next ? `remove-${what}-${next.id}` : `add-${what}`)?.focus()
 }
+
+/** What to put right is out of date once anything is. */
+watch([lines, discounts], () => {
+  if (!wrong.value) return
+  wrong.value = 0
+  error.value = ''
+}, { deep: true })
+/** What somebody else left on the draft, once it has been loaded again. */
+const theirs = computed(() => {
+  const list = props.invoice.lines.filter((l) => l.kind).map((l) => `${l.description} ${l.percentBasisPoints ? percent(l.percentBasisPoints) : money(l.amountPence)}`)
+  if (props.invoice.note) list.push(`the note “${props.invoice.note}”`)
+  return list.join('; ')
+})
 
 const read = (r: Row) => (r.unit === '%' ? parsePercent(r.amount) : parseMoney(r.amount))
 const agreed = computed(() => props.invoice.lines.filter((l) => !l.kind).reduce((n, l) => n + l.amountPence, 0))
@@ -137,6 +151,7 @@ function save() {
       <TextField v-model="form.note" label="Note" hint="The client sees this below the total." multiline rows="3" maxlength="1000" />
       <DialogFooter class="sticky -bottom-4 bg-muted sm:flex-wrap sm:items-center">
         <ErrorNote :message="error" class="max-sm:order-last sm:basis-full" />
+        <p v-if="replacing" class="max-h-24 overflow-y-auto wrap-anywhere max-sm:order-last sm:basis-full">There now: {{ theirs || 'nothing added' }}.</p>
         <p class="mr-auto max-sm:order-last max-sm:mb-1" aria-live="polite">
           <span v-if="unread">The amount of {{ unread }} cannot be read.</span>
           <span v-else-if="result.fit"><span class="font-medium">{{ money(result.left) }}</span>{{ before }}<span v-if="result.left < charges">, after {{ money(charges - result.left) }} off</span></span>
@@ -147,5 +162,5 @@ function save() {
       </DialogFooter>
     </form>
   </AppDialog>
-  <ConfirmDialog v-model:open="discarding" title="Discard your changes?" description="What you typed is not saved." confirm="Discard" destructive :action="async () => { open = false }" />
+  <ConfirmDialog v-model:open="discarding" title="Discard your changes?" description="What you typed is not saved." confirm="Discard" cancel="Keep editing" destructive :action="async () => { open = false; keepFocus() }" />
 </template>

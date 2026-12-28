@@ -448,7 +448,8 @@ func (a *App) markInvoice(ctx context.Context, q *store.Queries, id int64, statu
 		today := a.today().Time()
 		p.PaidOn, summary = &today, "Marked invoice %04d to %s as paid"
 	case Void:
-		summary = "Voided invoice %04d to %s"
+		today := a.today().Time()
+		p.VoidedOn, summary = &today, "Voided invoice %04d to %s"
 	}
 	if err := q.SetInvoiceStatus(ctx, p); err != nil {
 		return err

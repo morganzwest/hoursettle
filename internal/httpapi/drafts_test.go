@@ -707,3 +707,28 @@ func TestVoidedAndForgotten(t *testing.T) {
 	d.call("POST", "/api/invoices/"+id+"/redraft", nil, 200)
 	w.expect("all of it", names(), "")
 }
+
+// Combining can move a charge to an invoice that was made before the one it
+// was on. What counts is the one it was on last.
+func TestTheLastInvoiceIsNotTheNewest(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	d := w.admin().desk(nil)
+	audit, brand := d.fixed("Audit", 100_00), d.fixed("Brand", 200_00)
+	old := d.bill(audit)
+	first := d.bill(brand)
+	d.edit(first, 204, "", off("Goodwill", 50_00))
+	d.issue(first, 204)
+	d.mark(first, "void", 204)
+	again := str(at(d.call("POST", "/api/invoices/"+first+"/redraft", nil, 200), "id"))
+	d.call("PUT", "/api/invoices/"+old+"/options", obj{"inPortal": false}, 204)
+	d.combine(old, 204, again)
+	d.issue(old, 204)
+	d.mark(old, "void", 204)
+	for _, u := range at(d.get("/api/month-end"), "uninvoiced").([]any) {
+		w.expect("leads to", str(at(u, "invoice", "id")), old)
+	}
+	// The first would give the discount a second time.
+	w.expect("first", at(d.invoice(first), "canRedraft"), nil)
+	d.call("POST", "/api/invoices/"+first+"/redraft", nil, 409)
+	w.expect("still hidden", at(d.invoice(d.bill(brand)), "inPortal"), false)
+}

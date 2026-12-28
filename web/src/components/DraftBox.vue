@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { api, useAction } from '../api'
-import { listed, longMonth, money } from '../format'
+import { longMonth, money } from '../format'
 import { partLabel } from '../invoices'
 import type { Invoice, InvoicePart, InvoiceRef } from '../types'
 import CombineDialog from './CombineDialog.vue'
@@ -33,18 +33,21 @@ const stays = computed(() => !!props.invoice.note || props.invoice.lines.some((l
 const taking = ref<InvoicePart>()
 const asking = computed({ get: () => !!taking.value, set: (on) => { if (!on) taking.value = undefined } })
 async function moveOut(part: InvoicePart) {
-  const { invoice } = await api.post<{ invoice: InvoiceRef | null }>(`/invoices/${props.invoice.id}/move-out`, { revision: props.invoice.revision, part: part.id })
+  const { invoice } = await api.post<{ invoice: InvoiceRef | null }>(`/invoices/${props.invoice.id}/move-out`, { revision: props.invoice.revision, part: part.id }).catch((e) => {
+    emit('changed') // so that it can be looked at again
+    throw e
+  })
   if (!invoice) return void (await router.push('/invoices'))
   if (invoice.id !== props.invoice.id) toast.success(`${partLabel(part)} is on a draft of its own${stays.value ? '. Added lines, discounts and the note stayed here' : ''}`, { action: { label: 'Open', onClick: () => router.push(`/invoices/${invoice.id}`) } })
   emit('changed')
 }
-const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${props.invoice.id}/options`, { joins: on }); emit('changed') })
+const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${props.invoice.id}/options`, { joins: on }) }).then(() => emit('changed'))
 </script>
 
 <template>
   <div class="mx-auto mb-3 max-w-3xl space-y-2 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden">
     <p v-if="invoice.problem" class="text-destructive">{{ invoice.problem }} <RouterLink v-if="invoice.parts.some((p) => p.waiting)" to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
-    <p v-if="invoice.unclosed?.length">{{ listed(invoice.unclosed) }} {{ invoice.unclosed.length === 1 ? 'is' : 'are' }} not closed yet. <RouterLink to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
+    <p v-if="invoice.unclosed?.length">{{ invoice.unclosed.join('; ') }} {{ invoice.unclosed.length === 1 ? 'is' : 'are' }} not closed yet. <RouterLink to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
     <div v-if="others.length" class="flex items-center justify-between gap-4">
       <p>{{ invoice.buyerName }} has {{ others.length === 1 ? 'another draft' : `${others.length} other drafts` }}, for {{ money(others.reduce((n, o) => n + o.subtotalPence, 0)) }}{{ before }}.</p>
       <Button variant="outline" size="sm" @click="combining = true">Combine</Button>

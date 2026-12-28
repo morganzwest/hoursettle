@@ -127,7 +127,7 @@ func (a *App) invoicePDF(ctx context.Context, inv Invoice) ([]byte, error) {
 func (inv Invoice) rows() []invoicepdf.Row {
 	var out []invoicepdf.Row
 	var charges billing.Pence
-	charged, headed, discounts := 0, -1, false
+	charged, headed, summed, discounts := 0, -1, false, false
 	for i, l := range inv.Lines {
 		row := invoicepdf.Row{Label: l.label(), Amount: formatPence(l.Amount)}
 		switch l.Kind {
@@ -138,8 +138,9 @@ func (inv Invoice) rows() []invoicepdf.Row {
 				if i+1 < len(inv.Lines) && inv.Lines[i+1].Kind == "" && inv.Lines[i+1].Part == l.Part {
 					heading.Amount = formatPence(part.Amount)
 				}
-				headed, out = l.Part, append(out, heading)
+				headed, summed, out = l.Part, heading.Amount != "", append(out, heading)
 			}
+			row.Muted = row.Indent && summed
 		case LineDiscount:
 			if !discounts && charged > 1 {
 				out = append(out, invoicepdf.Row{Label: "Charges", Amount: formatPence(charges), Bold: true})

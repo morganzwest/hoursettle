@@ -293,7 +293,7 @@ UPDATE invoices SET status = 'issued', number = $2, issued_on = $3, due_on = $4,
 WHERE id = $1;
 
 -- name: SetInvoiceStatus :exec
-UPDATE invoices SET status = $2, paid_on = $3 WHERE id = $1;
+UPDATE invoices SET status = $2, paid_on = $3, voided_on = $4 WHERE id = $1;
 
 -- name: DeleteInvoice :exec
 DELETE FROM invoices WHERE id = $1;
@@ -361,14 +361,16 @@ DELETE FROM invoice_parts WHERE id = $1;
 UPDATE invoice_parts SET live = false WHERE invoice_id = $1;
 
 -- What is on a void invoice and could be drafted again: a month that is still
--- closed as it was then, or a fixed price, and on no other invoice.
+-- closed as it was then, or a fixed price, and on no other invoice since. Parts
+-- are numbered in the order they were drafted. Invoices are not a guide to that,
+-- as a part can move to an older one.
 -- name: ListFreeParts :many
 SELECT p.* FROM invoice_parts p
 WHERE p.invoice_id = $1 AND NOT p.live AND p.drafted_at IS NOT NULL AND NOT p.top_up
   AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
       WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
   AND NOT EXISTS (SELECT 1 FROM invoice_parts o
-      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND (o.live OR o.id > p.id))
 ORDER BY p.position, p.id;
 
 -- The void invoice that a closed month was last on.
@@ -377,25 +379,25 @@ SELECT i.id, i.status, i.number FROM invoice_parts p
 JOIN invoices i ON i.id = p.invoice_id
 JOIN periods x ON x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at
 WHERE p.agreement_id = $1 AND p.month = sqlc.arg(month)::date AND i.status = 'void'
-ORDER BY i.id DESC LIMIT 1;
+ORDER BY p.id DESC LIMIT 1;
 
 -- Every month and fixed price that is on a void invoice and no other, unless
 -- it was opened again since.
 -- name: ListUninvoiced :many
 SELECT DISTINCT ON (p.agreement_id, p.month) p.agreement_id, c.name AS client_name, p.name, p.month, i.id, i.status, i.number
 FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id JOIN clients c ON c.id = i.client_id
-WHERE i.status = 'void' AND i.issued_on > sqlc.arg(after)::date AND p.drafted_at IS NOT NULL AND NOT p.top_up
+WHERE i.status = 'void' AND i.voided_on > sqlc.arg(after)::date AND p.drafted_at IS NOT NULL AND NOT p.top_up
   AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
       WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
   AND NOT EXISTS (SELECT 1 FROM invoice_parts o
       WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
-ORDER BY p.agreement_id, p.month, i.id DESC;
+ORDER BY p.agreement_id, p.month, p.id DESC;
 
 -- Whether a month or a fixed price was last on an invoice that was hidden.
 -- name: WasHidden :one
 SELECT coalesce((SELECT NOT i.in_portal FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
-    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM sqlc.narg(month)::date AND i.status = 'void'
-    ORDER BY i.id DESC LIMIT 1), false)::boolean;
+    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM sqlc.narg(month)::date AND i.status = 'void' AND NOT p.top_up
+    ORDER BY p.id DESC LIMIT 1), false)::boolean;
 
 -- A client's other drafts, or all of them.
 -- name: ListDrafts :many

@@ -58,7 +58,7 @@ const redraft = () => run(async () => {
   const { id, leftOut } = await api.post<InvoiceRef & { leftOut: string[] }>(path + '/redraft')
   await router.push(`/invoices/${id}`)
   keepFocus()
-  if (leftOut.length) toast.warning(`Without ${listed(leftOut)}, reopened or invoiced since`)
+  if (leftOut.length) toast.warning(`Without ${leftOut.join('; ')}, reopened or invoiced since. Check its added lines and discounts.`)
 })
 const mailed = async () => {
   watchAgain()

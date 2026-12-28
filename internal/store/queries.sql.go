@@ -1786,7 +1786,7 @@ func (q *Queries) GetIdentity(ctx context.Context, arg GetIdentityParams) (int64
 }
 
 const getInvoice = `-- name: GetInvoice :one
-SELECT id, client_id, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on, reminders_stopped, reminders_from, note, in_portal, joins, revision FROM invoices WHERE id = $1
+SELECT id, client_id, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on, reminders_stopped, reminders_from, note, in_portal, joins, revision, voided_on FROM invoices WHERE id = $1
 `
 
 func (q *Queries) GetInvoice(ctx context.Context, id int64) (Invoice, error) {
@@ -1818,6 +1818,7 @@ func (q *Queries) GetInvoice(ctx context.Context, id int64) (Invoice, error) {
 		&i.InPortal,
 		&i.Joins,
 		&i.Revision,
+		&i.VoidedOn,
 	)
 	return i, err
 }
@@ -2088,7 +2089,7 @@ SELECT i.id, i.status, i.number FROM invoice_parts p
 JOIN invoices i ON i.id = p.invoice_id
 JOIN periods x ON x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at
 WHERE p.agreement_id = $1 AND p.month = $2::date AND i.status = 'void'
-ORDER BY i.id DESC LIMIT 1
+ORDER BY p.id DESC LIMIT 1
 `
 
 type GetVoidInvoiceParams struct {
@@ -2681,7 +2682,7 @@ func (q *Queries) ListContacts(ctx context.Context, clientID int64) ([]ListConta
 }
 
 const listDrafts = `-- name: ListDrafts :many
-SELECT id, client_id, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on, reminders_stopped, reminders_from, note, in_portal, joins, revision FROM invoices WHERE client_id = $1 AND status = 'draft' AND id <> $2::bigint ORDER BY id
+SELECT id, client_id, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on, reminders_stopped, reminders_from, note, in_portal, joins, revision, voided_on FROM invoices WHERE client_id = $1 AND status = 'draft' AND id <> $2::bigint ORDER BY id
 `
 
 type ListDraftsParams struct {
@@ -2725,6 +2726,7 @@ func (q *Queries) ListDrafts(ctx context.Context, arg ListDraftsParams) ([]Invoi
 			&i.InPortal,
 			&i.Joins,
 			&i.Revision,
+			&i.VoidedOn,
 		); err != nil {
 			return nil, err
 		}
@@ -2910,12 +2912,14 @@ WHERE p.invoice_id = $1 AND NOT p.live AND p.drafted_at IS NOT NULL AND NOT p.to
   AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
       WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
   AND NOT EXISTS (SELECT 1 FROM invoice_parts o
-      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
+      WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND (o.live OR o.id > p.id))
 ORDER BY p.position, p.id
 `
 
 // What is on a void invoice and could be drafted again: a month that is still
-// closed as it was then, or a fixed price, and on no other invoice.
+// closed as it was then, or a fixed price, and on no other invoice since. Parts
+// are numbered in the order they were drafted. Invoices are not a guide to that,
+// as a part can move to an older one.
 func (q *Queries) ListFreeParts(ctx context.Context, invoiceID int64) ([]InvoicePart, error) {
 	rows, err := q.db.Query(ctx, listFreeParts, invoiceID)
 	if err != nil {
@@ -4077,12 +4081,12 @@ func (q *Queries) ListTimeForMonth(ctx context.Context, arg ListTimeForMonthPara
 const listUninvoiced = `-- name: ListUninvoiced :many
 SELECT DISTINCT ON (p.agreement_id, p.month) p.agreement_id, c.name AS client_name, p.name, p.month, i.id, i.status, i.number
 FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id JOIN clients c ON c.id = i.client_id
-WHERE i.status = 'void' AND i.issued_on > $1::date AND p.drafted_at IS NOT NULL AND NOT p.top_up
+WHERE i.status = 'void' AND i.voided_on > $1::date AND p.drafted_at IS NOT NULL AND NOT p.top_up
   AND (p.month IS NULL OR EXISTS (SELECT 1 FROM periods x
       WHERE x.agreement_id = p.agreement_id AND x.month = p.month AND x.closed_at = p.drafted_at))
   AND NOT EXISTS (SELECT 1 FROM invoice_parts o
       WHERE o.agreement_id = p.agreement_id AND o.month IS NOT DISTINCT FROM p.month AND o.live)
-ORDER BY p.agreement_id, p.month, i.id DESC
+ORDER BY p.agreement_id, p.month, p.id DESC
 `
 
 type ListUninvoicedRow struct {
@@ -4279,7 +4283,7 @@ func (q *Queries) LockEmailSettings(ctx context.Context) (EmailSetting, error) {
 }
 
 const lockInvoice = `-- name: LockInvoice :one
-SELECT id, client_id, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on, reminders_stopped, reminders_from, note, in_portal, joins, revision FROM invoices WHERE id = $1 FOR UPDATE
+SELECT id, client_id, status, number, issued_on, due_on, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp, created_at, seller_company_number, seller_tax_number, buyer_reference, paid_on, reminders_stopped, reminders_from, note, in_portal, joins, revision, voided_on FROM invoices WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockInvoice(ctx context.Context, id int64) (Invoice, error) {
@@ -4311,6 +4315,7 @@ func (q *Queries) LockInvoice(ctx context.Context, id int64) (Invoice, error) {
 		&i.InPortal,
 		&i.Joins,
 		&i.Revision,
+		&i.VoidedOn,
 	)
 	return i, err
 }
@@ -4964,17 +4969,23 @@ func (q *Queries) SetInvoiceReminders(ctx context.Context, arg SetInvoiceReminde
 }
 
 const setInvoiceStatus = `-- name: SetInvoiceStatus :exec
-UPDATE invoices SET status = $2, paid_on = $3 WHERE id = $1
+UPDATE invoices SET status = $2, paid_on = $3, voided_on = $4 WHERE id = $1
 `
 
 type SetInvoiceStatusParams struct {
-	ID     int64
-	Status string
-	PaidOn *time.Time
+	ID       int64
+	Status   string
+	PaidOn   *time.Time
+	VoidedOn *time.Time
 }
 
 func (q *Queries) SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusParams) error {
-	_, err := q.db.Exec(ctx, setInvoiceStatus, arg.ID, arg.Status, arg.PaidOn)
+	_, err := q.db.Exec(ctx, setInvoiceStatus,
+		arg.ID,
+		arg.Status,
+		arg.PaidOn,
+		arg.VoidedOn,
+	)
 	return err
 }
 
@@ -5655,8 +5666,8 @@ func (q *Queries) UsedByMonth(ctx context.Context, ids []int64) ([]UsedByMonthRo
 
 const wasHidden = `-- name: WasHidden :one
 SELECT coalesce((SELECT NOT i.in_portal FROM invoice_parts p JOIN invoices i ON i.id = p.invoice_id
-    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM $2::date AND i.status = 'void'
-    ORDER BY i.id DESC LIMIT 1), false)::boolean
+    WHERE p.agreement_id = $1 AND p.month IS NOT DISTINCT FROM $2::date AND i.status = 'void' AND NOT p.top_up
+    ORDER BY p.id DESC LIMIT 1), false)::boolean
 `
 
 type WasHiddenParams struct {

@@ -234,6 +234,7 @@ type Drafted struct {
 	InvoiceRef
 	Joined bool `json:"joined,omitempty"` // it was there already
 	Fixed  bool `json:"fixed,omitempty"`  // and had a percentage discount, which does not cover them
+	Hidden bool `json:"hidden,omitempty"` // from the portal, as the void invoice before it was
 }
 
 // draftCharges puts what an agreement came to on a draft: where its place was
@@ -269,7 +270,7 @@ func (a *App) draftCharges(ctx context.Context, q *store.Queries, l *ledger, m *
 			return nil, err
 		}
 	}
-	out := &Drafted{InvoiceRef: InvoiceRef{Status: Draft}, Joined: draft != nil}
+	out := &Drafted{InvoiceRef: InvoiceRef{Status: Draft}, Joined: draft != nil, Hidden: hidden}
 	if draft != nil {
 		out.ID, out.Fixed = draft.row.ID, draft.hasPercent()
 		if err := fixDiscounts(ctx, q, *draft); err != nil {

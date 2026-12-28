@@ -56,7 +56,7 @@ const owed = computed(() => props.inv.status === 'draft' || props.inv.status ===
   </div>
   <Table>
     <TableBody>
-      <TableRow v-for="(l, i) in rows" :key="i" class="hover:bg-transparent" :class="{ 'font-medium': l.bold, 'text-muted-foreground': l.indent }"><TableCell class="whitespace-normal wrap-anywhere" :class="l.indent ? 'pl-4' : 'pl-0'">{{ l.label }}</TableCell><TableCell class="pr-0 text-right align-top">{{ l.pence === undefined ? '' : money(l.pence) }}</TableCell></TableRow>
+      <TableRow v-for="(l, i) in rows" :key="i" class="hover:bg-transparent" :class="{ 'font-medium': l.bold, 'text-muted-foreground': l.muted }"><TableCell class="whitespace-normal wrap-anywhere" :class="l.indent ? 'pl-4' : 'pl-0'">{{ l.label }}</TableCell><TableCell class="pr-0 text-right align-top">{{ l.pence === undefined ? '' : money(l.pence) }}</TableCell></TableRow>
       <TableRow v-if="inv.taxRateBasisPoints" class="border-t-foreground/40 hover:bg-transparent"><TableCell class="pl-0">Total before {{ inv.taxLabel }}</TableCell><TableCell class="pr-0 text-right">{{ money(inv.subtotalPence) }}</TableCell></TableRow>
       <TableRow v-if="inv.taxRateBasisPoints" class="hover:bg-transparent"><TableCell class="pl-0">{{ inv.taxLabel }} at {{ inv.taxRateBasisPoints / 100 }}%</TableCell><TableCell class="pr-0 text-right">{{ money(inv.taxPence) }}</TableCell></TableRow>
       <TableRow class="border-t-foreground text-base font-semibold hover:bg-transparent"><TableCell class="pl-0">{{ owed ? 'Total due' : 'Total' }}</TableCell><TableCell class="pr-0 text-right">{{ money(inv.totalPence) }}</TableCell></TableRow>

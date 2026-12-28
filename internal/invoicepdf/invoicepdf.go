@@ -24,6 +24,7 @@ type Row struct {
 	Label, Amount string
 	Bold          bool // a heading, or a sum
 	Indent        bool // under the heading before it
+	Muted         bool // counted in the heading before it
 }
 
 // Stands for the number of pages until it is known. Nobody can type it, as
@@ -194,7 +195,7 @@ func (p *page) table(inv Invoice) {
 		if r.Indent {
 			indent = 5
 		}
-		p.text(size, style, r.Indent)
+		p.text(size, style, r.Muted)
 		label := p.clean(r.Label)
 		h := float64(max(1, len(p.SplitText(label, width-amount-indent))))*line + 3.4
 		if r.Bold {
