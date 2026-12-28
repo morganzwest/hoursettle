@@ -80,7 +80,63 @@ func TestPaidInTheAccountsAndOnline(t *testing.T) {
 		o.mark(invoice, "issued", 204)
 		o.expect("that was what to do", o.priya.problems(), []string{})
 		o.expect("owed after all", o.canPay(ana, invoice), true)
+		o.mark(invoice, "paid", 204)
+		o.expect("and that stays so", o.priya.problems(), []string{})
 	})
+}
+
+// A bookkeeper takes a payment out and types it in again.
+func TestPaymentTypedInAgain(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		ana, invoice := o.owed()
+		ana.pay(invoice)
+		session := o.stripe.Last()
+		o.stripe.Pay(session, "ana@example.com", true)
+		o.event(session, "completed")
+		there := func(paid bool) {
+			o.there.Change("0001", func(i *bookstest.Invoice) {
+				if i.Paid = 0; paid {
+					i.Paid = i.Total
+				}
+			})
+			o.later(61 * time.Minute)
+		}
+		there(true)
+		o.stripe.Set(session, obj{"payment_status": "paid"})
+		o.event(session, "async_payment_succeeded")
+		o.dealWith("twice")
+		there(false)
+		o.expect("removed", o.priya.problems(), []string{"removed"})
+		there(true)
+		o.expect("twice again", o.priya.problems(), []string{"twice"})
+		there(false)
+		o.dealWith("removed")
+		there(true)
+		o.expect("and again", o.priya.problems(), []string{"twice"})
+		o.state("paid all along", invoice, "paid sent paid")
+	})
+}
+
+// It was paid by bank while a slow payment was on its way.
+func TestPaidByBankDuringASlowPayment(t *testing.T) {
+	for day, want := range map[string][]string{"2026-04-02": {}, "2026-04-04": {"twice"}, "2026-04-06": {}} {
+		t.Run(day, func(t *testing.T) {
+			eachService(t, "2026-04-02", func(o *office) {
+				ana, invoice := o.owed()
+				ana.pay(invoice)
+				session := o.stripe.Last()
+				o.stripe.Pay(session, "ana@example.com", true)
+				o.event(session, "completed")
+				o.later(4 * 24 * time.Hour)
+				o.stripe.Set(session, obj{"payment_status": "paid"})
+				o.event(session, "async_payment_succeeded")
+				o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid, i.PaidOn = i.Total, day })
+				o.later(61 * time.Minute)
+				o.state("paid", invoice, "paid sent paid")
+				o.expect("to look at", o.priya.problems(), want)
+			})
+		})
+	}
 }
 
 // dealWith deals with the only payment there is to look at.
@@ -126,7 +182,11 @@ func TestRefundedAndThenPaidInTheAccounts(t *testing.T) {
 		o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid = 0 })
 		o.later(61 * time.Minute)
 		o.state("which bounced", invoice, "issued sent unpaid")
-		o.expect("nothing to look at", o.priya.problems(), []string{})
+		o.expect("in case it was never sent back", o.priya.problems(), []string{"unpaid"})
+		ana.pay(invoice)
+		o.stripe.Pay(o.stripe.Last(), "ana@example.com", false)
+		o.event(o.stripe.Last(), "completed")
+		o.expect("no longer, once it is paid", o.priya.problems(), []string{})
 	})
 }
 

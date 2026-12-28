@@ -515,6 +515,9 @@ func (a *App) markInvoice(ctx context.Context, q *store.Queries, inv store.Invoi
 	if err := q.SetInvoiceStatus(ctx, p); err != nil {
 		return err
 	}
+	if err := q.ForgetPaymentsLeft(ctx, &id); err != nil {
+		return err
+	}
 	if status == Void {
 		if err := q.ReleaseParts(ctx, id); err != nil {
 			return err

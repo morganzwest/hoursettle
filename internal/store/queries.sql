@@ -1095,6 +1095,10 @@ WHERE status = 'open' AND (sqlc.narg(invoice)::bigint IS NULL OR invoice_id = sq
 -- name: FlagPaymentsOfVoid :exec
 UPDATE payments SET problem = 'void', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem IN ('', 'part', 'twice', 'removed');
 
+-- These were about how the invoice was marked, which has changed now.
+-- name: ForgetPaymentsLeft :exec
+UPDATE payments SET problem = '', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND problem IN ('removed', 'unpaid');
+
 -- name: UndoPayments :exec
 UPDATE payments SET undone = true WHERE invoice_id = $1 AND status = 'paid';
 
@@ -1107,10 +1111,17 @@ SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id = $1 AND status = 'paid' 
 -- name: FlagPaymentsLeft :exec
 UPDATE payments SET problem = 'removed', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = 'twice';
 
--- Paid online on a page opened after it had been paid in the accounts.
--- name: FlagPaymentsAfter :execrows
+-- One that somebody has said does not count, now that the invoice is unpaid.
+-- name: FlagPaymentsUndone :exec
+UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND undone AND problem = '';
+
+-- The accounts say that it was paid. It was paid twice if theirs was removed
+-- before, or if the day they give cannot be that of the payment online: before
+-- the page was opened, or while the money was on its way.
+-- name: FlagPaymentsTwice :execrows
 UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
-WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = '' AND created_at >= sqlc.arg(after)::timestamptz;
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' OR problem = ''
+    AND (created_at >= sqlc.narg(day_after)::timestamptz OR processing_at < sqlc.narg(day)::timestamptz AND finished_at >= sqlc.narg(day_after)));
 
 -- Whether a payment page would ask for too much. What was paid in accounts
 -- that are no longer connected still counts.
@@ -1124,7 +1135,6 @@ SELECT EXISTS (
 SELECT p.*, i.number, coalesce(i.buyer_name, '') AS buyer_name, coalesce(i.status, '') AS invoice_status FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
   -- One that failed matters until somebody marks the invoice, or tries again.
-  AND (p.problem <> 'removed' OR i.status = 'paid')
   AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (
       SELECT 1 FROM payments n WHERE n.invoice_id = p.invoice_id AND n.created_at > p.created_at AND n.status IN ('processing', 'failed', 'paid')))
 ORDER BY p.created_at;

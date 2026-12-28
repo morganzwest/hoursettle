@@ -8,13 +8,13 @@ import PaymentProblem from './PaymentProblem.vue'
 const props = defineProps<{ invoice: Invoice; payments: Payment[] }>()
 defineEmits<{ changed: [] }>()
 const shown = computed(() => props.payments.filter((p) => ['processing', 'paid', 'failed'].includes(p.status) && !needsLook(p)).slice(0, 3))
-const fits: Record<string, string> = { failed: 'issued', marked: 'paid', removed: 'paid' }
+const fits: Record<string, string> = { failed: 'issued', marked: 'paid' }
 // One that failed no longer matters once the invoice is settled, or somebody tries again.
 const needsLook = (p: Payment) => !!p.problem && !p.dealtWithBy && (!fits[p.problem] || (props.invoice.status === fits[p.problem] && p.id === tried.value?.id))
 const tried = computed(() => props.payments.find((p) => ['processing', 'paid', 'failed'].includes(p.status)))
 const problems = computed(() => props.payments.filter(needsLook))
 /** Paid, and then marked as unpaid by hand. */
-const undone = computed(() => props.invoice.status === 'issued' && props.payments.some((p) => p.status === 'paid' && !p.problem))
+const undone = computed(() => props.invoice.status === 'issued' && props.payments.some((p) => p.undone && !needsLook(p)))
 const said = (p: Payment) => {
   switch (p.status) {
     case 'processing': return `A payment has been on its way since ${exactly(p.at)}.`

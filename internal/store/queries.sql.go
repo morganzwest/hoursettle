@@ -2220,25 +2220,6 @@ func (q *Queries) FlagOldPayments(ctx context.Context, arg FlagOldPaymentsParams
 	return err
 }
 
-const flagPaymentsAfter = `-- name: FlagPaymentsAfter :execrows
-UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
-WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = '' AND created_at >= $2::timestamptz
-`
-
-type FlagPaymentsAfterParams struct {
-	InvoiceID *int64
-	After     time.Time
-}
-
-// Paid online on a page opened after it had been paid in the accounts.
-func (q *Queries) FlagPaymentsAfter(ctx context.Context, arg FlagPaymentsAfterParams) (int64, error) {
-	result, err := q.db.Exec(ctx, flagPaymentsAfter, arg.InvoiceID, arg.After)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const flagPaymentsLeft = `-- name: FlagPaymentsLeft :exec
 UPDATE payments SET problem = 'removed', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND problem = 'twice'
 `
@@ -2260,6 +2241,39 @@ func (q *Queries) FlagPaymentsOfVoid(ctx context.Context, invoiceID *int64) erro
 	return err
 }
 
+const flagPaymentsTwice = `-- name: FlagPaymentsTwice :execrows
+UPDATE payments SET problem = 'twice', dealt_with_at = NULL, dealt_with_by = ''
+WHERE invoice_id = $1 AND status = 'paid' AND NOT undone AND (problem = 'removed' OR problem = ''
+    AND (created_at >= $2::timestamptz OR processing_at < $3::timestamptz AND finished_at >= $2))
+`
+
+type FlagPaymentsTwiceParams struct {
+	InvoiceID *int64
+	DayAfter  *time.Time
+	Day       *time.Time
+}
+
+// The accounts say that it was paid. It was paid twice if theirs was removed
+// before, or if the day they give cannot be that of the payment online: before
+// the page was opened, or while the money was on its way.
+func (q *Queries) FlagPaymentsTwice(ctx context.Context, arg FlagPaymentsTwiceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, flagPaymentsTwice, arg.InvoiceID, arg.DayAfter, arg.Day)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const flagPaymentsUndone = `-- name: FlagPaymentsUndone :exec
+UPDATE payments SET problem = 'unpaid', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND status = 'paid' AND undone AND problem = ''
+`
+
+// One that somebody has said does not count, now that the invoice is unpaid.
+func (q *Queries) FlagPaymentsUndone(ctx context.Context, invoiceID *int64) error {
+	_, err := q.db.Exec(ctx, flagPaymentsUndone, invoiceID)
+	return err
+}
+
 const forgetIgnored = `-- name: ForgetIgnored :exec
 DELETE FROM meetings WHERE entry_id IS NULL AND ($1::bigint IS NULL OR user_id = $1)
 `
@@ -2276,6 +2290,16 @@ UPDATE timesheets SET late = false WHERE late
 
 func (q *Queries) ForgetLateWeeks(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, forgetLateWeeks)
+	return err
+}
+
+const forgetPaymentsLeft = `-- name: ForgetPaymentsLeft :exec
+UPDATE payments SET problem = '', dealt_with_at = NULL, dealt_with_by = '' WHERE invoice_id = $1 AND problem IN ('removed', 'unpaid')
+`
+
+// These were about how the invoice was marked, which has changed now.
+func (q *Queries) ForgetPaymentsLeft(ctx context.Context, invoiceID *int64) error {
+	_, err := q.db.Exec(ctx, forgetPaymentsLeft, invoiceID)
 	return err
 }
 
@@ -5195,7 +5219,6 @@ const listPaymentProblems = `-- name: ListPaymentProblems :many
 SELECT p.id, p.invoice_id, p.session_id, p.status, p.amount_pence, p.opened_by_name, p.opened_by_email, p.created_at, p.expires_at, p.processing_at, p.finished_at, p.next_check_at, p.checks_failed, p.received, p.currency, p.reference, p.payer_email, p.problem, p.dealt_with_at, p.dealt_with_by, p.undone, i.number, coalesce(i.buyer_name, '') AS buyer_name, coalesce(i.status, '') AS invoice_status FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
 WHERE p.problem <> '' AND p.dealt_with_at IS NULL
   -- One that failed matters until somebody marks the invoice, or tries again.
-  AND (p.problem <> 'removed' OR i.status = 'paid')
   AND (p.problem NOT IN ('failed', 'marked') OR i.status = CASE p.problem WHEN 'failed' THEN 'issued' ELSE 'paid' END AND NOT EXISTS (
       SELECT 1 FROM payments n WHERE n.invoice_id = p.invoice_id AND n.created_at > p.created_at AND n.status IN ('processing', 'failed', 'paid')))
 ORDER BY p.created_at

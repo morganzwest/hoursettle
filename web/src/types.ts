@@ -535,11 +535,13 @@ export interface Payment {
   payerEmail: string
   reference: string
   at: string
-  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked' | 'unsure' | 'part' | 'removed'
+  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked' | 'unsure' | 'part' | 'removed' | 'unpaid'
   invoiceId: number | null
   number: number | null
   clientName: string
   dealtWithBy?: string
+  /** Somebody has marked the invoice as unpaid since. */
+  undone: boolean
   /** The client could pay online after this one. */
   canPay: boolean
   invoiceStatus: InvoiceStatus | ''

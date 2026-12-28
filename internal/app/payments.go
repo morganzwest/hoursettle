@@ -49,6 +49,7 @@ const (
 	payMarked   = "marked"   // so did this, after the invoice was marked as paid
 	payPart     = "part"     // money too, for one that is partly paid or void in the accounts
 	payRemoved  = "removed"  // and for one that was paid twice, until the accounts took theirs back
+	payUnpaid   = "unpaid"   // or that they made unpaid, after somebody said that this did not count
 )
 
 const (
@@ -973,6 +974,7 @@ type Payment struct {
 	Number     *int32        `json:"number"`
 	ClientName string        `json:"clientName"`
 	DealtWith  string        `json:"dealtWithBy,omitempty"`
+	Undone     bool          `json:"undone"` // the invoice was marked as unpaid since
 	CanPay     bool          `json:"canPay"` // the client could pay online after this one
 	Invoice    string        `json:"invoiceStatus"`
 }
@@ -1001,7 +1003,7 @@ func (a *App) canStillPay(ctx context.Context, s store.StripeSetting, id *int64)
 func toPayment(p store.Payment) Payment {
 	out := Payment{
 		ID: uuidText(p.ID), Status: p.Status, Amount: billing.Pence(p.AmountPence), Currency: "gbp", OpenedBy: p.OpenedByName, PayerEmail: p.PayerEmail,
-		Reference: p.Reference, At: p.CreatedAt, Problem: p.Problem, InvoiceID: p.InvoiceID, DealtWith: p.DealtWithBy,
+		Reference: p.Reference, At: p.CreatedAt, Problem: p.Problem, InvoiceID: p.InvoiceID, DealtWith: p.DealtWithBy, Undone: p.Undone,
 	}
 	if p.ProcessingAt != nil {
 		out.At = *p.ProcessingAt
