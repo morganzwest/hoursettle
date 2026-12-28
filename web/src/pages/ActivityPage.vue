@@ -17,6 +17,7 @@ const areas: { value: Area | ''; label: string }[] = [
   { value: 'time', label: "Others' time" },
   { value: 'people', label: 'People' },
   { value: 'access', label: 'Signing in' },
+  { value: 'portal', label: 'Client portal' },
   { value: 'company', label: 'Company' },
 ]
 const area = ref<Area | ''>('')

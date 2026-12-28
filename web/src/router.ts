@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { loadPortal } from './portal/session'
 import { can, loadSession, user } from './session'
 import type { Component } from 'vue'
 import type { Scope } from './types'
@@ -8,11 +9,17 @@ declare module 'vue-router' {
     title: string
     /** What someone needs to see it. Without one, it is open without signing in. */
     scope?: Scope
+    /** Part of the client portal, which has a sign-in of its own. */
+    portal?: 'open' | 'signed in'
   }
 }
 
 const page = (path: string, title: string, scope: Scope | undefined, component: () => Promise<unknown>) => ({
   path, component: component as () => Promise<Component>, props: true, meta: { title, scope },
+})
+
+const portalPage = (path: string, title: string, portal: 'open' | 'signed in', component: () => Promise<unknown>) => ({
+  path, component: component as () => Promise<Component>, props: true, meta: { title, portal },
 })
 
 export const router = createRouter({
@@ -30,6 +37,7 @@ export const router = createRouter({
     page('/dashboard', 'Dashboard', 'clients', () => import('./pages/DashboardPage.vue')),
     page('/clients', 'Clients', 'clients', () => import('./pages/ClientsPage.vue')),
     page('/clients/:id', 'Client', 'clients', () => import('./pages/ClientPage.vue')),
+    page('/clients/:id/portal', 'Portal', 'billing', () => import('./pages/ClientPortalPage.vue')),
     page('/teams', 'Teams', 'clients', () => import('./pages/TeamsPage.vue')),
     page('/agreements/:id', 'Agreement', 'clients', () => import('./pages/AgreementPage.vue')),
     page('/invoices/:id', 'Invoice', 'clients', () => import('./pages/InvoicePage.vue')),
@@ -38,14 +46,24 @@ export const router = createRouter({
     page('/reports', 'Reports', 'billing', () => import('./pages/ReportsPage.vue')),
     page('/people', 'People', 'billing', () => import('./pages/PeoplePage.vue')),
     page('/settings', 'Company', 'admin', () => import('./pages/SettingsPage.vue')),
+    page('/client-portal', 'Client portal', 'admin', () => import('./pages/PortalSettingsPage.vue')),
     page('/authentication', 'Authentication', 'admin', () => import('./pages/AuthenticationPage.vue')),
     page('/activity', 'Activity', 'admin', () => import('./pages/ActivityPage.vue')),
+    portalPage('/portal', 'Home', 'signed in', () => import('./portal/PortalHomePage.vue')),
+    portalPage('/portal/invoices/:id', 'Invoice', 'signed in', () => import('./portal/PortalInvoicePage.vue')),
+    portalPage('/portal/login', 'Sign in', 'open', () => import('./portal/PortalLoginPage.vue')),
+    portalPage('/portal/join/:secret', 'Welcome', 'open', () => import('./portal/PortalJoinPage.vue')),
     page('/:rest(.*)*', 'Page not found', 'work', () => import('./pages/MissingPage.vue')),
   ],
 })
 
 // The API enforces access. This only saves people from pages that would refuse them.
 router.beforeEach(async (to) => {
+  if (to.meta.portal) {
+    const { contact } = await loadPortal()
+    if (to.path === '/portal/login') return !contact || '/portal'
+    return !!contact || to.meta.portal === 'open' || { path: '/portal/login', query: to.path === '/portal' ? {} : { next: to.fullPath } }
+  }
   const { needsSetup } = await loadSession()
   if (needsSetup) return to.path === '/setup' || '/setup'
   if (!user.value) {
@@ -59,5 +77,5 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to, from) => {
   // PageHeader then puts in something more exact, if the page has one.
-  if (to.path !== from.path || !document.title) document.title = `${to.meta.title}, Hoursettle`
+  if (!to.meta.portal && (to.path !== from.path || !document.title)) document.title = `${to.meta.title}, Hoursettle`
 })

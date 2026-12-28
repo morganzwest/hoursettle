@@ -36,6 +36,7 @@ type InvoiceLine struct {
 // InvoiceSummary is an invoice as shown in a list.
 type InvoiceSummary struct {
 	InvoiceRef
+	ClientID      int64          `json:"clientId"`
 	ClientName    string         `json:"clientName"`
 	AgreementName string         `json:"agreementName"`
 	Month         *billing.Month `json:"month"`
@@ -193,7 +194,7 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 		subtotal, due := billing.Pence(r.SubtotalPence), datePtr(r.DueOn)
 		tax := billing.Tax(subtotal, int64(rate))
 		s := InvoiceSummary{
-			InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, ClientName: r.BuyerName, AgreementName: r.AgreementName,
+			InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, ClientID: r.ClientID, ClientName: r.BuyerName, AgreementName: r.AgreementName,
 			IssuedOn: datePtr(r.IssuedOn), DueOn: due, PaidOn: datePtr(r.PaidOn), Overdue: a.overdue(r.Status, due),
 			Reference: r.BuyerReference, Subtotal: subtotal, TaxRate: rate, Tax: tax, Total: subtotal + tax,
 		}
@@ -217,8 +218,14 @@ func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 	if reach, err := a.reach(ctx, u); err != nil {
 		return Invoice{}, err
 	} else if !reach.seesMoney(r.ClientID) {
-		return Invoice{}, &Error{NotFound, "That invoice does not exist."}
+		return Invoice{}, errNoInvoice
 	}
+	return a.invoice(ctx, r)
+}
+
+var errNoInvoice = &Error{NotFound, "That invoice does not exist."}
+
+func (a *App) invoice(ctx context.Context, r store.Invoice) (Invoice, error) {
 	due := datePtr(r.DueOn)
 	inv := Invoice{
 		InvoiceRef: InvoiceRef{r.ID, r.Status, r.Number}, AgreementID: r.AgreementID,
@@ -247,7 +254,7 @@ func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 			return inv, err
 		}
 	}
-	lines, err := a.q.ListInvoiceLines(ctx, id)
+	lines, err := a.q.ListInvoiceLines(ctx, r.ID)
 	for _, l := range lines {
 		inv.Lines = append(inv.Lines, InvoiceLine{l.Description, billing.Pence(l.AmountPence)})
 		inv.Subtotal += billing.Pence(l.AmountPence)

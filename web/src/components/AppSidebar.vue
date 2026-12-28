@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  Building2Icon, CalendarCheckIcon, ChartColumnIcon, ChevronsUpDownIcon, ClockIcon, FolderIcon, HistoryIcon, KeyRoundIcon, LayoutDashboardIcon,
+  Building2Icon, CalendarCheckIcon, ChartColumnIcon, ChevronsUpDownIcon, ClockIcon, DoorOpenIcon, FolderIcon, HistoryIcon, KeyRoundIcon, LayoutDashboardIcon,
   LogOutIcon, MonitorIcon, MoonIcon, ReceiptTextIcon, SettingsIcon, SunIcon, UserCogIcon, UsersIcon,
 } from '@lucide/vue'
 import { computed } from 'vue'
@@ -24,7 +24,7 @@ const groups = computed(() =>
       ['Clients', 'clients', [['/dashboard', 'Dashboard', LayoutDashboardIcon], ['/clients', 'Clients', Building2Icon], ['/teams', 'Teams', UsersIcon]]],
       ['Work', 'work', [['/week', 'Time', ClockIcon], ['/projects', 'Projects', FolderIcon]]],
       ['Billing', 'billing', [['/month-end', 'Month end', CalendarCheckIcon], ['/invoices', 'Invoices', ReceiptTextIcon], ['/reports', 'Reports', ChartColumnIcon]]],
-      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin'], ['/activity', 'Activity', HistoryIcon, 'admin']]],
+      ['Admin', 'billing', [['/people', 'People', UserCogIcon], ['/settings', 'Company', SettingsIcon, 'admin'], ['/client-portal', 'Client portal', DoorOpenIcon, 'admin'], ['/authentication', 'Authentication', KeyRoundIcon, 'admin'], ['/activity', 'Activity', HistoryIcon, 'admin']]],
     ] as [string, Scope, [string, string, typeof ClockIcon, Scope?][]][]
   )
     .filter(([, scope]) => can(scope))

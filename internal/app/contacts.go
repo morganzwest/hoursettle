@@ -1,0 +1,227 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/alexedwards/argon2id"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/morganzwest/hoursettle/internal/store"
+)
+
+// Contact is someone at a client who can sign in to the portal. They are not a
+// User, and can reach nothing else.
+type Contact struct {
+	ID           int64      `json:"id"`
+	ClientID     int64      `json:"-"`
+	ClientName   string     `json:"clientName"`
+	Name         string     `json:"name"`
+	Email        string     `json:"email"`
+	Joined       bool       `json:"joined"` // has chosen a password
+	LinkExpires  *time.Time `json:"linkExpiresAt,omitempty"`
+	LastSignIn   *time.Time `json:"lastSignInAt,omitempty"`
+	SessionCount int32      `json:"-"` // raised to sign them out everywhere
+}
+
+func toContact(c store.Contact, client string) Contact {
+	return Contact{
+		ID: c.ID, ClientID: c.ClientID, ClientName: client, Name: c.Name, Email: c.Email, Joined: c.PasswordHash != nil,
+		LinkExpires: c.LinkExpiresAt, LastSignIn: c.LastSignInAt, SessionCount: c.SessionVersion,
+	}
+}
+
+// InviteContact adds someone at a client, and returns the secret for a link
+// that lets them choose a password.
+func (a *App) InviteContact(ctx context.Context, clientID int64, name, email string) (string, error) {
+	if err := text(&name, "their name", 100); err != nil {
+		return "", err
+	}
+	email, err := checkEmail(email)
+	if err != nil {
+		return "", err
+	}
+	secret := rand.Text()
+	expires := a.now().Add(inviteLasts)
+	return secret, a.tx(ctx, func(q *store.Queries) error {
+		client, err := q.GetClient(ctx, clientID)
+		if err != nil {
+			return missing(err, "client")
+		}
+		_, err = q.CreateContact(ctx, store.CreateContactParams{
+			ClientID: clientID, Name: name, Email: email, LinkHash: hashSecret(secret), LinkExpiresAt: &expires,
+		})
+		if err != nil {
+			return taken(err, "Someone with that email already has access to the portal.")
+		}
+		return a.record(ctx, q, AreaPortal, "Invited %s to the portal for %s", email, client.Name)
+	})
+}
+
+// ContactLink returns the secret for a new link that lets a contact choose a
+// password. It replaces any earlier link. Their current password works until
+// then.
+func (a *App) ContactLink(ctx context.Context, id int64) (string, error) {
+	secret := rand.Text()
+	return secret, a.tx(ctx, func(q *store.Queries) error {
+		c, client, err := getContact(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		expires := a.now().Add(inviteLasts)
+		if c.PasswordHash != nil {
+			expires = a.now().Add(resetLasts)
+		}
+		if err := q.SetContactLink(ctx, store.SetContactLinkParams{ID: id, LinkHash: hashSecret(secret), LinkExpiresAt: &expires}); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPortal, "Made a new portal link for %s at %s", c.Name, client.Name)
+	})
+}
+
+// RemoveContact ends a contact's access at once.
+func (a *App) RemoveContact(ctx context.Context, id int64) error {
+	return a.tx(ctx, func(q *store.Queries) error {
+		c, client, err := getContact(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if err := q.DeleteContact(ctx, id); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPortal, "Removed %s from the portal for %s", c.Name, client.Name)
+	})
+}
+
+func getContact(ctx context.Context, q *store.Queries, id int64) (store.Contact, store.Client, error) {
+	c, err := q.GetContact(ctx, id)
+	if err != nil {
+		return c, store.Client{}, missing(err, "contact")
+	}
+	client, err := q.GetClient(ctx, c.ClientID)
+	return c, client, err
+}
+
+var errPortalOff = &Error{Forbidden, "The client portal is not available. Get in touch with the company you work with."}
+
+// Contact returns someone who may use the portal now, or a Forbidden error if
+// it has been turned off for them.
+func (a *App) Contact(ctx context.Context, id int64) (Contact, error) {
+	row, client, err := getContact(ctx, a.q, id)
+	if err != nil {
+		return Contact{}, err
+	}
+	return a.admit(ctx, row, client)
+}
+
+func (a *App) admit(ctx context.Context, row store.Contact, client store.Client) (Contact, error) {
+	p, err := a.portal(ctx, a.q, client)
+	if err == nil && !p.open {
+		err = errPortalOff
+	}
+	return toContact(row, client.Name), err
+}
+
+// PortalLogin checks a contact's email and password.
+func (a *App) PortalLogin(ctx context.Context, email, password string) (Contact, error) {
+	row, err := a.q.GetContactByEmail(ctx, strings.TrimSpace(email))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Contact{}, err
+	}
+	hash := nobody
+	if row.PasswordHash != nil {
+		hash = *row.PasswordHash
+	}
+	match, err := argon2id.ComparePasswordAndHash(password, hash)
+	if err != nil {
+		return Contact{}, err
+	}
+	if !match || row.PasswordHash == nil {
+		return Contact{}, ErrLogin
+	}
+	return a.Contact(ctx, row.ID)
+}
+
+// RecordPortalSignIn notes that a contact has signed in.
+func (a *App) RecordPortalSignIn(ctx context.Context, c Contact) error {
+	return a.tx(ctx, func(q *store.Queries) error {
+		now := a.now()
+		if err := q.ContactSignedIn(ctx, store.ContactSignedInParams{ID: c.ID, LastSignInAt: &now}); err != nil {
+			return err
+		}
+		return a.record(AsContact(ctx, c), q, AreaPortal, "Signed in to the portal")
+	})
+}
+
+// PortalLink looks up a contact's link without using it.
+func (a *App) PortalLink(ctx context.Context, secret string) (Contact, error) {
+	now := a.now()
+	row, err := a.q.GetContactByLink(ctx, store.GetContactByLinkParams{LinkHash: hashSecret(secret), LinkExpiresAt: &now})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Contact{}, errPortalLink
+	} else if err != nil {
+		return Contact{}, err
+	}
+	return a.Contact(ctx, row.ID)
+}
+
+var errPortalLink = &Error{NotFound, "This link has expired or has already been used. Ask the person who sent it for a new one."}
+
+// UsePortalLink sets a contact's password, and signs them out elsewhere.
+func (a *App) UsePortalLink(ctx context.Context, secret, name, password string) (Contact, error) {
+	c, err := a.PortalLink(ctx, secret)
+	if err != nil {
+		return c, err
+	}
+	if err := text(&name, "your name", 100); err != nil {
+		return c, err
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return c, err
+	}
+	err = a.tx(ctx, func(q *store.Queries) error {
+		now := a.now()
+		row, err := q.AcceptContactLink(ctx, store.AcceptContactLinkParams{
+			LinkHash: hashSecret(secret), LinkExpiresAt: &now, PasswordHash: &hash, Name: name,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errPortalLink
+		} else if err != nil {
+			return err
+		}
+		summary := "Accepted an invite to the portal"
+		if c.Joined {
+			summary = "Chose a new portal password from a link"
+		}
+		c = toContact(row, c.ClientName)
+		return a.record(AsContact(ctx, c), q, AreaPortal, "%s", summary)
+	})
+	return c, err
+}
+
+// ChangePortalPassword sets a new password for a contact who knows their
+// current one, and signs them out everywhere else.
+func (a *App) ChangePortalPassword(ctx context.Context, c Contact, current, next string) (Contact, error) {
+	if _, err := a.PortalLogin(ctx, c.Email, current); errors.Is(err, ErrLogin) {
+		return c, invalid("That is not your current password.")
+	} else if err != nil {
+		return c, err
+	}
+	hash, err := hashPassword(next)
+	if err != nil {
+		return c, err
+	}
+	err = a.tx(ctx, func(q *store.Queries) error {
+		row, err := q.SetContactPassword(ctx, store.SetContactPasswordParams{ID: c.ID, PasswordHash: &hash})
+		if err != nil {
+			return missing(err, "contact")
+		}
+		c = toContact(row, c.ClientName)
+		return a.record(AsContact(ctx, c), q, AreaPortal, "Changed their portal password")
+	})
+	return c, err
+}

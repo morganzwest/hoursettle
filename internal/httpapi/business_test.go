@@ -114,12 +114,26 @@ func TestTimeReport(t *testing.T) {
 	report := priya.get(all)
 	w.expect("total", at(report, "totalMinutes"), 165)
 	w.expect("billable", at(report, "billableMinutes"), 150)
-	w.expect("clients", at(report, "clients"), []obj{
-		{"name": "Harbour", "detail": "", "totalMinutes": 150, "billableMinutes": 150},
-		{"name": "", "detail": "", "totalMinutes": 15, "billableMinutes": 0},
-	})
-	w.expect("people", len(at(report, "people").([]any)), 2)
 	client := str(at(priya.get("/api/clients"), 0, "id"))
+	w.expect("clients", at(report, "rows"), []obj{
+		{"key": client, "name": "Harbour", "detail": "", "count": 2, "totalMinutes": 150, "billableMinutes": 150},
+		{"key": "", "name": "", "detail": "", "count": 1, "totalMinutes": 15, "billableMinutes": 0},
+	})
+	nested := priya.get(all + "&group=person&then=project&across=month")
+	w.expect("columns", at(nested, "columns"), []string{"2026-01"})
+	w.expect("Sam's projects", at(nested, "rows", 0, "rows"), []obj{
+		{"key": project, "name": "Website", "detail": "Harbour", "count": 1, "totalMinutes": 90, "billableMinutes": 90, "cells": []int{90}},
+		{"key": internal, "name": "Internal", "detail": "", "count": 1, "totalMinutes": 15, "billableMinutes": 0, "cells": []int{15}},
+	})
+	for _, bad := range []string{"&group=colour", "&group=client&then=client", "&across=year"} {
+		priya.call("GET", all+bad, nil, 422)
+	}
+	w.expect("days", at(priya.get(all+"&group=day"), "rows", 0, "key"), "2026-01-05")
+	w.expect("a gap is not hidden", at(priya.get("/api/reports/time?from=2026-01-04&to=2026-01-31"), "trend", "points", 0), obj{"key": "2026-01-04", "totalMinutes": 0, "billableMinutes": 0})
+	before := at(priya.get("/api/reports/time?from=2026-02-01&to=2026-02-28"), "before")
+	w.expect("the month before", before, obj{"from": "2026-01-01", "to": "2026-01-31", "totalMinutes": 165, "billableMinutes": 150})
+	before = at(priya.get("/api/reports/time?from=2026-01-07&to=2026-01-08"), "before")
+	w.expect("the two days before", before, obj{"from": "2026-01-05", "to": "2026-01-06", "totalMinutes": 150, "billableMinutes": 150})
 	for query, want := range map[string]int{
 		"&user=" + str(sam.id): 105, "&project=" + internal: 15, "&client=" + client: 150, "&billable=false": 15,
 		"&billable=true&user=" + str(tom.id): 60,
@@ -128,12 +142,12 @@ func TestTimeReport(t *testing.T) {
 	}
 	priya.call("GET", all+"&billable=maybe", nil, 400)
 	priya.call("GET", all+"&client=x", nil, 400)
-	priya.call("GET", "/api/reports/time?from=2026-01-01&to=2028-01-01", nil, 422)
+	priya.call("GET", "/api/reports/time?from=2026-01-01&to=2032-01-01", nil, 422)
 
 	rows := priya.download(strings.Replace(all, "time?", "time.csv?", 1) + "&billable=false")
 	w.expect("CSV", rows, [][]string{
-		{"Date", "Person", "Client", "Project", "Description", "Hours", "Billable", "Counts in", "Locked"},
-		{"2026-01-07", "Sam", "", "Internal", `'=HYPERLINK("http://example.com"), "quoted"`, "0.25", "No", "2026-01", "No"},
+		{"Date", "Person", "Client", "Project", "Agreement", "Description", "Hours", "Billable", "Counts in", "Locked"},
+		{"2026-01-07", "Sam", "", "Internal", "", `'=HYPERLINK("http://example.com"), "quoted"`, "0.25", "No", "2026-01", "No"},
 	})
 }
 

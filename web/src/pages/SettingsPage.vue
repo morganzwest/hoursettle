@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { api, useAction, useLoad } from '../api'
 import ErrorNote from '../components/ErrorNote.vue'
+import LogoField from '../components/LogoField.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TextField from '../components/TextField.vue'
 import type { Settings } from '../types'
@@ -39,6 +40,7 @@ const save = async () => {
           <TextField v-model="form.companyName" label="Company name" maxlength="100" required />
           <TextField v-model="form.address" label="Address" multiline maxlength="500" />
           <TextField v-model="form.companyNumber" label="Company number" maxlength="40" />
+          <LogoField />
         </section>
         <section class="space-y-3.5">
           <CardHeader class="px-0"><CardTitle>Invoices</CardTitle></CardHeader>

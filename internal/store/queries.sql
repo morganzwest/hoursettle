@@ -189,16 +189,21 @@ SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id =
 -- Time
 
 -- name: ListTime :many
-SELECT t.*, u.name AS user_name, p.name AS project_name, coalesce(c.name, '') AS client_name,
+SELECT t.*, u.name AS user_name, p.name AS project_name, coalesce(c.name, '') AS client_name, p.client_id,
+    coalesce(a.name, '') AS agreement_name,
     EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in) AS locked
 FROM time_entries t
 JOIN users u ON u.id = t.user_id
 JOIN projects p ON p.id = t.project_id
 LEFT JOIN clients c ON c.id = p.client_id
+LEFT JOIN agreements a ON a.id = t.agreement_id
 WHERE t.worked_on BETWEEN sqlc.arg(from_date) AND sqlc.arg(to_date)
   AND (sqlc.narg(user_id)::bigint IS NULL OR t.user_id = sqlc.narg(user_id))
   AND (sqlc.narg(project_id)::bigint IS NULL OR t.project_id = sqlc.narg(project_id))
   AND (sqlc.narg(client_id)::bigint IS NULL OR p.client_id = sqlc.narg(client_id))
+  AND (sqlc.narg(agreement_id)::bigint IS NULL OR t.agreement_id = sqlc.narg(agreement_id))
+  AND (sqlc.narg(team_id)::bigint IS NULL
+   OR EXISTS (SELECT 1 FROM client_teams ct WHERE ct.client_id = p.client_id AND ct.team_id = sqlc.narg(team_id)))
   AND (sqlc.narg(billable)::boolean IS NULL OR (t.agreement_id IS NOT NULL) = sqlc.narg(billable))
 ORDER BY t.worked_on DESC, t.id DESC;
 
@@ -259,7 +264,7 @@ INSERT INTO invoice_lines (invoice_id, position, description, amount_pence) VALU
 
 -- name: ListInvoices :many
 SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
-    i.buyer_name, i.buyer_reference, a.name AS agreement_name,
+    i.buyer_name, i.buyer_reference, a.name AS agreement_name, i.client_id,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i JOIN agreements a ON a.id = i.agreement_id
 ORDER BY i.number DESC NULLS FIRST, i.id DESC;
@@ -294,7 +299,7 @@ DELETE FROM agreements WHERE id = $1;
 
 -- name: ListClientInvoices :many
 SELECT i.id, i.status, i.number, i.month, i.issued_on, i.due_on, i.paid_on, i.tax_rate_bp, i.tax_label,
-    i.buyer_name, i.buyer_reference, a.name AS agreement_name,
+    i.buyer_name, i.buyer_reference, a.name AS agreement_name, i.client_id,
     coalesce((SELECT sum(l.amount_pence) FROM invoice_lines l WHERE l.invoice_id = i.id), 0)::bigint AS subtotal_pence
 FROM invoices i JOIN agreements a ON a.id = i.agreement_id
 WHERE i.client_id = $1
@@ -537,3 +542,133 @@ SELECT * FROM events
 WHERE (sqlc.narg(before)::bigint IS NULL OR id < sqlc.narg(before))
   AND (sqlc.narg(area)::text IS NULL OR area = sqlc.narg(area))
 ORDER BY id DESC LIMIT sqlc.arg(most);
+
+-- Client portal
+
+-- name: GetLogo :one
+SELECT type, image, version FROM logo;
+
+-- name: LogoVersion :one
+SELECT coalesce((SELECT version FROM logo), '')::text AS version;
+
+-- name: PutLogo :exec
+INSERT INTO logo (type, image, version) VALUES ($1, $2, $3)
+ON CONFLICT (only_row) DO UPDATE SET type = excluded.type, image = excluded.image, version = excluded.version;
+
+-- name: DeleteLogo :execrows
+DELETE FROM logo;
+
+-- name: GetPortalSettings :one
+SELECT * FROM portal_settings;
+
+-- name: LockPortalSettings :one
+SELECT * FROM portal_settings FOR UPDATE;
+
+-- name: UpdatePortalSettings :exec
+UPDATE portal_settings SET enabled = $1, colour = $2, welcome = $3, view = $4;
+
+-- name: GetClientPortal :one
+SELECT * FROM client_portals WHERE client_id = $1;
+
+-- name: PutClientPortal :exec
+INSERT INTO client_portals (client_id, enabled, view) VALUES ($1, $2, $3)
+ON CONFLICT (client_id) DO UPDATE SET enabled = excluded.enabled, view = excluded.view;
+
+-- name: ListPortalClients :many
+SELECT c.id, c.name, coalesce(p.enabled, false)::boolean AS enabled, (p.view IS NOT NULL)::boolean AS custom,
+    (SELECT count(*) FROM contacts x WHERE x.client_id = c.id) AS contacts
+FROM clients c LEFT JOIN client_portals p ON p.client_id = c.id
+WHERE c.active ORDER BY lower(c.name);
+
+-- name: ListContacts :many
+SELECT * FROM contacts WHERE client_id = $1 ORDER BY lower(name), id;
+
+-- name: GetContact :one
+SELECT * FROM contacts WHERE id = $1;
+
+-- name: GetContactByEmail :one
+SELECT * FROM contacts WHERE lower(email) = lower($1);
+
+-- name: CreateContact :one
+INSERT INTO contacts (client_id, name, email, link_hash, link_expires_at) VALUES ($1, $2, $3, $4, $5) RETURNING id;
+
+-- name: SetContactLink :exec
+UPDATE contacts SET link_hash = $2, link_expires_at = $3 WHERE id = $1;
+
+-- name: GetContactByLink :one
+SELECT * FROM contacts WHERE link_hash = $1 AND link_expires_at > $2;
+
+-- name: AcceptContactLink :one
+UPDATE contacts SET password_hash = $3, name = $4, link_hash = NULL, link_expires_at = NULL,
+    session_version = session_version + 1
+WHERE link_hash = $1 AND link_expires_at > $2 RETURNING *;
+
+-- name: SetContactPassword :one
+UPDATE contacts SET password_hash = $2, session_version = session_version + 1 WHERE id = $1 RETURNING *;
+
+-- name: ContactSignedIn :exec
+UPDATE contacts SET last_sign_in_at = $2 WHERE id = $1;
+
+-- name: DeleteContact :exec
+DELETE FROM contacts WHERE id = $1;
+
+-- What a client may see of its time. Work under an agreement is settled once
+-- its month is closed, and any other work once the month is over.
+
+-- name: PortalTime :many
+SELECT t.id, t.worked_on, t.minutes, t.description, t.agreement_id, u.name AS user_name, p.name AS project_name
+FROM time_entries t
+JOIN users u ON u.id = t.user_id
+JOIN projects p ON p.id = t.project_id
+LEFT JOIN agreements a ON a.id = t.agreement_id
+WHERE p.client_id = sqlc.arg(client_id) AND t.counts_in = sqlc.arg(month)
+  AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
+  AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind <> 'fixed'
+      THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+      ELSE t.counts_in < sqlc.arg(this_month)::date END)
+ORDER BY t.worked_on, t.id;
+
+-- name: PortalMonths :many
+SELECT t.counts_in AS month, sum(t.minutes)::bigint AS minutes
+FROM time_entries t
+JOIN projects p ON p.id = t.project_id
+LEFT JOIN agreements a ON a.id = t.agreement_id
+WHERE p.client_id = sqlc.arg(client_id)
+  AND (sqlc.arg(unbilled)::boolean OR t.agreement_id IS NOT NULL)
+  AND (sqlc.arg(open_months)::boolean OR CASE WHEN a.kind <> 'fixed'
+      THEN EXISTS (SELECT 1 FROM periods x WHERE x.agreement_id = t.agreement_id AND x.month = t.counts_in)
+      ELSE t.counts_in < sqlc.arg(this_month)::date END)
+GROUP BY t.counts_in ORDER BY t.counts_in;
+
+-- Reports
+
+-- name: TimeTotals :one
+SELECT coalesce(sum(t.minutes), 0)::bigint AS total,
+    coalesce(sum(t.minutes) FILTER (WHERE t.agreement_id IS NOT NULL), 0)::bigint AS billable
+FROM time_entries t JOIN projects p ON p.id = t.project_id
+WHERE t.worked_on BETWEEN sqlc.arg(from_date) AND sqlc.arg(to_date)
+  AND (sqlc.narg(user_id)::bigint IS NULL OR t.user_id = sqlc.narg(user_id))
+  AND (sqlc.narg(project_id)::bigint IS NULL OR t.project_id = sqlc.narg(project_id))
+  AND (sqlc.narg(client_id)::bigint IS NULL OR p.client_id = sqlc.narg(client_id))
+  AND (sqlc.narg(agreement_id)::bigint IS NULL OR t.agreement_id = sqlc.narg(agreement_id))
+  AND (sqlc.narg(team_id)::bigint IS NULL
+   OR EXISTS (SELECT 1 FROM client_teams ct WHERE ct.client_id = p.client_id AND ct.team_id = sqlc.narg(team_id)))
+  AND (sqlc.narg(billable)::boolean IS NULL OR (t.agreement_id IS NOT NULL) = sqlc.narg(billable));
+
+-- name: ListSettlementsOf :many
+SELECT * FROM settlements WHERE agreement_id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY agreement_id, month;
+
+-- name: ClientsOfTeam :many
+SELECT client_id FROM client_teams WHERE team_id = $1;
+
+-- name: ListSavedReports :many
+SELECT r.*, u.name AS owner FROM saved_reports r JOIN users u ON u.id = r.user_id
+WHERE r.user_id = $1 OR r.shared ORDER BY lower(r.name), r.id;
+
+-- name: SaveReport :one
+INSERT INTO saved_reports (user_id, name, query, shared) VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id, lower(name)) DO UPDATE SET name = excluded.name, query = excluded.query, shared = excluded.shared
+RETURNING id;
+
+-- name: DeleteSavedReport :execrows
+DELETE FROM saved_reports WHERE id = $1 AND (user_id = sqlc.arg(user_id) OR sqlc.arg(any_owner)::boolean);

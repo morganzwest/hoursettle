@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"encoding/csv"
 	"fmt"
 	"net/http"
@@ -28,7 +29,9 @@ func timeFilter(w http.ResponseWriter, r *http.Request) (app.TimeFilter, bool) {
 	if f.From, f.To, ok = dates(w, r); !ok {
 		return f, false
 	}
-	for name, to := range map[string]**int64{"user": &f.UserID, "project": &f.ProjectID, "client": &f.ClientID} {
+	for name, to := range map[string]**int64{
+		"user": &f.UserID, "project": &f.ProjectID, "client": &f.ClientID, "team": &f.TeamID, "agreement": &f.AgreementID,
+	} {
 		if *to, ok = queryNumber(w, r, name); !ok {
 			return f, false
 		}
@@ -45,10 +48,52 @@ func timeFilter(w http.ResponseWriter, r *http.Request) (app.TimeFilter, bool) {
 	return f, true
 }
 
+func layout(r *http.Request) app.Layout {
+	query := r.URL.Query()
+	return app.Layout{Group: cmp.Or(query.Get("group"), app.ByClient), Then: query.Get("then"), Across: query.Get("across")}
+}
+
 func (s *server) timeReport(w http.ResponseWriter, r *http.Request) {
 	if f, ok := timeFilter(w, r); ok {
-		out, err := s.app.ReportTime(r.Context(), currentUser(r), f)
+		out, err := s.app.ReportTime(r.Context(), currentUser(r), f, layout(r))
 		s.reply(w, r, out, err)
+	}
+}
+
+func (s *server) agreementReport(w http.ResponseWriter, r *http.Request) {
+	if f, ok := timeFilter(w, r); ok {
+		out, err := s.app.ReportAgreements(r.Context(), f)
+		s.reply(w, r, out, err)
+	}
+}
+
+func (s *server) invoiceReport(w http.ResponseWriter, r *http.Request) {
+	if f, ok := timeFilter(w, r); ok {
+		out, err := s.app.ReportInvoices(r.Context(), f)
+		s.reply(w, r, out, err)
+	}
+}
+
+func (s *server) savedReports(w http.ResponseWriter, r *http.Request) {
+	out, err := s.app.SavedReports(r.Context(), currentUser(r))
+	s.reply(w, r, out, err)
+}
+
+func (s *server) saveReport(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name   string `json:"name"`
+		Query  string `json:"query"`
+		Shared bool   `json:"shared"`
+	}
+	if read(w, r, &in) {
+		id, err := s.app.SaveReport(r.Context(), currentUser(r), app.SavedReport{Name: in.Name, Query: in.Query, Shared: in.Shared})
+		s.reply(w, r, created{id}, err)
+	}
+}
+
+func (s *server) deleteReport(w http.ResponseWriter, r *http.Request) {
+	if id, ok := id(w, r); ok {
+		s.reply(w, r, nil, s.app.DeleteSavedReport(r.Context(), currentUser(r), id))
 	}
 }
 
@@ -62,10 +107,10 @@ func (s *server) timeCSV(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, nil, err)
 		return
 	}
-	rows := [][]string{{"Date", "Person", "Client", "Project", "Description", "Hours", "Billable", "Counts in", "Locked"}}
+	rows := [][]string{{"Date", "Person", "Client", "Project", "Agreement", "Description", "Hours", "Billable", "Counts in", "Locked"}}
 	for _, e := range entries {
 		rows = append(rows, []string{
-			e.WorkedOn.String(), plain(e.UserName), plain(e.ClientName), plain(e.ProjectName), plain(e.Description),
+			e.WorkedOn.String(), plain(e.UserName), plain(e.ClientName), plain(e.ProjectName), plain(e.Agreement), plain(e.Description),
 			fmt.Sprintf("%.2f", float64(e.Minutes)/60), yesNo(e.Billable), e.CountsIn.String(), yesNo(e.Locked),
 		})
 	}

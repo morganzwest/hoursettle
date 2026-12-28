@@ -254,7 +254,9 @@ type TimeEntry struct {
 	UserName    string          `json:"userName"`
 	ProjectID   int64           `json:"projectId"`
 	ProjectName string          `json:"projectName"`
+	ClientID    *int64          `json:"clientId"`
 	ClientName  string          `json:"clientName"`
+	Agreement   string          `json:"agreementName"`
 	WorkedOn    billing.Date    `json:"workedOn"`
 	CountsIn    billing.Month   `json:"countsIn"`
 	Minutes     billing.Minutes `json:"minutes"`
@@ -265,29 +267,39 @@ type TimeEntry struct {
 
 // TimeFilter chooses which time to list. Nil leaves that part open.
 type TimeFilter struct {
-	From, To  billing.Date
-	UserID    *int64
-	ProjectID *int64
-	ClientID  *int64
-	Billable  *bool
+	From, To    billing.Date
+	UserID      *int64
+	ProjectID   *int64
+	ClientID    *int64
+	AgreementID *int64
+	TeamID      *int64 // clients this team looks after
+	Billable    *bool
+}
+
+func (f TimeFilter) check() error {
+	if f.To.Before(f.From) || f.To.After(f.From.AddDays(5*366)) {
+		return invalid("Choose a range of up to five years.")
+	}
+	return nil
 }
 
 // Time lists entries between two dates, newest first. A manager can ask for
 // one person's or, with nil, everyone's. A member always gets their own.
 func (a *App) Time(ctx context.Context, u User, f TimeFilter) ([]TimeEntry, error) {
-	if f.To.Before(f.From) || f.To.After(f.From.AddDays(366)) {
-		return nil, invalid("Choose a range of up to a year.")
+	if err := f.check(); err != nil {
+		return nil, err
 	}
 	if !u.Can(ScopeBilling) {
 		f.UserID = &u.ID
 	}
 	rows, err := a.q.ListTime(ctx, store.ListTimeParams{
-		FromDate: f.From.Time(), ToDate: f.To.Time(), UserID: f.UserID, ProjectID: f.ProjectID, ClientID: f.ClientID, Billable: f.Billable,
+		FromDate: f.From.Time(), ToDate: f.To.Time(), UserID: f.UserID, ProjectID: f.ProjectID, ClientID: f.ClientID,
+		AgreementID: f.AgreementID, TeamID: f.TeamID, Billable: f.Billable,
 	})
 	out := []TimeEntry{}
 	for _, r := range rows {
 		out = append(out, TimeEntry{
-			r.ID, r.UserID, r.UserName, r.ProjectID, r.ProjectName, r.ClientName, billing.DateOf(r.WorkedOn),
+			r.ID, r.UserID, r.UserName, r.ProjectID, r.ProjectName, r.ClientID, r.ClientName, r.AgreementName, billing.DateOf(r.WorkedOn),
 			monthOf(r.CountsIn), billing.Minutes(r.Minutes), r.Description, r.AgreementID != nil, r.Locked,
 		})
 	}

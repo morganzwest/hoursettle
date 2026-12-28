@@ -97,6 +97,7 @@ const sso = (provider: 'oidc' | 'saml') => location.assign(`/api/sso/${provider}
         </form>
         <p class="text-center text-xs text-muted-foreground">Forgotten your password? Ask an admin for a reset link.</p>
       </template>
+      <p v-if="start.portal" class="text-center text-xs text-muted-foreground">Are you a client? <RouterLink to="/portal/login" class="underline underline-offset-4">Go to the client portal</RouterLink></p>
     </div>
   </AuthLayout>
 </template>

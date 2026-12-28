@@ -74,6 +74,8 @@ func New(c Config) http.Handler {
 		r.Get("/session", s.session)
 		r.Post("/logout", s.logout)
 		r.Get("/sso/saml/metadata", s.samlMetadata)
+		r.Get("/logo", s.logo)
+		r.Get("/portal/session", s.portalSession)
 		r.Group(func(r chi.Router) {
 			r.Use(slowDown(20)) // for anyone guessing
 			r.Post("/setup", s.setup)
@@ -82,6 +84,9 @@ func New(c Config) http.Handler {
 			r.Post("/login/enrol/finish", s.loginEnrolFinish)
 			r.Get("/links/{secret}", s.link)
 			r.Post("/links/{secret}", s.useLink)
+			r.Post("/portal/login", s.portalLogin)
+			r.Get("/portal/links/{secret}", s.portalLink)
+			r.Post("/portal/links/{secret}", s.usePortalLink)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(slowDown(120)) // nothing to guess, but no reason to do more
@@ -93,6 +98,13 @@ func New(c Config) http.Handler {
 			r.Get("/sso/saml", s.samlStart)
 			r.Post("/sso/saml/acs", s.samlAnswer)
 			r.Get("/sso/saml/finish", s.samlFinish)
+		})
+
+		// Portal: people at a client, for that client's own work.
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireContact)
+			r.Post("/portal/password", s.portalPassword)
+			r.Route("/portal", func(r chi.Router) { s.portalRoutes(r, ownClient) })
 		})
 
 		r.Group(func(r chi.Router) {
@@ -147,6 +159,13 @@ func New(c Config) http.Handler {
 				r.Put("/clients/{id}", s.updateClient)
 				r.Delete("/clients/{id}/teams/{team}", s.unassignClient)
 
+				r.Get("/clients/{id}/portal", s.clientPortal)
+				r.Put("/clients/{id}/portal", s.updateClientPortal)
+				r.Route("/clients/{id}/portal/preview", func(r chi.Router) { s.portalRoutes(r, id) })
+				r.Post("/clients/{id}/contacts", s.inviteContact)
+				r.Post("/contacts/{id}/link", s.contactLink)
+				r.Delete("/contacts/{id}", s.removeContact)
+
 				r.Post("/projects", s.createProject)
 				r.Put("/projects/{id}", s.updateProject)
 
@@ -163,6 +182,12 @@ func New(c Config) http.Handler {
 				r.Get("/month-end", s.monthEnd)
 				r.Get("/reports/time", s.timeReport)
 				r.Get("/reports/time.csv", s.timeCSV)
+				r.Get("/reports/agreements", s.agreementReport)
+				r.Get("/reports/invoices", s.invoiceReport)
+				r.Get("/reports/export.xlsx", s.export)
+				r.Get("/reports/saved", s.savedReports)
+				r.Post("/reports/saved", s.saveReport)
+				r.Delete("/reports/saved/{id}", s.deleteReport)
 				r.Get("/invoices", s.invoices)
 				r.Get("/invoices.csv", s.invoicesCSV)
 				r.Post("/invoices/{id}/issue", s.issueInvoice)
@@ -174,6 +199,10 @@ func New(c Config) http.Handler {
 				r.Use(require(app.ScopeAdmin))
 				r.Get("/settings", s.settings)
 				r.Put("/settings", s.updateSettings)
+				r.Put("/logo", s.setLogo)
+				r.Delete("/logo", s.deleteLogo)
+				r.Get("/portal-settings", s.portalPanel)
+				r.Put("/portal-settings", s.updatePortal)
 				r.Get("/activity", s.activity)
 				r.Get("/auth", s.authPanel)
 				r.Group(func(r chi.Router) {

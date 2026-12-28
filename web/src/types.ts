@@ -40,6 +40,10 @@ export interface Session {
   step?: 'code' | 'enrol'
   options?: SignInOptions
   notice?: string
+  /** The version of the company's logo, if it has one. */
+  logo?: string
+  /** Clients can sign in too, on a page of their own. */
+  portal?: boolean
 }
 
 export interface Person extends User {
@@ -193,7 +197,9 @@ export interface TimeEntry {
   userName: string
   projectId: number
   projectName: string
+  clientId: number | null
   clientName: string
+  agreementName: string
   workedOn: string
   countsIn: string
   minutes: number
@@ -301,6 +307,7 @@ export interface MonthEnd {
 }
 
 export interface InvoiceSummary extends InvoiceRef {
+  clientId: number
   clientName: string
   agreementName: string
   month: string | null
@@ -351,25 +358,160 @@ export interface Invoice extends InvoiceRef {
   statement: Statement | null
 }
 
+export type Group = 'client' | 'project' | 'person' | 'agreement' | 'month' | 'week' | 'day'
+
 export interface ReportRow {
+  key: string
+  /** Empty for internal work, or for a date. */
   name: string
   detail: string
+  count: number
   totalMinutes: number
   billableMinutes: number
+  /** One for each column across the top. */
+  cells?: number[]
+  rows?: ReportRow[]
 }
 
 export interface TimeReport {
   count: number
   totalMinutes: number
   billableMinutes: number
-  clients: ReportRow[]
-  projects: ReportRow[]
-  people: ReportRow[]
-  /** The latest ones. The CSV has them all. */
+  before: { from: string; to: string; totalMinutes: number; billableMinutes: number }
+  trend: { unit: 'day' | 'week' | 'month'; points: { key: string; totalMinutes: number; billableMinutes: number }[] }
+  columns: string[]
+  rows: ReportRow[]
+  /** The latest ones. A download has them all. */
   entries: TimeEntry[]
 }
 
-export type Area = 'billing' | 'clients' | 'time' | 'people' | 'access' | 'company'
+export interface AgreementReport {
+  from: string
+  to: string
+  rows: {
+    id: number
+    clientId: number
+    clientName: string
+    name: string
+    kind: Kind
+    unlimited: boolean
+    allowedMinutes: number
+    usedMinutes: number
+    billedMinutes: number
+    waivedMinutes: number
+    feesPence: number
+    extraPence: number
+    perHourPence: number | null
+    openMonths: number
+  }[]
+  fixed: { id: number; clientId: number; clientName: string; name: string; feePence: number; estimateMinutes: number | null; usedMinutes: number; perHourPence: number | null }[]
+  feesPence: number
+  extraPence: number
+  usedMinutes: number
+  waivedMinutes: number
+}
+
+export interface Owed {
+  clientId: number
+  name: string
+  totalPence: number
+  /** Not due yet, then up to 30, 60 and 90 days late, then later. */
+  latePence: number[]
+}
+
+export interface InvoiceReport {
+  count: number
+  subtotalPence: number
+  taxPence: number
+  totalPence: number
+  paidPence: number
+  daysToPay: number | null
+  months: { month: string; subtotalPence: number }[]
+  clients: { clientId: number; name: string; count: number; subtotalPence: number; taxPence: number; totalPence: number; paidPence: number }[]
+  owed: Owed[]
+  owedTotal: Owed
+}
+
+export interface SavedReport {
+  id: number
+  name: string
+  query: string
+  shared: boolean
+  mine: boolean
+  owner: string
+}
+
+export interface PortalView {
+  time: 'none' | 'totals' | 'entries'
+  descriptions: boolean
+  people: boolean
+  unbilled: boolean
+  openMonths: boolean
+  hoursLeft: boolean
+  invoices: boolean
+  downloads: boolean
+}
+
+export interface PortalSettings {
+  enabled: boolean
+  /** Like #1d4ed8, or empty for none. */
+  colour: string
+  welcome: string
+  view: PortalView
+}
+
+export interface PortalPanel extends PortalSettings {
+  url: string
+  clients: { id: number; name: string; enabled: boolean; custom: boolean; contacts: number }[]
+}
+
+/** Someone at a client who can use the portal. */
+export interface Contact {
+  id: number
+  clientName: string
+  name: string
+  email: string
+  joined: boolean
+  linkExpiresAt?: string
+  lastSignInAt?: string
+}
+
+export interface ClientPortal {
+  companyOn: boolean
+  enabled: boolean
+  /** Null uses the company's settings. */
+  view: PortalView | null
+  defaults: PortalView
+  url: string
+  contacts: Contact[]
+}
+
+export interface PortalSession {
+  open: boolean
+  company?: string
+  logo?: string
+  colour?: string
+  contact: Contact | null
+}
+
+export interface PortalHome {
+  clientName: string
+  welcome: string
+  view: PortalView
+  hours?: (Balance & { through: string | null })[]
+  months?: { month: string; minutes: number }[]
+  invoices?: InvoiceSummary[]
+  unpaidPence: number
+}
+
+export interface PortalTime {
+  totalMinutes: number
+  projects: { name: string; minutes: number }[]
+  people?: { name: string; minutes: number }[]
+  entries?: { workedOn: string; project: string; person?: string; description?: string; minutes: number; billable: boolean }[]
+}
+
+export type Area = 'billing' | 'clients' | 'time' | 'people' | 'access' | 'portal' | 'company'
 
 export interface Activity {
   events: { id: number; at: string; actor: string; area: Area; summary: string }[]

@@ -5,7 +5,7 @@ import { computed, ref } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { longDate } from '../format'
+import { mediumDate } from '../format'
 
 // A date as text, 2026-03-31, or empty for none.
 const props = defineProps<{ min?: string; max?: string; optional?: boolean; placeholder?: string }>()
@@ -29,7 +29,7 @@ function choose(d?: DateValue) {
       <PopoverTrigger as-child>
         <Button variant="outline" class="min-w-0 flex-1 justify-start font-normal" :class="{ 'text-muted-foreground': !model }" v-bind="$attrs">
           <CalendarIcon class="text-muted-foreground" />
-          <span class="truncate">{{ model ? longDate(model) : (placeholder ?? 'Choose a date') }}</span>
+          <span class="truncate">{{ model ? mediumDate(model) : (placeholder ?? 'Choose a date') }}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" class="w-auto p-0">

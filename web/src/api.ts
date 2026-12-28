@@ -19,12 +19,13 @@ let signedOut = () => {}
 export const onSignedOut = (handler: () => void) => (signedOut = handler)
 
 async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const file = body instanceof Blob
   let res: Response
   try {
     res = await fetch('/api' + path, {
       method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined || file ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : file ? body : JSON.stringify(body),
     })
   } catch {
     throw new ApiError(0, 'Hoursettle could not be reached. Check your connection, then try again.')
@@ -40,6 +41,7 @@ export const api = {
   get: <T>(path: string) => send<T>('GET', path),
   post: <T = void>(path: string, body?: unknown) => send<T>('POST', path, body),
   put: <T = void>(path: string, body: unknown) => send<T>('PUT', path, body),
+  upload: (path: string, file: Blob) => send<void>('PUT', path, file),
   delete: (path: string) => send<void>('DELETE', path),
 }
 

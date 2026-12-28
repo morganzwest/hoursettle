@@ -3,6 +3,7 @@ package demo
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"slices"
 	"time"
@@ -157,12 +158,12 @@ func (l *loader) load() {
 	l.time(tom, pricing, m3, 19, 4*60+30, "Workshop")
 	l.time(tom, site, m3, 23, 6*60, "Page designs")
 
-	portal := l.project("Tenant portal", &alder, &care, tom)
+	tenants := l.project("Tenant portal", &alder, &care, tom)
 	hosted := l.project("Hosting", &brightwater, &hosting, tom)
 	for i, hours := range []billing.Minutes{6, 7, 9, 6, 7} {
-		l.time(tom, portal, m0.Add(i), 8, hours*60, "Portal updates")
+		l.time(tom, tenants, m0.Add(i), 8, hours*60, "Portal updates")
 	}
-	l.log(tom, portal, thisMonth.First(), 7*60, "Rent reminders", true)
+	l.log(tom, tenants, thisMonth.First(), 7*60, "Rent reminders", true)
 	l.log(sam, stock, thisMonth.First(), 4*60, "Supplier import", true)
 	l.log(tom, site, thisMonth.First(), 5*60, "Page templates", true)
 	for i, hours := range []billing.Minutes{3, 5, 2, 1} {
@@ -189,6 +190,8 @@ func (l *loader) load() {
 		}
 	}
 
+	l.portal(harbour, northfold)
+
 	// Everything before last month has been closed and invoiced, and the two
 	// older clients are up to date.
 	for m := m0; m.Before(thisMonth); m = m.Add(1) {
@@ -196,6 +199,34 @@ func (l *loader) load() {
 			l.close(priya, m, support, delivery, advice)
 		}
 		l.close(priya, m, care, hosting)
+	}
+}
+
+//go:embed logo.png
+var logo []byte
+
+// portal turns the client portal on for two clients, and signs up someone at
+// each. Northfold sees less than Harbour does.
+func (l *loader) portal(harbour, northfold int64) {
+	if l.err != nil {
+		return
+	}
+	a, ctx := l.app, l.ctx
+	l.keep(a.SetLogo(ctx, logo))
+	l.keep(a.UpdatePortalSettings(ctx, app.PortalSettings{
+		Enabled: true, Colour: "#0f766e", Welcome: "Questions about your hours or an invoice? Write to accounts@marlow.example.",
+		View: app.PortalView{Time: app.TimeEntries, Descriptions: true, People: true, HoursLeft: true, Invoices: true, Downloads: true},
+	}))
+	l.keep(a.UpdateClientPortal(ctx, harbour, true, nil))
+	l.keep(a.UpdateClientPortal(ctx, northfold, true, &app.PortalView{Time: app.TimeTotals, HoursLeft: true, OpenMonths: true}))
+	for _, c := range []struct {
+		client      int64
+		name, email string
+	}{{harbour, "Rhea Cole", "rhea@example.com"}, {northfold, "Ana Voss", "ana@example.com"}} {
+		secret, err := a.InviteContact(ctx, c.client, c.name, c.email)
+		l.keep(err)
+		_, err = a.UsePortalLink(ctx, secret, c.name, Password)
+		l.keep(err)
 	}
 }
 
@@ -281,8 +312,8 @@ func (l *loader) log(u app.User, project int64, d billing.Date, minutes billing.
 }
 
 // close closes a month of the agreements that have it open, on the day after it
-// finished, and issues the invoices. All are paid but the latest two for
-// Brightwater.
+// finished, and issues the invoices. All are paid within a fortnight but the
+// latest two for Brightwater.
 func (l *loader) close(by app.User, m billing.Month, agreements ...int64) {
 	if l.err != nil {
 		return
@@ -300,7 +331,13 @@ func (l *loader) close(by app.User, m billing.Month, agreements ...int64) {
 		})
 		if err == nil && ref != nil {
 			if err = l.app.IssueInvoice(l.ctx, ref.ID); err == nil && (item.Agreement.ClientName != "Brightwater" || m.Before(l.today.In().Add(-2))) {
+				closed := l.now
+				l.now = closed.AddDate(0, 0, 3+int(ref.ID*5%11))
+				if today := l.today.Time(); today.Before(l.now) {
+					l.now = today
+				}
 				err = l.app.MarkInvoice(l.ctx, ref.ID, app.Paid)
+				l.now = closed
 			}
 		}
 		l.keep(err)

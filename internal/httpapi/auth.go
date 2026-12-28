@@ -122,11 +122,14 @@ func (s *server) requireRecent(next http.Handler) http.Handler {
 type sessionBody struct {
 	NeedsSetup bool      `json:"needsSetup"`
 	User       *app.User `json:"user"`
+	// Logo is the version of the company's logo, if it has one.
+	Logo string `json:"logo,omitempty"`
 	// Step is what is left to do before they are signed in.
 	Step string `json:"step,omitempty"`
 	// Options and Notice are for the sign-in page.
 	Options *app.SignInOptions `json:"options,omitempty"`
 	Notice  string             `json:"notice,omitempty"`
+	Portal  bool               `json:"portal,omitempty"` // clients can sign in elsewhere
 }
 
 func (s *server) session(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +140,9 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) {
 func (s *server) describeSession(ctx context.Context) (sessionBody, error) {
 	var body sessionBody
 	var err error
+	if body.Logo, err = s.app.LogoVersion(ctx); err != nil {
+		return body, err
+	}
 	if body.User, err = s.signedIn(ctx); err != nil || body.User != nil {
 		return body, err
 	}
@@ -147,6 +153,11 @@ func (s *server) describeSession(ctx context.Context) (sessionBody, error) {
 	if err != nil {
 		return body, err
 	}
+	brand, err := s.app.PortalBrand(ctx)
+	if err != nil {
+		return body, err
+	}
+	body.Portal = brand.Open
 	body.Options, body.Notice = &options, s.sessions.PopString(ctx, noticeKey)
 	if user, err := s.pending(ctx); err != nil {
 		return body, err
@@ -163,7 +174,7 @@ func (s *server) begin(ctx context.Context, user app.User, method string) error 
 	if err := s.sessions.RenewToken(ctx); err != nil {
 		return err
 	}
-	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey} {
+	for _, key := range []string{pendingKey, pendingVersionKey, pendingSinceKey, passkeyKey, oidcKey, samlKey, noticeKey, contactKey, contactVersionKey} {
 		s.sessions.Remove(ctx, key)
 	}
 	s.sessions.Put(ctx, userKey, user.ID)
@@ -178,7 +189,12 @@ func (s *server) signIn(w http.ResponseWriter, r *http.Request, user app.User, m
 	if err == nil {
 		err = s.begin(r.Context(), user, method)
 	}
-	s.reply(w, r, sessionBody{User: &user}, err)
+	if err != nil {
+		s.reply(w, r, nil, err)
+		return
+	}
+	body, err := s.describeSession(r.Context())
+	s.reply(w, r, body, err)
 }
 
 // afterPassword signs someone in, or asks for their code first.

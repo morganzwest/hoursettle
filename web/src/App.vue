@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { Toaster } from '@/components/ui/sonner'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { needsSignIn } from './api'
 import AppDialog from './components/AppDialog.vue'
 import AppSidebar from './components/AppSidebar.vue'
@@ -29,7 +30,7 @@ const inside = computed(() => !!user.value && !!route.meta.scope)
       </div>
     </SidebarInset>
   </SidebarProvider>
-  <RouterView v-else />
+  <TooltipProvider v-else><RouterView /></TooltipProvider>
 
   <AppDialog v-model:open="needsSignIn" title="Sign in again" description="This affects who can get in, so it needs a sign-in from the last 15 minutes. Anything you have not saved on this page will be lost.">
     <Button @click="signOut(route.fullPath)">Sign in again</Button>

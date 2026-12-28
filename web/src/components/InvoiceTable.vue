@@ -8,7 +8,7 @@ import { invoiceNumber, longMonth, mediumDate, money } from '../format'
 import type { InvoiceSummary } from '../types'
 import InvoiceStatus from './InvoiceStatus.vue'
 
-const props = defineProps<{ invoices: InvoiceSummary[]; showClient?: boolean }>()
+const props = withDefaults(defineProps<{ invoices: InvoiceSummary[]; showClient?: boolean; base?: string; portal?: boolean }>(), { base: '/invoices' })
 const router = useRouter()
 const step = 100
 const most = ref(step)
@@ -28,14 +28,14 @@ const shown = computed(() => props.invoices.slice(0, most.value))
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="i in shown" :key="i.id" class="cursor-pointer" :class="{ 'text-muted-foreground': i.status === 'void' }" @click="router.push(`/invoices/${i.id}`)">
-            <TableCell><RouterLink :to="`/invoices/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p></TableCell>
+          <TableRow v-for="i in shown" :key="i.id" class="cursor-pointer" :class="{ 'text-muted-foreground': i.status === 'void' }" @click="router.push(`${base}/${i.id}`)">
+            <TableCell><RouterLink :to="`${base}/${i.id}`" class="font-medium hover:underline" @click.stop>{{ i.number ? invoiceNumber(i.number) : 'Draft' }}</RouterLink><p v-if="showClient" class="text-xs text-muted-foreground sm:hidden">{{ i.clientName }}</p></TableCell>
             <TableCell v-if="showClient" class="max-w-56 truncate max-sm:hidden">{{ i.clientName }}</TableCell>
             <TableCell class="max-w-72 truncate max-md:hidden">{{ i.agreementName }}{{ i.month ? `, ${longMonth(i.month)}` : '' }}</TableCell>
             <TableCell class="max-w-40 truncate text-muted-foreground max-lg:hidden">{{ i.reference }}</TableCell>
             <TableCell class="text-muted-foreground max-lg:hidden">{{ i.issuedOn ? mediumDate(i.issuedOn) : '' }}</TableCell>
             <TableCell class="max-sm:hidden">{{ i.dueOn ? mediumDate(i.dueOn) : '' }}</TableCell>
-            <TableCell><InvoiceStatus :invoice="i" /></TableCell>
+            <TableCell><InvoiceStatus :invoice="i" :portal="portal" /></TableCell>
             <TableCell class="text-right" :class="{ 'line-through': i.status === 'void' }">{{ money(i.totalPence) }}</TableCell>
           </TableRow>
         </TableBody>

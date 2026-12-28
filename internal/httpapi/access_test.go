@@ -19,6 +19,11 @@ var scopes = map[string][]string{
 		"POST /api/login/passkey", "POST /api/login/passkey/finish",
 		"GET /api/sso/oidc", "GET /api/sso/oidc/callback",
 		"GET /api/sso/saml", "POST /api/sso/saml/acs", "GET /api/sso/saml/finish", "GET /api/sso/saml/metadata",
+		"GET /api/logo", "GET /api/portal/session", "POST /api/portal/login", "GET /api/portal/links/{secret}", "POST /api/portal/links/{secret}",
+	},
+	// For people at a client, who are not users. No user can reach these.
+	"portal": {
+		"GET /api/portal/home", "GET /api/portal/time", "GET /api/portal/time.xlsx", "GET /api/portal/invoices/{invoice}", "POST /api/portal/password",
 	},
 	"work": {
 		"GET /api/projects", "GET /api/balances", "GET /api/time", "POST /api/time", "PUT /api/time/{id}", "DELETE /api/time/{id}",
@@ -33,14 +38,18 @@ var scopes = map[string][]string{
 	"billing": {
 		"GET /api/people", "POST /api/teams", "PUT /api/teams/{id}", "DELETE /api/teams/{id}",
 		"POST /api/clients", "PUT /api/clients/{id}", "DELETE /api/clients/{id}/teams/{team}",
+		"GET /api/clients/{id}/portal", "PUT /api/clients/{id}/portal",
+		"GET /api/clients/{id}/portal/preview/home", "GET /api/clients/{id}/portal/preview/time", "GET /api/clients/{id}/portal/preview/time.xlsx", "GET /api/clients/{id}/portal/preview/invoices/{invoice}",
+		"POST /api/clients/{id}/contacts", "POST /api/contacts/{id}/link", "DELETE /api/contacts/{id}",
 		"POST /api/projects", "PUT /api/projects/{id}",
 		"GET /api/agreements", "POST /api/agreements", "DELETE /api/agreements/{id}", "POST /api/agreements/{id}/terms",
 		"PUT /api/agreements/{id}/allowance", "PUT /api/agreements/{id}/end", "POST /api/agreements/{id}/close",
 		"POST /api/agreements/{id}/reopen", "POST /api/agreements/{id}/invoice",
-		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
+		"GET /api/month-end", "GET /api/reports/time", "GET /api/reports/time.csv", "GET /api/reports/agreements", "GET /api/reports/invoices", "GET /api/reports/export.xlsx",
+		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
 	},
 	"admin": {
-		"GET /api/settings", "PUT /api/settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
+		"GET /api/settings", "PUT /api/settings", "PUT /api/logo", "DELETE /api/logo", "GET /api/portal-settings", "PUT /api/portal-settings", "GET /api/activity", "GET /api/auth", "PUT /api/auth", "POST /api/auth/scim-token", "PUT /api/auth/groups/{id}",
 		"PUT /api/people/{id}", "POST /api/people/{id}/reset", "POST /api/people/{id}/reset-sign-in",
 		"POST /api/invites", "DELETE /api/invites/{id}",
 	},
@@ -54,11 +63,13 @@ func TestEveryRouteHasAScope(t *testing.T) {
 	people := map[string]*person{"an admin": priya, "a manager": grace, "a team's lead": maya, "a member": sam}
 	has := map[string][]string{
 		"an admin": {"work", "clients", "billing", "admin"}, "a manager": {"work", "clients", "billing"},
-		"a team's lead": {"work", "clients"}, "a member": {"work"},
+		"a team's lead": {"work", "clients"}, "a member": {"work"}, "a client's contact": {"portal"},
 	}
 	for name, p := range people {
 		w.expect(name+"'s scopes", at(p.get("/api/session"), "user", "scopes"), has[name])
 	}
+
+	people["a client's contact"] = priya.contact(priya.add("/api/clients", obj{"name": "Northfold"}), "ana@example.com")
 
 	scopeOf := map[string]string{}
 	for scope, routes := range scopes {
@@ -95,7 +106,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 		if scope == "" {
 			return nil
 		}
-		path := strings.NewReplacer("{id}", "999", "{team}", "999").Replace(route)
+		path := strings.NewReplacer("{id}", "999", "{team}", "999", "{invoice}", "999").Replace(route)
 		if got := status(stranger, method, path); got != 401 {
 			t.Errorf("%s signed out: got %d, want 401", name, got)
 		}

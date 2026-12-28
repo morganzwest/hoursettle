@@ -79,10 +79,28 @@ type Client struct {
 	PaymentDays  *int32
 }
 
+type ClientPortal struct {
+	ClientID int64
+	Enabled  bool
+	View     []byte
+}
+
 type ClientTeam struct {
 	ClientID int64
 	TeamID   int64
 	OwnerID  *int64
+}
+
+type Contact struct {
+	ID             int64
+	ClientID       int64
+	Name           string
+	Email          string
+	PasswordHash   *string
+	SessionVersion int32
+	LinkHash       []byte
+	LinkExpiresAt  *time.Time
+	LastSignInAt   *time.Time
 }
 
 type Event struct {
@@ -143,6 +161,13 @@ type Link struct {
 	TeamID    *int64
 }
 
+type Logo struct {
+	OnlyRow bool
+	Type    string
+	Image   []byte
+	Version string
+}
+
 type Passkey struct {
 	ID           int64
 	UserID       int64
@@ -162,6 +187,14 @@ type Period struct {
 	BalanceMinutes int64
 	ClosedBy       int64
 	ClosedAt       time.Time
+}
+
+type PortalSetting struct {
+	OnlyRow bool
+	Enabled bool
+	Colour  string
+	Welcome string
+	View    []byte
 }
 
 type Project struct {
@@ -187,6 +220,14 @@ type SamlRequest struct {
 	RequestID string
 	Answer    []byte
 	ExpiresAt time.Time
+}
+
+type SavedReport struct {
+	ID     int64
+	UserID int64
+	Name   string
+	Query  string
+	Shared bool
 }
 
 type ScimGroup struct {

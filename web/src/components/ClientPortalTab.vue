@@ -1,0 +1,122 @@
+<script setup lang="ts">
+import { EyeIcon, PlusIcon } from '@lucide/vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { DialogFooter } from '@/components/ui/dialog'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { api, useAction, useLoad } from '../api'
+import { mediumDate } from '../format'
+import { can } from '../session'
+import type { Client, ClientPortal, Contact, PortalView } from '../types'
+import AppDialog from './AppDialog.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
+import CopyField from './CopyField.vue'
+import ErrorNote from './ErrorNote.vue'
+import PortalViewForm from './PortalViewForm.vue'
+import SwitchField from './SwitchField.vue'
+import TextField from './TextField.vue'
+
+const props = defineProps<{ client: Client }>()
+const path = `/clients/${props.client.id}/portal`
+const { data: portal, error: loadError, reload } = useLoad(() => api.get<ClientPortal>(path))
+
+const form = reactive({ enabled: false, own: false, view: {} as PortalView })
+watch(portal, (p) => p && Object.assign(form, { enabled: p.enabled, own: !!p.view, view: { ...(p.view ?? p.defaults) } }))
+const wanted = computed(() => ({ enabled: form.enabled, view: form.own ? form.view : null }))
+const changed = computed(() => portal.value && JSON.stringify(wanted.value) !== JSON.stringify({ enabled: portal.value.enabled, view: portal.value.view }))
+const { busy, error, run } = useAction()
+const save = async () => {
+  if (!(await run(() => api.put(path, wanted.value)))) return
+  await reload()
+  toast.success('Portal saved')
+}
+
+const inviting = ref(false)
+const link = ref('')
+const person = reactive({ name: '', email: '' })
+const inviteAction = useAction()
+function startInvite() {
+  const known = portal.value!.contacts.some((c) => c.email.toLowerCase() === props.client.contactEmail.toLowerCase())
+  Object.assign(person, known ? { name: '', email: '' } : { name: props.client.contactName, email: props.client.contactEmail })
+  link.value = inviteAction.error.value = ''
+  inviting.value = true
+}
+const show = async (request: Promise<{ secret: string }>) => {
+  link.value = `${portal.value!.url}/join/${(await request).secret}`
+  await reload()
+}
+const invite = () => inviteAction.run(() => show(api.post(`/clients/${props.client.id}/contacts`, person)))
+async function newLink(c: Contact) {
+  Object.assign(person, { name: c.name, email: c.email })
+  link.value = ''
+  if (await run(() => show(api.post(`/contacts/${c.id}/link`)))) inviting.value = true
+}
+const doomed = ref<Contact>()
+const removing = ref(false)
+const remove = async () => {
+  await api.delete(`/contacts/${doomed.value!.id}`)
+  await reload()
+}
+const status = (c: Contact) => (c.lastSignInAt ? `Last signed in ${mediumDate(c.lastSignInAt.slice(0, 10))}` : c.joined ? 'Joined' : c.linkExpiresAt! < new Date().toISOString() ? 'Invite expired' : 'Invited')
+</script>
+
+<template>
+  <ErrorNote :message="loadError || error" class="mb-3" />
+  <p v-if="portal && !portal.companyOn" class="mb-3 rounded-lg bg-muted px-3 py-2">
+    The client portal is off for the whole company, so nobody can use it yet.
+    <RouterLink v-if="can('admin')" to="/client-portal" class="underline underline-offset-4">Turn it on</RouterLink><template v-else>An admin can turn it on.</template>
+  </p>
+  <div v-if="portal" class="grid items-start gap-3 lg:grid-cols-3">
+    <Card class="lg:col-span-2">
+      <CardHeader>
+        <CardTitle>People who can sign in</CardTitle>
+        <CardDescription>They see {{ client.name }} and nothing else.</CardDescription>
+        <CardAction><Button @click="startInvite"><PlusIcon />Invite</Button></CardAction>
+      </CardHeader>
+      <CardContent>
+        <Table v-if="portal.contacts.length">
+          <TableHeader><TableRow><TableHead>Name</TableHead><TableHead class="max-sm:hidden">Status</TableHead><TableHead><span class="sr-only">Actions</span></TableHead></TableRow></TableHeader>
+          <TableBody>
+            <TableRow v-for="c in portal.contacts" :key="c.id">
+              <TableCell class="whitespace-normal"><p class="font-medium">{{ c.name }}</p><p class="break-all text-muted-foreground">{{ c.email }}</p><p class="text-xs text-muted-foreground sm:hidden">{{ status(c) }}</p></TableCell>
+              <TableCell class="text-muted-foreground max-sm:hidden">{{ status(c) }}</TableCell>
+              <TableCell class="text-right max-sm:flex max-sm:flex-col max-sm:items-end">
+                <Button variant="ghost" size="xs" :disabled="busy" :aria-label="`New link for ${c.name}`" @click="newLink(c)">{{ c.joined ? 'Reset password' : 'New link' }}</Button>
+                <Button variant="ghost" size="xs" :aria-label="`Remove ${c.name}`" @click="((doomed = c), (removing = true))">Remove</Button>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+        <p v-else class="text-muted-foreground">Nobody yet. An invite is a link that you send them yourself.</p>
+      </CardContent>
+    </Card>
+    <Card>
+      <CardHeader><CardTitle>Portal</CardTitle><CardAction><Button variant="outline" size="sm" as-child><RouterLink :to="`/clients/${client.id}/portal`"><EyeIcon />Preview</RouterLink></Button></CardAction></CardHeader>
+      <CardContent>
+        <form class="space-y-4" @submit.prevent="save">
+          <SwitchField v-model="form.enabled" :label="`On for ${client.name}`" />
+          <SwitchField v-model="form.own" label="Settings of their own" hint="Otherwise they see what every client sees." />
+          <PortalViewForm v-if="form.own" v-model="form.view" class="border-t pt-4" />
+          <Button :disabled="busy || !changed">Save changes</Button>
+        </form>
+      </CardContent>
+    </Card>
+  </div>
+
+  <AppDialog v-model:open="inviting" :title="link ? 'Send them this link' : `Invite someone at ${client.name}`" :description="link ? `It lets ${person.name} choose a password. It works once, so send it to nobody else.` : undefined">
+    <div v-if="link" class="space-y-4">
+      <CopyField label="Link" :value="link" />
+      <p v-if="!portal?.enabled || !portal.companyOn" class="text-over-text">It will not work until the portal is on{{ portal?.companyOn ? ` for ${client.name}` : '' }}.</p>
+      <DialogFooter><Button @click="inviting = false">Done</Button></DialogFooter>
+    </div>
+    <form v-else class="space-y-4" @submit.prevent="invite">
+      <TextField v-model="person.name" label="Name" maxlength="100" required />
+      <TextField v-model="person.email" label="Email" type="email" required />
+      <ErrorNote :message="inviteAction.error.value" />
+      <DialogFooter><Button type="button" variant="outline" @click="inviting = false">Cancel</Button><Button :disabled="inviteAction.busy.value">Create link</Button></DialogFooter>
+    </form>
+  </AppDialog>
+  <ConfirmDialog v-model:open="removing" :title="`Remove ${doomed?.name}?`" description="They are signed out at once and can no longer get in." confirm="Remove" destructive :action="remove" />
+</template>

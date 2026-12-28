@@ -17,6 +17,7 @@ const (
 	AreaTime    = "time"    // changes to someone else's time
 	AreaPeople  = "people"  // accounts
 	AreaAccess  = "access"  // signing in, and how it is set up
+	AreaPortal  = "portal"  // the client portal, and what clients do there
 	AreaCompany = "company" // company settings
 )
 
@@ -57,6 +58,12 @@ type actor struct {
 // As returns a context in which changes are recorded as made by u.
 func As(ctx context.Context, u User) context.Context {
 	return context.WithValue(ctx, actorKey{}, actor{&u.ID, u.Name})
+}
+
+// AsContact returns a context in which changes are recorded as made by someone
+// at a client.
+func AsContact(ctx context.Context, c Contact) context.Context {
+	return context.WithValue(ctx, actorKey{}, actor{name: c.Name + " (" + c.ClientName + ")"})
 }
 
 // AsProvider returns a context in which changes are recorded as made by the

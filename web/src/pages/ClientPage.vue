@@ -14,6 +14,7 @@ import AgreementForm from '../components/AgreementForm.vue'
 import AppDialog from '../components/AppDialog.vue'
 import ClientDialog from '../components/ClientDialog.vue'
 import ClientFlags from '../components/ClientFlags.vue'
+import ClientPortalTab from '../components/ClientPortalTab.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
 import HoursBar from '../components/HoursBar.vue'
@@ -100,6 +101,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
           <TabsTrigger value="retainers">Retainers <span class="text-muted-foreground">{{ retainers.length }}</span></TabsTrigger>
           <TabsTrigger value="projects">Projects <span class="text-muted-foreground">{{ c.projectList.length }}</span></TabsTrigger>
           <TabsTrigger v-if="c.invoices" value="invoices">Invoices <span class="text-muted-foreground">{{ c.invoices.length }}</span></TabsTrigger>
+          <TabsTrigger v-if="billing" value="portal">Portal</TabsTrigger>
         </TabsList>
         <p class="text-sm text-muted-foreground">{{ details }}</p>
       </div>
@@ -222,6 +224,7 @@ const unassign = (id: number) => change(() => api.delete(`/clients/${props.id}/t
         <EmptyState v-if="!c.invoices.length" title="No invoices yet" description="Closing a month drafts its invoice." />
         <InvoiceTable v-else :invoices="c.invoices" />
       </TabsContent>
+      <TabsContent v-if="billing" value="portal"><ClientPortalTab :client="c" /></TabsContent>
     </Tabs>
 
     <template v-if="billing">
