@@ -14,6 +14,7 @@ import (
 
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/billing"
+	"github.com/morganzwest/hoursettle/internal/fakestripe"
 	"github.com/morganzwest/hoursettle/internal/mailer"
 )
 
@@ -27,7 +28,8 @@ const Password = "hoursettle-demo"
 // The story ends in the present: Harbour's quarter finished last month and is
 // waiting to be closed.
 func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time, options app.Options, mail string) error {
-	l := &loader{ctx: ctx, now: now, today: billing.DateOf(now), mail: mail, secrets: options.SecretKey != ""}
+	l := &loader{ctx: ctx, now: now, present: now, today: billing.DateOf(now), mail: mail, secrets: options.SecretKey != ""}
+	l.pretend = options.Stripe != nil && !options.ConnectionsOff && l.secrets
 	options.Now = func() time.Time { return l.now }
 	var err error
 	if l.app, err = app.New(pool, options); err != nil {
@@ -37,6 +39,7 @@ func Load(ctx context.Context, pool *pgxpool.Pool, now time.Time, options app.Op
 		return err
 	}
 	l.load()
+	l.stripe() // in the present, as the pretend Stripe is
 	return l.err
 }
 
@@ -45,10 +48,13 @@ type loader struct {
 	ctx     context.Context
 	app     *app.App
 	now     time.Time // moves back to close past months on time
+	present time.Time
 	today   billing.Date
 	mail    string // where to send email, if anywhere
 	secrets bool   // there is a key to encrypt them with
+	pretend bool   // there is a pretend Stripe to pay through
 	err     error
+	rhea    app.Contact // at Harbour
 }
 
 func (l *loader) keep(err error) {
@@ -207,6 +213,9 @@ func (l *loader) load() {
 	l.checking(monday, sam)
 
 	l.portal(harbour, northfold)
+	l.costs(priya.ID, 60_00)
+	l.costs(sam.ID, 38_00, 41_50)
+	l.costs(tom.ID, 34_00)
 
 	// Everything before last month has been closed and invoiced, and the two
 	// older clients are up to date.
@@ -233,6 +242,11 @@ func (l *loader) load() {
 			}))
 		}
 	}
+
+	// Harbour agreed to extra hours last month. Northfold has yet to answer.
+	asked := l.ask(priya, support, m1, billing.Hours(5), "The checkout rebuild needs a few more days. It is the last piece before launch.", m3.First().AddDays(9))
+	l.answer(asked, "Fine. Tell us before you go past it.", m3.First().AddDays(10))
+	l.ask(priya, delivery, thisMonth, billing.Hours(6), "The stock count at the end of the month will use up the hours you have left, and about six more.", l.today)
 }
 
 // email turns email and reminders on. The server is only for trying it out, so
@@ -296,9 +310,62 @@ func (l *loader) portal(harbour, northfold int64) {
 	}{{harbour, "Rhea Cole", "rhea@example.com"}, {northfold, "Ana Voss", "ana@example.com"}} {
 		secret, err := a.InviteContact(ctx, c.client, c.name, c.email, false)
 		l.keep(err)
-		_, err = a.UsePortalLink(ctx, secret, c.name, Password)
+		contact, err := a.UsePortalLink(ctx, secret, c.name, Password)
 		l.keep(err)
+		if c.client == harbour {
+			l.rhea = contact
+		}
 	}
+}
+
+// stripe turns online payment on, with a pretend Stripe. It needs somewhere to
+// keep the keys.
+func (l *loader) stripe() {
+	if l.err != nil || !l.pretend {
+		return
+	}
+	l.keep(l.app.UpdateStripe(l.ctx, app.StripeSettings{Enabled: true, Key: fakestripe.LiveKey, Secret: fakestripe.Secret}))
+}
+
+// costs sets what somebody costs: from the start, then from last month.
+func (l *loader) costs(user int64, first billing.Pence, later ...billing.Pence) {
+	if l.err != nil {
+		return
+	}
+	l.keep(l.app.SetCost(l.ctx, user, app.Cost{Pence: first}))
+	for _, p := range later {
+		from := l.today.In().Add(-1).First()
+		l.keep(l.app.SetCost(l.ctx, user, app.Cost{From: &from, Pence: p}))
+	}
+}
+
+// ask asks a client for extra hours, at ten in the morning.
+func (l *loader) ask(by app.User, agreement int64, first billing.Month, minutes billing.Minutes, message string, on billing.Date) int64 {
+	if l.err != nil {
+		return 0
+	}
+	defer func(now time.Time) { l.now = now }(l.now)
+	if l.now = on.Time().Add(10 * time.Hour); l.now.After(l.present) {
+		l.now = l.present
+	}
+	quote, err := l.app.QuoteExtra(l.ctx, agreement, first)
+	l.keep(err)
+	if l.err != nil {
+		return 0
+	}
+	id, err := l.app.AskExtra(l.ctx, by, agreement, app.ExtraInput{Month: first, Minutes: minutes, Message: message, Rate: quote.Rate})
+	l.keep(err)
+	return id
+}
+
+// answer has Rhea agree to a request.
+func (l *loader) answer(request int64, note string, on billing.Date) {
+	if l.err != nil {
+		return
+	}
+	defer func(now time.Time) { l.now = now }(l.now)
+	l.now = on.Time().Add(10*time.Hour + 42*time.Minute)
+	l.keep(l.app.AnswerExtra(app.AsContact(l.ctx, l.rhea), l.rhea, request, true, note))
 }
 
 func (l *loader) person(name, email, role string) app.User {
@@ -384,7 +451,7 @@ func (l *loader) log(u app.User, project int64, d billing.Date, minutes billing.
 
 // close closes a month of the agreements that have it open, on the day after it
 // finished, and issues the invoices. All are paid within a fortnight but the
-// latest two for Brightwater.
+// latest two for Brightwater and the latest for Harbour.
 func (l *loader) close(by app.User, m billing.Month, agreements ...int64) {
 	if l.err != nil {
 		return
@@ -401,7 +468,8 @@ func (l *loader) close(by app.User, m billing.Month, agreements ...int64) {
 			Month: m, Used: item.Line.Used, Balance: item.Window.Balance,
 		})
 		if err == nil && ref != nil {
-			if err = l.app.IssueInvoice(l.ctx, ref.ID, new(int32), nil); err == nil && (item.Agreement.ClientName != "Brightwater" || m.Before(l.today.In().Add(-2))) {
+			unpaid := item.Agreement.ClientName == "Brightwater" || item.Agreement.ClientName == "Harbour"
+			if err = l.app.IssueInvoice(l.ctx, ref.ID, new(int32), nil); err == nil && (!unpaid || m.Before(l.today.In().Add(-2))) {
 				closed := l.now
 				l.now = closed.AddDate(0, 0, 3+int(ref.ID*5%11))
 				if today := l.today.Time(); today.Before(l.now) {

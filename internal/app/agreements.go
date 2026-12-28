@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -162,7 +163,7 @@ func (a *App) DeleteAgreement(ctx context.Context, id int64) error {
 		err := q.DeleteAgreement(ctx, id)
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && (pg.Code == "23503" || pg.Code == "23001") {
-			return conflict("This agreement has projects, time or invoices, so it cannot be deleted. Set an end date instead.")
+			return conflict("This agreement has projects, time, invoices or requests for extra hours, so it cannot be deleted. Set an end date instead.")
 		} else if err != nil {
 			return err
 		}
@@ -178,6 +179,7 @@ type ledger struct {
 	overrides  map[billing.Month]billing.Minutes
 	used       map[billing.Month]billing.Minutes
 	lastClosed *billing.Month
+	requests   []store.ExtraRequest // for extra hours, oldest first
 }
 
 func (l *ledger) String() string { return l.clientName + ", " + l.row.Name }
@@ -236,6 +238,13 @@ func loadLedgers(ctx context.Context, q *store.Queries, rows []store.ListAgreeme
 		m := monthOf(c.Month)
 		byID[c.AgreementID].lastClosed = &m
 	}
+	if err != nil {
+		return nil, err
+	}
+	requests, err := q.ListExtraRequests(ctx, ids)
+	for _, r := range requests {
+		byID[r.AgreementID].requests = append(byID[r.AgreementID].requests, r)
+	}
 	return out, err
 }
 
@@ -246,6 +255,7 @@ func (l *ledger) agreement() billing.Agreement {
 		Unlimited:    l.row.Kind == Retainer || l.row.Kind == Fixed,
 		WindowMonths: int(l.row.WindowMonths), Overage: billing.AbsorbOverage,
 		CarryCap: (*billing.Minutes)(l.row.CarryCapMinutes), AllowanceOverrides: l.overrides,
+		Extras: l.extras(),
 	}
 	if l.row.BillOverage {
 		b.Overage = billing.BillOverage
@@ -373,8 +383,31 @@ func (a *App) EndAgreement(ctx context.Context, id int64, end *billing.Date) err
 				return err
 			}
 		}
+		request := l.waiting()
+		var asked billing.Window
+		if request != nil {
+			var err error
+			if asked, _, err = l.wholeWindow(monthOf(request.FirstMonth)); err != nil {
+				return err
+			}
+		}
+		cut := l.row.EndDate == nil || end != nil && end.Before(billing.DateOf(*l.row.EndDate))
 		if err := q.SetAgreementEnd(ctx, store.SetAgreementEndParams{ID: id, EndDate: timePtr(end)}); err != nil {
 			return err
+		}
+		l.row.EndDate = timePtr(end)
+		if request != nil {
+			// If its period is now another one, a request asks for the wrong thing.
+			now, ok, err := l.wholeWindow(monthOf(request.FirstMonth))
+			if err != nil {
+				return err
+			}
+			short := cut && end != nil && end.Before(now.Last.Last())
+			if !ok || short || now.Last != asked.Last {
+				if err := a.withdraw(ctx, q, l, *request); err != nil {
+					return err
+				}
+			}
 		}
 		if end == nil {
 			return a.record(ctx, q, AreaBilling, "Removed the end date of %s", l)
@@ -410,6 +443,33 @@ type WindowView struct {
 	Absorbed     billing.Minutes `json:"absorbedMinutes"`
 	Expired      billing.Minutes `json:"expiredMinutes"`
 	CarriedOut   billing.Minutes `json:"carriedOutMinutes"`
+	// Parts are the prices behind Amount: agreed extra hours, then the rest.
+	Parts    []PartView      `json:"parts"`
+	Included billing.Minutes `json:"includedMinutes"` // so far, with anything carried in
+	Extra    billing.Minutes `json:"extraMinutes"`    // agreed for this window
+	CanAsk   bool            `json:"canAsk"`          // for extra hours
+}
+
+// PartView is some of the hours billed, at one price.
+type PartView struct {
+	Minutes billing.Minutes `json:"minutes"`
+	Rate    billing.Pence   `json:"ratePence"`
+	Amount  billing.Pence   `json:"amountPence"`
+	Agreed  bool            `json:"agreed"`
+}
+
+func viewParts(parts []billing.Part) []PartView {
+	out := []PartView{}
+	for _, p := range parts {
+		out = append(out, PartView(p))
+	}
+	return out
+}
+
+// waive shows a window as it was closed.
+func (v *WindowView) waive(w billing.Window, s store.Settlement) {
+	v.Waived, v.WaivedReason, v.Amount = billing.Minutes(s.WaivedMinutes), s.WaivedReason, billing.Pence(s.AmountPence)
+	v.Parts = viewParts(w.Split(v.Waived))
 }
 
 func (l *ledger) view(w billing.Window) WindowView {
@@ -417,6 +477,7 @@ func (l *ledger) view(w billing.Window) WindowView {
 		First: w.First, Last: w.Last, Settled: w.Settled, CarriedIn: w.CarriedIn, Balance: w.Balance,
 		Billed: w.Billed, Rate: w.Rate, Amount: w.Amount, Absorbed: w.Absorbed,
 		Expired: w.Expired, CarriedOut: w.CarriedOut, Months: []MonthView{},
+		Parts: viewParts(w.Split(0)), Included: w.Included(), Extra: l.agreedExtra(w), CanAsk: l.canAsk(w),
 	}
 	for _, m := range w.Months {
 		v.Months = append(v.Months, MonthView{m.Month, l.closed(m.Month), m.Fee, m.Allowed, m.Used, m.Variance, m.Balance})
@@ -459,8 +520,9 @@ type AgreementDetail struct {
 	CanReopen bool                              `json:"canReopen"`
 	Used      billing.Minutes                   `json:"usedMinutes"`
 	Overrides map[billing.Month]billing.Minutes `json:"overrides"`
-	Windows   []WindowView                      `json:"windows"` // newest first
-	Invoice   *InvoiceRef                       `json:"invoice"` // for a fixed price
+	Windows   []WindowView                      `json:"windows"`  // newest first
+	Invoice   *InvoiceRef                       `json:"invoice"`  // for a fixed price
+	Requests  []ExtraRequest                    `json:"requests"` // for extra hours, newest first
 }
 
 // Agreements lists every agreement's settings.
@@ -497,8 +559,12 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 	}
 	d := AgreementDetail{
 		AgreementSummary: l.summary(), FirstOpen: l.firstOpen(), CanReopen: l.lastClosed != nil,
-		Overrides: l.overrides, Windows: []WindowView{},
+		Overrides: l.overrides, Windows: []WindowView{}, Requests: []ExtraRequest{},
 	}
+	if d.Requests, err = a.toExtraRequests(ctx, l.row.ClientID, l.requests); err != nil {
+		return d, err
+	}
+	slices.Reverse(d.Requests)
 	for _, m := range l.used {
 		d.Used += m
 	}
@@ -518,7 +584,7 @@ func (a *App) Agreement(ctx context.Context, u User, id int64) (AgreementDetail,
 		v := l.view(w)
 		for _, s := range settlements {
 			if monthOf(s.Month) == w.Last {
-				v.Waived, v.WaivedReason, v.Amount = billing.Minutes(s.WaivedMinutes), s.WaivedReason, billing.Pence(s.AmountPence)
+				v.waive(w, s)
 			}
 		}
 		d.Windows = append([]WindowView{v}, d.Windows...)
@@ -535,6 +601,8 @@ type Balance struct {
 	Last          *billing.Month  `json:"last"` // when it settles; null for an estimate
 	Allowed       billing.Minutes `json:"allowedMinutes"`
 	Used          billing.Minutes `json:"usedMinutes"`
+	// Extra is what the client agreed to on top.
+	Extra billing.Minutes `json:"extraMinutes,omitempty"`
 }
 
 // Balances returns the time left on the agreements behind a user's projects.
@@ -596,10 +664,6 @@ func (l *ledger) balance(today billing.Date) (Balance, bool, error) {
 		return b, false, err
 	}
 	w := windows[len(windows)-1]
-	b.Last, b.Allowed = &last, w.CarriedIn
-	for _, m := range w.Months {
-		b.Allowed += m.Allowed
-		b.Used += m.Used
-	}
+	b.Last, b.Allowed, b.Used, b.Extra = &last, w.Included(), used(w), billing.Follows(w.Included(), l.extrasIn(w))
 	return b, true, nil
 }

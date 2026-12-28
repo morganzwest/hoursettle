@@ -2,6 +2,7 @@ package migrations_test
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"testing"
 
@@ -15,28 +16,7 @@ import (
 // Invoices made before they could have several parts keep everything, and the
 // migration can be undone until there is one that needs it.
 func TestInvoicesBecomeParts(t *testing.T) {
-	ctx, pool := context.Background(), testdb.New(t)
-	db := stdlib.OpenDBFromPool(pool)
-	defer db.Close()
-	p, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("."), goose.WithAllowOutofOrder(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := func(sql string) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	is := func(sql, want string) {
-		t.Helper()
-		var got string
-		if err := pool.QueryRow(ctx, "SELECT ("+sql+")::text").Scan(&got); err != nil {
-			t.Fatal(err)
-		} else if got != want {
-			t.Errorf("%s = %s, want %s", sql, got, want)
-		}
-	}
+	ctx, db, p, run, is := begin(t)
 	if _, err := p.DownTo(ctx, 6); err != nil {
 		t.Fatal(err)
 	}
@@ -81,22 +61,58 @@ func TestInvoicesBecomeParts(t *testing.T) {
 	}
 }
 
-// Connections come to a database that is in use, and go again.
-func TestConnectionsArrive(t *testing.T) {
-	ctx, pool := context.Background(), testdb.New(t)
-	db := stdlib.OpenDBFromPool(pool)
-	defer db.Close()
+// Clients and money adds to a database with data, after invoices, and changes
+// nothing that is there.
+func TestClientsAndMoneyIsAdded(t *testing.T) {
+	ctx, db, p, run, is := begin(t)
+	if _, err := p.DownTo(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	run(`INSERT INTO clients (name) VALUES ('Harbour');
+		INSERT INTO users (email, name, password_hash, role) VALUES ('a@example.com', 'A', '', 'manager');
+		INSERT INTO agreements (client_id, name, kind, start_date, window_months, bill_overage, carry_unused) VALUES (1, 'Support', 'retainer', '2026-01-01', 1, false, false);
+		INSERT INTO invoices (client_id, status, number, seller_name, seller_address, payment_details, buyer_name, buyer_contact, buyer_address, tax_label, tax_rate_bp)
+		VALUES (1, 'issued', 1, '', '', '', 'Harbour', '', '', 'VAT', 0);
+		INSERT INTO invoice_parts (invoice_id, position, agreement_id, name, month) VALUES (1, 0, 1, 'Support', '2026-01-01');
+		INSERT INTO emails (kind, recipient, invoice_id, next_at, first_at, created_at) VALUES ('invoice', 'b@example.com', 1, now(), now(), now())`)
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	is(`SELECT concat_ws(' ', enabled, live, api_key IS NULL) FROM stripe_settings`, "f f t")
+	is(`SELECT count(*) FROM emails WHERE invoice_id = 1 AND request_id IS NULL`, "1")
+	run(`INSERT INTO extra_requests (agreement_id, first_month, last_month, minutes, included_minutes, rate_pence, message, asked_by, asked_by_name, asked_at)
+		VALUES (1, '2026-01-01', '2026-01-01', 60, 60, 100, 'More', 1, 'A', now());
+		INSERT INTO emails (kind, recipient, request_id, next_at, first_at, created_at) VALUES ('extra-hours', 'b@example.com', 1, now(), now(), now());
+		INSERT INTO payments (id, invoice_id, status, amount_pence, created_at, expires_at, next_check_at) VALUES (gen_random_uuid(), 1, 'open', 100, now(), now(), now());
+		INSERT INTO person_costs VALUES (1, '1900-01-01', 100)`)
+	if _, err := p.DownTo(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	is(`SELECT count(*) FROM emails`, "1")
+	is(`SELECT count(*) FROM invoice_parts`, "1")
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// begin makes a database, and helps to run a statement or check a value in it.
+func begin(t *testing.T) (ctx context.Context, db *sql.DB, p *goose.Provider, run func(string), is func(sql, want string)) {
+	t.Helper()
+	ctx = context.Background()
+	pool := testdb.New(t)
+	db = stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() { db.Close() })
 	p, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("."), goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(sql string) {
+	run = func(sql string) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
 	}
-	is := func(sql, want string) {
+	is = func(sql, want string) {
 		t.Helper()
 		var got string
 		if err := pool.QueryRow(ctx, "SELECT ("+sql+")::text").Scan(&got); err != nil {
@@ -105,6 +121,12 @@ func TestConnectionsArrive(t *testing.T) {
 			t.Errorf("%s = %s, want %s", sql, got, want)
 		}
 	}
+	return ctx, db, p, run, is
+}
+
+// Connections come to a database that is in use, and go again.
+func TestConnectionsArrive(t *testing.T) {
+	ctx, db, p, run, is := begin(t)
 	if _, err := p.DownTo(ctx, 10); err != nil {
 		t.Fatal(err)
 	}

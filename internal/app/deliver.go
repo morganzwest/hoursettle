@@ -30,6 +30,7 @@ func (a *App) Run(ctx context.Context) {
 	// By itself, so that a slow mail server does not hold it up: only so many
 	// requests are kept.
 	work.Go(func() { a.repeat(ctx, a.asked, a.answerAll) })
+	work.Go(func() { a.repeat(ctx, a.paying, a.checkPayments) })
 	work.Go(func() { a.connect(ctx) })
 	work.Wait()
 }
@@ -72,13 +73,7 @@ func wake(woken chan<- struct{}) {
 
 // Work does whatever is waiting to be done, once.
 func (a *App) Work(ctx context.Context) error {
-	if err := a.answerAll(ctx); err != nil {
-		return err
-	}
-	if err := a.sendMail(ctx); err != nil {
-		return err
-	}
-	return a.connectOnce(ctx)
+	return errors.Join(a.checkPayments(ctx), a.answerAll(ctx), a.sendMail(ctx), a.connectOnce(ctx))
 }
 
 func (a *App) sendMail(ctx context.Context) error {
@@ -310,6 +305,9 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 		err = a.leadsSomewhere(ctx, e)
 		return err == nil, err
 	}
+	if e.RequestID != nil {
+		return a.requestFits(ctx, e)
+	}
 	if e.Week != nil {
 		return a.weekEmailFits(ctx, e)
 	}
@@ -322,6 +320,10 @@ func (a *App) stillFits(ctx context.Context, s store.EmailSetting, e store.Email
 	}
 	if e.Kind != mailReminder {
 		return inv.Status == Issued || inv.Status == Paid, nil
+	}
+	attempts, err := a.attempts(ctx, a.q, inv.ID)
+	if err != nil || attempts[inv.ID] == payProcessing {
+		return false, err
 	}
 	client, err := a.q.GetClient(ctx, inv.ClientID)
 	return s.Reminders && inv.Status == Issued && !inv.RemindersStopped && !client.RemindersPaused, err

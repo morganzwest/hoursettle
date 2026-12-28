@@ -278,6 +278,10 @@ type PortalHome struct {
 	Months     []PortalMonth    `json:"months,omitempty"`
 	Invoices   []InvoiceSummary `json:"invoices,omitempty"`
 	Unpaid     billing.Pence    `json:"unpaidPence"`
+	Arriving   billing.Pence    `json:"arrivingPence,omitempty"` // being paid online
+	Requests   []PortalRequest  `json:"requests,omitempty"`      // for extra hours
+	TaxLabel   string           `json:"taxLabel,omitempty"`      // for the price of those
+	Company    string           `json:"companyName,omitempty"`   // that asks for them
 }
 
 // PortalHours is how an agreement stands.
@@ -305,6 +309,18 @@ func (a *App) PortalHome(ctx context.Context, clientID int64) (PortalHome, error
 		return PortalHome{}, err
 	}
 	out := PortalHome{ClientName: client.Name, Welcome: p.settings.Welcome, View: p.view}
+	if out.Requests, err = a.portalRequests(ctx, clientID, p.view); err != nil {
+		return out, err
+	} else if len(out.Requests) > 0 {
+		if out.TaxLabel, err = a.taxLabel(ctx); err != nil {
+			return out, err
+		}
+		s, err := a.q.GetSettings(ctx)
+		if err != nil {
+			return out, err
+		}
+		out.Company = s.CompanyName
+	}
 	if p.view.HoursLeft {
 		if out.Hours, err = a.portalHours(ctx, clientID, p.view); err != nil {
 			return out, err
@@ -326,7 +342,9 @@ func (a *App) PortalHome(ctx context.Context, clientID int64) (PortalHome, error
 			return out, err
 		}
 		for _, i := range out.Invoices {
-			if i.Status == Issued {
+			if i.Arriving {
+				out.Arriving += i.Total
+			} else if i.Status == Issued {
 				out.Unpaid += i.Total
 			}
 		}

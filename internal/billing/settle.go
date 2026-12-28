@@ -36,11 +36,13 @@ type Window struct {
 
 	Billed   Minutes // charged at Rate
 	Rate     Pence   // per hour, as in force on the window's last day
-	Amount   Pence   // charge for Billed, excluding monthly fees
+	Amount   Pence   // charge for Billed, excluding monthly fees: the sum of Split(0)
 	Absorbed Minutes // over, but not charged
 
 	Expired    Minutes // unused and dropped
 	CarriedOut Minutes // unused and moved to the next window
+
+	extras []Extra
 }
 
 // Settle works through an agreement from its start up to and including the
@@ -110,8 +112,15 @@ func (a Agreement) window(first Month, carriedIn Minutes, used map[Month]Minutes
 			lastDay = *a.End
 		}
 		w.Billed = w.Balance
-		w.Rate = a.overageRate(lastDay)
-		w.Amount = Charge(w.Billed, w.Rate)
+		w.Rate = a.OverageRate(lastDay)
+		for _, e := range a.Extras {
+			if !e.Month.Before(w.First) && !e.Month.After(w.Last) {
+				w.extras = append(w.extras, e)
+			}
+		}
+		for _, p := range w.Split(0) {
+			w.Amount += p.Amount
+		}
 	case w.Balance < 0:
 		unused := -w.Balance
 		if a.Unused == CarryUnused && !final {

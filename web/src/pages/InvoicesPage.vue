@@ -15,6 +15,7 @@ import ErrorNote from '../components/ErrorNote.vue'
 import FormField from '../components/FormField.vue'
 import InvoiceTable from '../components/InvoiceTable.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PaymentNotices from '../components/PaymentNotices.vue'
 import { invoiceNumber, money, today } from '../format'
 import type { InvoiceSummary } from '../types'
 
@@ -48,6 +49,7 @@ const to = ref(today())
     <Button v-if="invoices?.length" variant="outline" @click="downloading = true"><DownloadIcon />Download CSV</Button>
   </PageHeader>
   <ErrorNote :message="error" />
+  <PaymentNotices @changed="reload" />
   <EmailNotices @changed="reload" @failed="failed = $event" />
   <BookNotices @changed="reload" />
   <EmptyState v-if="invoices && !invoices.length" title="No invoices yet" description="Closing a month drafts its invoice here.">

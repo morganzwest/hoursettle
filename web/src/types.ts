@@ -149,6 +149,8 @@ export interface ClientCard extends Client {
   agreements: number
   allowedMinutes: number
   usedMinutes: number
+  /** Agreed on top of those allowed. */
+  extraMinutes?: number
   flags: Flag[]
   lastWorkedOn: string | null
   endsOn: string | null
@@ -228,6 +230,8 @@ export interface Balance {
   last: string | null
   allowedMinutes: number
   usedMinutes: number
+  /** Agreed on top of those allowed. */
+  extraMinutes?: number
 }
 
 export interface Terms {
@@ -279,6 +283,80 @@ export interface Window {
   absorbedMinutes: number
   expiredMinutes: number
   carriedOutMinutes: number
+  /** What is billed, by price, after anything waived. */
+  parts: Part[]
+  /** So far, with anything carried in. */
+  includedMinutes: number
+  /** Agreed on top, for the whole period. */
+  extraMinutes: number
+  canAsk: boolean
+}
+
+export interface Part {
+  minutes: number
+  ratePence: number
+  amountPence: number
+  /** The client agreed to these hours. */
+  agreed: boolean
+}
+
+/** Hours beyond those a period includes, that a client was asked to agree to. */
+/** The portal is off, for everybody or this client, or nobody there can sign in. */
+export type NoAnswer = 'company' | 'client' | 'nobody' | 'invited'
+
+export interface ExtraRequest {
+  id: number
+  first: string
+  last: string
+  minutes: number
+  /** In the period, when they were asked. */
+  includedMinutes: number
+  ratePence: number
+  costPence: number
+  message: string
+  status: 'waiting' | 'agreed' | 'declined' | 'withdrawn' | 'closed'
+  askedBy: string
+  askedAt: string
+  /** Why nobody can answer it now. */
+  blocked?: NoAnswer
+  /** Who should have had it by email, and did not. */
+  unreached?: string[]
+  answeredBy?: string
+  answeredByEmail?: string
+  note?: string
+  endedAt: string | null
+}
+
+export interface ClientRequest extends ExtraRequest {
+  agreementId: number
+  agreementName: string
+  clientId: number
+  clientName: string
+}
+
+export interface PortalRequest extends ExtraRequest {
+  agreementName: string
+  /** Agreed earlier for the same period. */
+  beforeMinutes: number
+  /** Only while it waits, and if the client may see it. */
+  usedMinutes?: number
+}
+
+export interface ExtraQuote {
+  first: string
+  last: string
+  includedMinutes: number
+  usedMinutes: number
+  agreedMinutes: number
+  ratePence: number
+  /** Who can answer. */
+  to: string[]
+  /** Why nobody can. */
+  blocked?: NoAnswer
+  /** The client sees how many hours are used. */
+  showsUsed: boolean
+  email: boolean
+  taxLabel?: string
 }
 
 export interface InvoiceRef {
@@ -294,6 +372,7 @@ export interface AgreementDetail extends Agreement {
   overrides: Record<string, number>
   windows: Window[]
   invoice: InvoiceRef | null
+  requests: ExtraRequest[]
 }
 
 export interface MonthEndItem {
@@ -303,6 +382,7 @@ export interface MonthEndItem {
   line: MonthLine
   window: Window
   invoice: InvoiceRef | null
+  requests: ExtraRequest[]
   /** The void invoice it was on, if it is on no other. */
   voided?: InvoiceRef
   time: {
@@ -342,6 +422,10 @@ export interface InvoiceSummary extends InvoiceRef {
   dueOn: string | null
   paidOn: string | null
   overdue: boolean
+  /** An online payment is on its way. */
+  arriving?: boolean
+  /** The last online payment did not go through. */
+  paymentFailed?: boolean
   reference: string
   subtotalPence: number
   taxRateBasisPoints: number
@@ -401,6 +485,8 @@ export interface Invoice extends InvoiceRef {
   dueOn: string | null
   paidOn: string | null
   overdue: boolean
+  /** An online payment is on its way. */
+  arriving?: boolean
   sellerName: string
   sellerAddress: string
   companyNumber: string
@@ -432,6 +518,103 @@ export interface Invoice extends InvoiceRef {
   joins?: boolean
   unclosed?: string[]
   canRedraft?: boolean
+}
+
+export interface PortalInvoice extends Invoice {
+  /** Left out if the company takes no payments online. */
+  payment?: { canPay: boolean; failed?: boolean }
+}
+
+export interface Payment {
+  id: string
+  status: 'creating' | 'open' | 'processing' | 'closed' | 'failed' | 'paid'
+  amountPence: number
+  currency: string
+  openedBy: string
+  /** As given to Stripe. */
+  payerEmail: string
+  reference: string
+  at: string
+  problem?: 'void' | 'twice' | 'mismatch' | 'unknown' | 'slow' | 'lost' | 'failed' | 'marked' | 'unsure' | 'part' | 'removed' | 'unpaid'
+  invoiceId: number | null
+  number: number | null
+  clientName: string
+  dealtWithBy?: string
+  /** Somebody has marked the invoice as unpaid since. */
+  undone: boolean
+  /** The client could pay online after this one. */
+  canPay: boolean
+  invoiceStatus: InvoiceStatus | ''
+}
+
+export interface PaymentStatus {
+  /** Why clients cannot pay online now. */
+  problem?: string
+  /** Why nobody can tell what becomes of payments made before it was turned off. */
+  unfollowed?: string
+  payments: Payment[]
+}
+
+export interface StripePanel {
+  enabled: boolean
+  hasKey: boolean
+  keyHint: string
+  live: boolean
+  hasSecret: boolean
+  webhook: string
+  events: string[]
+  heardAt: string | null
+  /** Something was paid since, and no message came about it. */
+  missed: boolean
+  problem?: string
+  /** Why it cannot be turned on. */
+  blocked?: string
+  unfinished: number
+  portalOff: boolean
+  /** For every client, unless one has its own settings. */
+  invoicesHidden: boolean
+}
+
+/** What an hour of somebody's time costs. */
+export interface PersonCost {
+  userId: number
+  name: string
+  active: boolean
+  /** Oldest first. The first has no date, and covers everything before the next. */
+  costs: { from: string | null; hourPence: number }[]
+}
+
+export interface ProfitRow {
+  /** Null for internal work. */
+  clientId: number | null
+  name: string
+  minutes: number
+  invoicedPence: number
+  costPence: number
+  profitPence: number
+  /** By people with no cost. */
+  uncostedMinutes: number
+  openMonths: number
+  /** Worked on, but not invoiced yet. */
+  fixedPence: number
+  /** Worked on in these months, and invoiced in others. */
+  fixedElsewherePence: number
+  /** Invoiced in these months, and worked on in others as well. */
+  fixedOverlapPence: number
+  /** Agreements over so far, which charge for it after these months. */
+  unsettled: number
+  /** Agreements that charged in these months for hours over from before as well. */
+  earlier: number
+}
+
+export interface Profit {
+  from: string
+  to: string
+  clients: ProfitRow[]
+  total: ProfitRow
+  noCost: { userId: number; name: string; minutes: number }[]
+  anyCosts: boolean
+  thisMonth: string
 }
 
 export type Group = 'client' | 'project' | 'person' | 'agreement' | 'month' | 'week' | 'day'
@@ -582,6 +765,11 @@ export interface PortalHome {
   months?: { month: string; minutes: number }[]
   invoices?: InvoiceSummary[]
   unpaidPence: number
+  /** Being paid online, and not part of what is to pay. */
+  arrivingPence?: number
+  requests?: PortalRequest[]
+  taxLabel?: string
+  companyName?: string
 }
 
 export interface PortalTime {
@@ -630,7 +818,7 @@ export interface EmailPanel extends EmailSettings {
 
 export interface SentEmail {
   id: number
-  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder' | 'nudge' | 'week-returned'
+  kind: 'invite' | 'reset' | 'sso' | 'portal-invite' | 'portal-reset' | 'invoice' | 'reminder' | 'extra-hours' | 'extra-hours-answer' | 'nudge' | 'week-returned'
   to: string
   /** For the company's own records. */
   copy?: boolean

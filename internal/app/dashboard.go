@@ -42,6 +42,7 @@ type ClientCard struct {
 	Agreements   int             `json:"agreements"` // in force today
 	Allowed      billing.Minutes `json:"allowedMinutes"`
 	Used         billing.Minutes `json:"usedMinutes"`
+	Extra        billing.Minutes `json:"extraMinutes,omitempty"` // agreed on top
 	Flags        []string        `json:"flags"`
 	LastWorkedOn *billing.Date   `json:"lastWorkedOn"`
 	EndsOn       *billing.Date   `json:"endsOn"`
@@ -198,9 +199,10 @@ func (a *App) assess(card *ClientCard, ledgers []*ledger, today billing.Date) er
 		}
 		card.Allowed += b.Allowed
 		card.Used += b.Used
-		if b.Used > b.Allowed {
+		card.Extra += b.Extra
+		if limit := b.Allowed + b.Extra; b.Used > limit {
 			flag(FlagOver)
-		} else if b.Used*100 >= b.Allowed*nearShare && b.Used > 0 {
+		} else if b.Used*100 >= limit*nearShare && b.Used > 0 {
 			flag(FlagNear)
 		}
 	}

@@ -66,7 +66,8 @@ Every type except a fixed-price project is a preset over the same settings, so t
 - **Changes to terms have a start date.** Moving Harbour to 15 hours from April does not alter January to March.
 - **A window's allowance is the sum of its months**, so a change partway through still works.
 - **Part months are pro-rated by day**, and a manager can override the figure.
-- **Overage is charged at the rate in force on the window's last day.**
+- **Overage is charged at the rate in force on the window's last day**, or at the rate a client agreed to for extra hours, if that is lower.
+- **Agreed extra hours do not add to the allowance.** They only fix the price of hours that turn out to be over. [How that works](features/clients-and-money.md#what-an-agreed-request-does-to-the-bill).
 - **The window and unused-hours settings last for the whole agreement.** Changing them means starting a new agreement.
 - **Ending an agreement early settles it on the end date.** Unused hours expire, as there is no next window.
 - **Closing a month locks its time entries.** Time added late counts in the next open month and is labelled with its real date. Issued invoices never change.
@@ -104,8 +105,8 @@ Every route in the API needs exactly one scope. A test tries each of them as eac
 | Work | Own time, assigned projects, own account | Everyone |
 | Clients | Dashboards, clients and teams, limited to the clients of their own teams | Anyone on a team, managers, admins |
 | Billing | Every client, agreements, projects, teams, month end, invoices | Managers, admins |
-| Admin | People, roles, company details, time settings, email, the client portal, authentication, activity | Admins |
-| Portal | One client's own time and invoices, as far as the portal's settings allow | That client's contacts, who have no other access |
+| Admin | People, roles, company details, time settings, email, the client portal, online payment, costs and profit, authentication, activity | Admins |
+| Portal | One client's own time and invoices, as far as the portal's settings allow. Answering requests for extra hours, and paying | That client's contacts, who have no other access |
 
 ### Teams
 
@@ -212,7 +213,16 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Off by default. An admin enters the company's own mail server, so nothing goes through anyone else.
 - Mail waits in a queue in the database. A slow or broken server holds nobody up, and a restart loses nothing.
 - Invoices go with a PDF. Invites and password links can be emailed or copied.
+- A request for extra hours can be emailed to the client, and whoever asked gets the answer.
 - Late payment reminders go out on up to three chosen days, counted from the due date, in office hours, and stop once an invoice is paid.
+
+## Extra hours, online payment and profit
+
+[What they do, rule by rule](features/clients-and-money.md).
+
+- A manager can ask a client to agree to extra hours before they are billed. A contact answers in the portal, and the record of it cannot be changed. No answer ever alters an invoice.
+- Clients can pay an invoice in the portal on Stripe's own page. It is off until an admin enters the company's own keys. Only a signed message from Stripe, or its answer to a question, marks an invoice as paid.
+- Admins can set what an hour of each person's time costs, and see the profit on each client. Nobody else can see either.
 
 ## Connections
 
@@ -242,6 +252,7 @@ Anyone should be able to run this without signing up for a service, so Hoursettl
 | Calendars | golang-ical for the format, rrule-go for repeats | An iCal address works with Google and Outlook, and needs no app registered with either. A private address on the server's own network cannot be reached. |
 | Invoices as PDFs | go-pdf | No browser needed on the server. |
 | Frontend | Vue 3, Tailwind, shadcn-vue and Vite | Built to static files that the Go program serves. The components live in the repo, and no dropdown or date picker is left to the browser. |
+| Online payment | Stripe Checkout, through its HTTP API | Card details stay with Stripe. It needs only a few calls, so there is no library for it. |
 | Excel | excelize | Writes large files without holding them all in memory. |
 | Running it | Docker Compose: Postgres and one Go program that also serves the Vue app, with Caddy for HTTPS if wanted | One command to try it. |
 
@@ -254,6 +265,8 @@ internal/httpapi/     routes, sessions, access checks, SCIM, exports
 internal/workbook/    writes Excel files
 internal/invoicepdf/  writes invoices as PDFs
 internal/mailer/      talks to the mail server
+internal/stripe/      talks to Stripe
+internal/fakestripe/  a pretend Stripe, for tests and the sample data
 internal/calendar/    reads people's calendars
 internal/csvfile/     reads CSV files as people save them
 internal/books/       talks to Xero and QuickBooks
@@ -284,6 +297,7 @@ compose.demo.yaml     sample data, nothing kept
 - `logo`, `portal_settings`, `client_portals` (a client's own settings), `contacts`
 - `saved_reports`, `events` (the activity log)
 - `email_settings`, `emails` (waiting and sent), `invoice_reminders`, `contact_resets` (password links that contacts asked for)
+- `extra_requests` (extra hours that clients were asked for), `stripe_settings`, `payments`, `person_costs`
 - `imports`, `api_keys`, `webhooks`, `webhook_messages`
 - `accounting` (the connection), `books` (each set of accounts it has been to), `book_contacts`, `book_invoices` (where each invoice is on its way there)
 
@@ -308,6 +322,7 @@ Each installation serves one company, so there is no `accounts` table.
 | 12. Email | Mail server, PDFs, invoices, links, late payment reminders | A test server that misbehaves loses nothing and sends nothing twice |
 | 13. Invoices | Drafts that can be changed, one invoice for several agreements, hiding an invoice | The same total appears on screen, in the PDF, in the portal, by email and in Excel |
 | 14. Time | Weekly approval, missing time emails, a live timer, calendar suggestions | Time that changes after it was approved always needs approving again |
+| 16. Clients and money | Extra hours agreed in the portal, online payment, profit | A pretend Stripe that repeats, reorders and loses its messages never gets an invoice wrong |
 | 17. Connections | Import, API keys, webhooks, Xero and QuickBooks | Every way a request can end leaves one invoice in the accounts |
 
 ## Not included
@@ -319,8 +334,6 @@ Each installation serves one company, so there is no `accounts` table.
 | Prepaid blocks of hours | Has no monthly cycle, so it needs its own rules |
 | Different rates per person | There is one rate per agreement |
 | Expenses | A separate workflow with receipts and approvals |
-| Online payment | Convenience, not needed to bill correctly |
-| Credit notes | A wrong invoice is voided and issued again |
+| Credit notes, part payments | A wrong invoice is voided and issued again. An invoice is paid in full or not at all |
 | Codes, passkeys or SSO for clients' contacts | They sign in with a password |
-| Cost and profit reports | Needs salary data and tighter access rules |
 | Several currencies | GBP only |

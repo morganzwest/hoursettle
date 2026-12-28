@@ -11,6 +11,7 @@ import AppSelect from '../components/AppSelect.vue'
 import ClientTable from '../components/ClientTable.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
+import ExtraRequests from '../components/ExtraRequests.vue'
 import MonthChart from '../components/MonthChart.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PersonAvatar from '../components/PersonAvatar.vue'
@@ -100,6 +101,7 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
       </Card>
 
       <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-1">
+        <ExtraRequests v-if="can('billing')" class="md:max-xl:col-span-2" />
         <Card v-if="team" class="md:max-xl:col-span-2">
           <CardHeader><CardTitle>Who looks after whom</CardTitle></CardHeader>
           <CardContent>

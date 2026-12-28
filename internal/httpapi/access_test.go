@@ -21,10 +21,12 @@ var scopes = map[string][]string{
 		"GET /api/sso/saml", "POST /api/sso/saml/acs", "GET /api/sso/saml/finish", "GET /api/sso/saml/metadata",
 		"GET /api/logo", "GET /api/portal/session", "POST /api/portal/login", "GET /api/portal/links/{secret}", "POST /api/portal/links/{secret}",
 		"POST /api/forgot", "POST /api/portal/forgot",
+		"POST /api/stripe/webhook",
 	},
 	// For people at a client, who are not users. No user can reach these.
 	"portal": {
 		"GET /api/portal/home", "GET /api/portal/time", "GET /api/portal/time.xlsx", "GET /api/portal/invoices/{invoice}", "GET /api/portal/invoices/{invoice}/pdf", "POST /api/portal/password",
+		"POST /api/portal/extra/{id}", "POST /api/portal/invoices/{invoice}/pay",
 	},
 	"work": {
 		"GET /api/projects", "GET /api/balances", "GET /api/time", "POST /api/time", "PUT /api/time/{id}", "DELETE /api/time/{id}",
@@ -53,6 +55,8 @@ var scopes = map[string][]string{
 		"GET /api/reports/saved", "POST /api/reports/saved", "DELETE /api/reports/saved/{id}", "GET /api/invoices", "GET /api/invoices.csv", "POST /api/invoices/{id}/issue", "PUT /api/invoices/{id}/status",
 		"PUT /api/invoices/{id}/draft", "POST /api/invoices/{id}/combine", "POST /api/invoices/{id}/move-out", "POST /api/invoices/{id}/redraft", "PUT /api/invoices/{id}/options",
 		"GET /api/invoices/{id}/email", "POST /api/invoices/{id}/email", "PUT /api/invoices/{id}/reminders", "GET /api/email-status",
+		"GET /api/agreements/{id}/extra", "POST /api/agreements/{id}/extra", "GET /api/extra", "DELETE /api/extra/{id}",
+		"GET /api/invoices/{id}/payments", "GET /api/payment-status", "POST /api/payments/{payment}/dealt-with",
 		"GET /api/imports", "POST /api/imports/{kind}", "GET /api/imports/{kind}/example.csv", "POST /api/imports/{kind}/missing.csv", "DELETE /api/imports/{id}",
 		"GET /api/books", "POST /api/books/check", "GET /api/books/contacts", "GET /api/invoices/{id}/books", "POST /api/invoices/{id}/books", "PUT /api/invoices/{id}/books/contact",
 	},
@@ -62,6 +66,7 @@ var scopes = map[string][]string{
 		"POST /api/invites", "DELETE /api/invites/{id}",
 		"GET /api/time-settings", "PUT /api/time-settings",
 		"GET /api/email", "PUT /api/email", "POST /api/email/test", "POST /api/email/reminders", "GET /api/email/sent",
+		"GET /api/online-payment", "PUT /api/online-payment", "GET /api/profit", "GET /api/costs", "PUT /api/costs/{id}", "DELETE /api/costs/{id}",
 		"GET /api/keys", "POST /api/keys", "DELETE /api/keys/{id}",
 		"GET /api/webhooks", "POST /api/webhooks", "PUT /api/webhooks/{id}", "DELETE /api/webhooks/{id}", "POST /api/webhooks/{id}/secret",
 		"POST /api/webhooks/{id}/test", "GET /api/webhooks/{id}/messages", "POST /api/webhooks/{id}/messages/{message}",

@@ -94,6 +94,8 @@ type InvoiceSummary struct {
 	DueOn         *billing.Date  `json:"dueOn"`
 	PaidOn        *billing.Date  `json:"paidOn"`
 	Overdue       bool           `json:"overdue"`
+	Arriving      bool           `json:"arriving,omitempty"`      // an online payment is on its way
+	Failed        bool           `json:"paymentFailed,omitempty"` // the last one did not go through
 	Reference     string         `json:"reference"`
 	Subtotal      billing.Pence  `json:"subtotalPence"`
 	TaxRate       int32          `json:"taxRateBasisPoints"`
@@ -109,6 +111,7 @@ type Invoice struct {
 	DueOn          *billing.Date `json:"dueOn"`
 	PaidOn         *billing.Date `json:"paidOn"`
 	Overdue        bool          `json:"overdue"`
+	Arriving       bool          `json:"arriving,omitempty"` // an online payment is on its way
 	SellerName     string        `json:"sellerName"`
 	SellerAddress  string        `json:"sellerAddress"`
 	CompanyNumber  string        `json:"companyNumber"`
@@ -220,6 +223,14 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 	if err != nil {
 		return nil, err
 	}
+	ids := []int64{}
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	attempts, err := a.attempts(ctx, a.q, ids...)
+	if err != nil {
+		return nil, err
+	}
 	out := []InvoiceSummary{}
 	for _, r := range rows {
 		rate := r.TaxRateBp
@@ -235,6 +246,12 @@ func (a *App) invoiceSummaries(ctx context.Context, rows []store.ListInvoicesRow
 			IssuedOn: datePtr(r.IssuedOn), DueOn: due, PaidOn: datePtr(r.PaidOn), Overdue: a.overdue(r.Status, due),
 			Reference: r.BuyerReference, Subtotal: subtotal, TaxRate: rate, Tax: tax, Total: subtotal + tax,
 		})
+		if s := &out[len(out)-1]; r.Status == Issued {
+			s.Failed = attempts[r.ID] == payFailed
+			if s.Arriving = attempts[r.ID] == payProcessing; s.Arriving {
+				s.Overdue = false
+			}
+		}
 	}
 	return out, nil
 }
@@ -299,6 +316,11 @@ func (a *App) invoice(ctx context.Context, r store.Invoice) (Invoice, error) {
 		SellerName: r.SellerName, SellerAddress: r.SellerAddress, PaymentDetails: r.PaymentDetails,
 		BuyerName: r.BuyerName, BuyerContact: r.BuyerContact, BuyerAddress: r.BuyerAddress,
 		TaxLabel: r.TaxLabel, TaxRate: r.TaxRateBp, Lines: []InvoiceLine{},
+	}
+	if attempts, err := a.attempts(ctx, a.q, r.ID); err != nil {
+		return inv, err
+	} else if attempts[r.ID] == payProcessing && r.Status == Issued {
+		inv.Arriving, inv.Overdue = true, false
 	}
 	if r.Status == Draft {
 		h, err := loadLetterhead(ctx, a.q, r.ClientID)
@@ -415,6 +437,7 @@ func (a *App) IssueInvoice(ctx context.Context, id int64, revision *int32, mail 
 
 // MarkInvoice moves an issued invoice to paid or void, or a paid one back.
 func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
+	defer wake(a.paying) // to close its payment page
 	voided := ""
 	if status == Void {
 		// Voiding it in the accounts may take a moment, and must not be left
@@ -439,6 +462,12 @@ func (a *App) MarkInvoice(ctx context.Context, id int64, status string) error {
 		}
 		if status == Void {
 			if err := a.noteVoided(ctx, q, inv, voided); err != nil {
+				return err
+			}
+		}
+		if status == Issued {
+			// Somebody knows better, such as after a refund.
+			if err := q.UndoPayments(ctx, &id); err != nil {
 				return err
 			}
 		}
@@ -486,6 +515,9 @@ func (a *App) markInvoice(ctx context.Context, q *store.Queries, inv store.Invoi
 	if err := q.SetInvoiceStatus(ctx, p); err != nil {
 		return err
 	}
+	if err := q.ForgetPaymentsLeft(ctx, &id); err != nil {
+		return err
+	}
 	if status == Void {
 		if err := q.ReleaseParts(ctx, id); err != nil {
 			return err
@@ -493,7 +525,7 @@ func (a *App) markInvoice(ctx context.Context, q *store.Queries, inv store.Invoi
 	}
 	if status == Issued {
 		// They would ask for all of it, so not if some is paid in the accounts.
-		part, err := q.PartPaidInBooks(ctx, id)
+		part, err := q.MuchPaidInBooks(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -510,6 +542,16 @@ func (a *App) markInvoice(ctx context.Context, q *store.Queries, inv store.Invoi
 		cancel.Kind = new(mailReminder)
 	}
 	if status == Paid || status == Void {
+		// Nobody should pay it now. Whoever locks a payment has the invoice first.
+		if _, err := q.CheckPaymentsNow(ctx, store.CheckPaymentsNowParams{Now: a.now(), Invoice: &id}); err != nil {
+			return err
+		}
+		if status == Void && inv.Status == Paid {
+			// It was paid online while it was being voided in the accounts.
+			if err := q.FlagPaymentsOfVoid(ctx, &id); err != nil {
+				return err
+			}
+		}
 		if err := q.CancelEmails(ctx, cancel); err != nil {
 			return err
 		}

@@ -416,7 +416,7 @@ const remove = () =>
               <span class="truncate font-medium" :title="`${b.clientName}: ${b.agreementName}`">{{ b.clientName }}: {{ b.agreementName }}</span>
               <span class="whitespace-nowrap text-muted-foreground">{{ b.last ? `to ${shortMonth(b.last)}` : 'estimate' }}</span>
             </p>
-            <HoursBar :used="b.usedMinutes" :allowed="b.allowedMinutes" />
+            <HoursBar :used="b.usedMinutes" :allowed="b.allowedMinutes" :extra="b.extraMinutes" />
           </li>
         </ul>
       </CardContent>
