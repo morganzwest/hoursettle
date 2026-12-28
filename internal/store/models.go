@@ -293,6 +293,7 @@ type Project struct {
 type ProjectMember struct {
 	ProjectID int64
 	UserID    int64
+	AddedOn   time.Time
 }
 
 type RecoveryCode struct {

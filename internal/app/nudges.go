@@ -65,7 +65,8 @@ func nudgesOn(s store.TimeSetting, friday billing.Date) bool {
 
 // nudges reports whether somebody could get an email on a Friday.
 func (a *App) nudges(s store.TimeSetting, w store.ListWorkersRow, friday billing.Date) bool {
-	return nudgesOn(s, friday) && !friday.Time().Before(w.OwnFrom) && a.dateHere(w.CreatedAt).Before(billing.Monday(friday))
+	from, ok := a.logsSince(w)
+	return ok && nudgesOn(s, friday) && !friday.Time().Before(w.OwnFrom) && from.Before(billing.Monday(friday))
 }
 
 // queueWeekEmail adds an email about somebody's week, if email is on.
@@ -136,16 +137,16 @@ func (a *App) shortWeek(ctx context.Context, q *store.Queries, person int64, mon
 // weekEmailFits reports whether an email about a week is still true.
 func (a *App) weekEmailFits(ctx context.Context, e store.Email) (bool, error) {
 	first := billing.DateOf(*e.Week)
+	person, err := a.q.GetUser(ctx, *e.UserID)
+	if err != nil || !person.Active || person.Email != e.Recipient {
+		return false, err // an old address may be somebody else's by now
+	}
 	if e.Kind == mailNudge {
 		if a.today() != first.AddDays(4) {
 			return false, nil
 		}
 		short, err := a.shortWeek(ctx, a.q, *e.UserID, first)
 		return short != nil, err
-	}
-	person, err := a.q.GetUser(ctx, *e.UserID)
-	if err != nil || !person.Active {
-		return false, err
 	}
 	sheet, err := a.q.GetTimesheet(ctx, store.GetTimesheetParams{UserID: *e.UserID, FirstDay: *e.Week})
 	return sheet.Status == weekReturned, err

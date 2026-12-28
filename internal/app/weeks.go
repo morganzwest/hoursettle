@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -40,6 +41,12 @@ func needsApproval(s store.TimeSetting, w store.ListWeeksRow) bool {
 // finished reports whether every invoice that a week's time could be on has
 // been drawn up, so that approving it would change nothing.
 func finished(w store.ListWeeksRow) bool { return w.Billable > 0 && w.Locked == w.Billable }
+
+// emptied reports whether time was put in a week from before approval began,
+// and taken out again.
+func emptied(s store.TimeSetting, w store.ListWeeksRow) bool {
+	return w.Status == weekOpen && w.Minutes == 0 && w.FirstDay.Before(s.ApprovalFrom)
+}
 
 func stretch(w store.ListWeeksRow) billing.Stretch {
 	return billing.StretchOf(billing.DateOf(w.FirstDay))
@@ -81,8 +88,9 @@ func (a *App) weekChanged(ctx context.Context, q *store.Queries, by User, owner 
 		} else if err != nil {
 			return err
 		}
-		// Otherwise time could be put in an old week to get round approval.
-		late := s.Approval != approvalOff && part.First.Time().Before(s.ApprovalFrom) && !sheet.Late
+		// Otherwise time could be put in an old week to get round approval. Until
+		// the first week has begun, there is nothing to get round.
+		late := s.Approval != approvalOff && !s.ApprovalFrom.After(a.today().Time()) && part.First.Time().Before(s.ApprovalFrom) && !sheet.Late
 		if sheet.Status != weekApproved && !late {
 			continue
 		}
@@ -113,12 +121,17 @@ func expects(s store.TimeSetting, w store.ListWorkersRow) billing.Minutes {
 	return 0
 }
 
-// logsTime reports whether a person should have time in every week.
-func logsTime(w store.ListWorkersRow) bool {
+// logsSince is the first day from which a person should have time in every
+// week, if they should at all: when they joined, or were put on a project.
+func (a *App) logsSince(w store.ListWorkersRow) (day billing.Date, ok bool) {
+	day = a.dateHere(w.CreatedAt)
 	if w.OwnMinutes != nil {
-		return *w.OwnMinutes > 0
+		return day, *w.OwnMinutes > 0
 	}
-	return w.OnProject
+	if on := billing.DateOf(w.OnSince); on.After(day) {
+		day = on
+	}
+	return day, w.OnProject
 }
 
 // worker returns what is expected of one person, or nil if their account is off.
@@ -162,7 +175,7 @@ func (a *App) waitingWeeks(ctx context.Context, s store.TimeSetting, viewer int6
 	for _, r := range rows {
 		known[key{r.UserID, billing.DateOf(r.FirstDay)}] = true
 	}
-	rows = slices.DeleteFunc(rows, finished)
+	rows = slices.DeleteFunc(rows, func(w store.ListWeeksRow) bool { return finished(w) || emptied(s, w) })
 
 	since := billing.Monday(today).AddDays(-7 * emptyWeeks)
 	sheets, err := a.q.ListTimesheets(ctx, store.ListTimesheetsParams{FirstDay: since.In().First().Time(), UserID: person})
@@ -177,13 +190,14 @@ func (a *App) waitingWeeks(ctx context.Context, s store.TimeSetting, viewer int6
 		return nil, err
 	}
 	for _, w := range workers {
-		if !logsTime(w) {
+		from, ok := a.logsSince(w)
+		if !ok {
 			continue
 		}
 		for monday := since; !monday.After(today); monday = monday.AddDays(7) {
 			for _, part := range billing.Stretches(monday) {
 				if part.Last.Before(today) && part.HasWorkday() && !part.First.Time().Before(s.ApprovalFrom) &&
-					!part.Last.Before(a.dateHere(w.CreatedAt)) && !known[key{w.ID, part.First}] {
+					!part.Last.Before(from) && !known[key{w.ID, part.First}] {
 					rows = append(rows, store.ListWeeksRow{UserID: w.ID, Name: w.Name, Active: true, FirstDay: part.First.Time(), Covered: true, Status: weekOpen})
 				}
 			}
@@ -259,7 +273,11 @@ func (a *App) Week(ctx context.Context, u User, day billing.Date) (WeekView, err
 			Note: w.Note, Reason: w.Reason, By: w.DecidedBy, Needed: needsApproval(s, w), Closed: finished(w),
 		}
 		// An empty week is asked for only from those who should have time in it.
-		expected := worker != nil && logsTime(*worker) && part.HasWorkday() && !part.Last.Before(a.dateHere(worker.CreatedAt))
+		expected := false
+		if worker != nil && part.HasWorkday() && !emptied(s, w) {
+			from, ok := a.logsSince(*worker)
+			expected = ok && !part.Last.Before(from)
+		}
 		p.Asked = p.Needed && !p.Closed && (w.Status == weekOpen && (w.Minutes > 0 || expected) || w.Status == weekReturned)
 		out.Parts = append(out.Parts, p)
 	}
@@ -399,7 +417,8 @@ type ApprovalWeek struct {
 	Reason      string          `json:"reason"`
 	SubmittedAt *time.Time      `json:"submittedAt"`
 	Over        bool            `json:"over"`
-	// Version is what they approve. It changes with the time.
+	// Version is what they approve. It changes with the time, and with what
+	// anybody has decided.
 	Version string `json:"version"`
 	// Expected is for the whole week, so it is left out for part of one.
 	Expected *billing.Minutes `json:"expectedMinutes"`
@@ -410,12 +429,20 @@ func (a *App) approvalWeek(w store.ListWeeksRow, expected map[int64]billing.Minu
 	out := ApprovalWeek{
 		WeekRef: WeekRef{part.First, part.Last, w.Status}, UserID: w.UserID, UserName: w.Name, Active: w.Active,
 		Minutes: billing.Minutes(w.Minutes), Billable: billing.Minutes(w.Billable), Locked: billing.Minutes(w.Locked),
-		Changed: w.Changed, Note: w.Note, Reason: w.Reason, SubmittedAt: w.SubmittedAt, Over: part.Last.Before(a.today()), Version: w.Version,
+		Changed: w.Changed, Note: w.Note, Reason: w.Reason, SubmittedAt: w.SubmittedAt, Over: part.Last.Before(a.today()), Version: version(w),
 	}
 	if n := expected[w.UserID]; n > 0 && len(billing.Stretches(part.First)) == 1 {
 		out.Expected = &n
 	}
 	return out
+}
+
+func version(w store.ListWeeksRow) string {
+	at := int64(0)
+	if w.SubmittedAt != nil {
+		at = w.SubmittedAt.UnixMicro()
+	}
+	return fmt.Sprintf("%s-%d-%s", w.Status, at, w.Version)
 }
 
 func (u User) approves() bool {
@@ -503,6 +530,7 @@ type ApprovalDetail struct {
 }
 
 var (
+	errWeekMoved = conflict("This week has changed since you opened it. Check it, then decide.")
 	// The same whether it is out of their reach or there is no such person.
 	errNotApprover = &Error{NotFound, "That is not a week you can approve."}
 	errNoWeek      = invalid("Choose a week.")
@@ -587,12 +615,12 @@ func (a *App) decide(ctx context.Context, u User, d Decision, fn func(*store.Que
 		switch {
 		case s.Approval == approvalOff:
 			return conflict("Approving weeks is turned off.")
-		case w.Status == weekApproved:
-			return conflict("This week is already approved.")
 		case !needsApproval(s, w):
 			return conflict("This week is from before approval began.")
 		case finished(w):
 			return conflict("The months this time counts in are closed, so there is nothing left to approve.")
+		case version(w) != d.Version:
+			return errWeekMoved
 		}
 		now := a.now()
 		p := store.PutTimesheetParams{
@@ -610,8 +638,8 @@ func (a *App) decide(ctx context.Context, u User, d Decision, fn func(*store.Que
 // approved without being submitted, for a person who is not there to do it.
 func (a *App) ApproveWeek(ctx context.Context, u User, d Decision) error {
 	return a.decide(ctx, u, d, func(q *store.Queries, person store.User, w store.ListWeeksRow, p *store.PutTimesheetParams) error {
-		if w.Version != d.Version {
-			return conflict("The time has changed since you opened this. Check it, then approve it.")
+		if w.Status == weekApproved {
+			return conflict("This week is already approved.")
 		}
 		p.Status, p.Changed = weekApproved, false
 		if w.Status == weekSubmitted {
@@ -624,7 +652,8 @@ func (a *App) ApproveWeek(ctx context.Context, u User, d Decision) error {
 	})
 }
 
-// ReturnWeek sends a submitted week back, with a reason.
+// ReturnWeek sends a week back, with a reason. It can be one that was approved
+// by mistake, as long as its months are open.
 func (a *App) ReturnWeek(ctx context.Context, u User, d Decision) error {
 	if err := text(&d.Reason, "a reason, so that they know what to fix", 500); err != nil {
 		return err
@@ -633,7 +662,7 @@ func (a *App) ReturnWeek(ctx context.Context, u User, d Decision) error {
 		return errUnprintable
 	}
 	err := a.decide(ctx, u, d, func(q *store.Queries, person store.User, w store.ListWeeksRow, p *store.PutTimesheetParams) error {
-		if w.Status != weekSubmitted {
+		if w.Status != weekSubmitted && w.Status != weekApproved {
 			return conflict("Only a week that was submitted can be sent back.")
 		}
 		p.Status, p.Reason = weekReturned, d.Reason
@@ -686,6 +715,11 @@ func (a *App) checkMonth(ctx context.Context, item *MonthEndItem) error {
 	first, last := item.Month.First().Time(), item.Month.Last().Time()
 	if first.Before(s.ApprovalFrom) {
 		first = s.ApprovalFrom
+	}
+	for _, end := range []*billing.Date{item.Agreement.End, new(a.today())} {
+		if end != nil && end.Time().Before(last) {
+			last = end.Time()
+		}
 	}
 	if first.After(last) {
 		return nil

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ChevronDownIcon } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,7 +32,11 @@ const days = computed(() => {
 })
 
 const submitted = computed(() => shown.value.status === 'submitted')
-const canDecide = computed(() => submitted.value || (shown.value.over && shown.value.status !== 'approved'))
+const approved = computed(() => shown.value.status === 'approved')
+const closed = computed(() => shown.value.billableMinutes > 0 && shown.value.lockedMinutes === shown.value.billableMinutes)
+const canApprove = computed(() => submitted.value || (shown.value.over && !approved.value))
+/** One approved by mistake can go back too, until its month is closed. */
+const canReturn = computed(() => submitted.value || (approved.value && !closed.value))
 const facts = computed(() => {
   const w = shown.value
   if (w.status === 'approved') return 'Approved'
@@ -39,26 +44,36 @@ const facts = computed(() => {
   return w.status === 'returned' ? 'Sent back' : w.over ? 'Not submitted' : 'Not over yet, and not submitted'
 })
 
+const router = useRouter()
+/** It may have changed, so show it as it is now, and still say what was wrong. */
+async function refused(problem: string) {
+  open.value = true
+  await load()
+  error.value = problem
+}
 async function approve() {
   if (busy.value) return
   const ok = await run(async () => {
     await api.post('/approvals/approve', { userId: props.week.userId, first: props.week.first, version: shown.value.version })
-    toast.success(`Approved ${props.week.userName}, ${range(props.week)}`)
+    toast.success(`Approved ${props.week.userName}, ${range(props.week)}`, {
+      duration: 10_000,
+      action: { label: 'Open', onClick: () => void router.push({ path: '/approvals', query: { person: props.week.userId, week: props.week.first } }) },
+    })
   })
-  if (ok) return emit('decided')
-  // It may have changed, so show it as it is now, and still say what was wrong.
-  const problem = error.value
-  open.value = true
-  await load()
-  error.value = problem
+  if (ok) emit('decided')
+  else await refused(error.value)
 }
 
 const returning = ref(false)
 const reason = ref('')
 const back = useAction()
 const sendBack = async () => {
-  const ok = await back.run(() => api.post('/approvals/return', { userId: props.week.userId, first: props.week.first, reason: reason.value }))
-  if (!ok) return
+  const ok = await back.run(() => api.post('/approvals/return', { userId: props.week.userId, first: props.week.first, version: shown.value.version, reason: reason.value }))
+  if (!ok && !reason.value.trim()) return
+  if (!ok) {
+    returning.value = false
+    return refused(back.error.value)
+  }
   returning.value = false
   reason.value = ''
   toast.success(`Sent back to ${props.week.userName}`)
@@ -84,9 +99,9 @@ const ask = () => {
         </span>
       </button>
       <p class="text-sm whitespace-nowrap tabular-nums max-sm:pl-6"><span class="font-medium">{{ clock(shown.minutes) }}</span>{{ ' ' }}<span class="text-muted-foreground">{{ shown.expectedMinutes ? `of ${clock(shown.expectedMinutes)}` : 'logged' }}</span></p>
-      <div v-if="canDecide" class="flex justify-end gap-2 sm:w-44">
-        <Button v-if="submitted" variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Send back ${week.userName}, ${range(week)}`" @click="ask">Send back</Button>
-        <Button size="sm" :variant="submitted ? 'default' : 'outline'" :aria-disabled="busy" :aria-label="`Approve ${week.userName}, ${range(week)}`" @click="approve">Approve</Button>
+      <div v-if="canApprove || canReturn" class="flex flex-wrap justify-end gap-2 max-[22rem]:col-span-full sm:w-44">
+        <Button v-if="canReturn" variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Send back ${week.userName}, ${range(week)}`" @click="ask">Send back</Button>
+        <Button v-if="canApprove" size="sm" :variant="submitted ? 'default' : 'outline'" :aria-disabled="busy" :aria-label="`Approve ${week.userName}, ${range(week)}`" @click="approve">Approve</Button>
       </div>
     </div>
     <ErrorNote class="mt-2" :message="error" />

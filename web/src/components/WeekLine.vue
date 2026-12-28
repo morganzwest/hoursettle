@@ -58,12 +58,16 @@ const why = computed(() => {
 })
 function ask(parts: WeekPart[]) {
   chosen.value = parts
+  note.value = before(parts)
   error.value = ''
   asking.value = true
 }
+/** What they wrote last time still holds, unless they change it. */
+const before = (parts: WeekPart[]) => parts.map((p) => p.note).find(Boolean) ?? ''
 /** Asks first if it is early, or there is time missing. */
 function start(parts: WeekPart[]) {
   chosen.value = parts
+  note.value = before(parts)
   if (early.value || short.value) ask(parts)
   else void submit()
 }
@@ -84,10 +88,11 @@ const said = computed(() => props.week.parts.every((p) => p.status !== 'open'))
           <ClockIcon v-else class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <span>
             <span v-if="!whole(p)" class="font-medium">{{ range(p) }}: </span>
-            <template v-if="p.status === 'approved'">Approved{{ p.by ? ` by ${p.by}` : '' }}. <span class="text-muted-foreground">You can still change it{{ week.approvers.length ? ', but it then needs approving again' : '' }}.</span></template>
+            <template v-if="p.status === 'approved'">Approved{{ p.by ? ` by ${p.by}` : '' }}. <span class="text-muted-foreground">{{ p.closed ? 'Its month is closed.' : `You can still change it${week.approvers.length ? ', but it then needs approving again' : ''}.` }}</span></template>
             <template v-else-if="p.status === 'submitted'">{{ p.changed ? 'Changed since it was approved, so it needs approving again.' : 'Submitted.' }} <span v-if="who" class="text-muted-foreground">It is with {{ who }}.</span></template>
             <template v-else-if="p.status === 'returned'"><span class="font-medium">{{ p.by || 'Somebody' }} sent this back:</span> {{ p.reason }}</template>
             <template v-else>Not submitted yet<template v-if="late && missing">, and {{ words(missing) }} short</template>.</template>
+            <span v-if="p.note && (p.status === 'submitted' || p.status === 'returned')" class="block text-xs break-words text-muted-foreground">Your note: {{ p.note }}</span>
           </span>
         </p>
         <Button v-if="ready.some((r) => r.first === p.first)" size="sm" :variant="late || p.status === 'returned' ? 'default' : 'outline'" :aria-disabled="busy" @click="start(p.of)">

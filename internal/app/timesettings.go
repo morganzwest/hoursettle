@@ -136,7 +136,7 @@ func (a *App) UpdateTimeSettings(ctx context.Context, in TimeSettings) error {
 		}
 		if in.Approval == approvalOff {
 			p.ApprovalFrom = row.ApprovalFrom
-		} else if old.Approval != approvalOff && old.ApprovalFrom != in.ApprovalFrom || old.Approval == approvalOff {
+		} else if old.Approval == approvalOff || in.ApprovalFrom.After(old.ApprovalFrom) {
 			// A new start. What was changed before it no longer matters.
 			if err := q.ForgetLateWeeks(ctx); err != nil {
 				return err
@@ -151,6 +151,9 @@ func (a *App) UpdateTimeSettings(ctx context.Context, in TimeSettings) error {
 		next := a.nextFriday().Time()
 		skipped := row.NudgesSkip != nil && row.NudgesSkip.Equal(next)
 		if in.SkipNext != skipped {
+			if row.NudgesSkip != nil && billing.DateOf(*row.NudgesSkip) == a.today() {
+				p.NudgesFrom = *a.tomorrow() // today is still skipped
+			}
 			p.NudgesSkip = nil
 			if in.SkipNext {
 				p.NudgesSkip = &next
@@ -162,6 +165,9 @@ func (a *App) UpdateTimeSettings(ctx context.Context, in TimeSettings) error {
 		if old.Calendars && !in.Calendars {
 			// Nobody could remove their own any more.
 			if err := q.DeleteCalendars(ctx); err != nil {
+				return err
+			}
+			if err := q.ForgetIgnored(ctx, nil); err != nil {
 				return err
 			}
 			a.calendars.forgetAll()
@@ -261,7 +267,16 @@ func (a *App) TimeFeatures(ctx context.Context, u User) (TimeFeatures, error) {
 		return out, err
 	}
 	out.Expected = w != nil && expects(s, *w) > 0
-	out.Timer = s.Timers && (u.Can(ScopeBilling) || w != nil && w.OnProject) // or they have nothing to use it for
+	logs := u.Can(ScopeBilling) || w != nil && w.OnProject // or they have nothing to use the rest for
+	out.Timer = s.Timers && logs
+	if s.Calendars && !logs {
+		// They can still remove one that they connected.
+		if c, err := a.Calendar(ctx, u); err != nil {
+			return out, err
+		} else if !c.Connected {
+			out.Calendar = false
+		}
+	}
 	if !out.Timer {
 		// One that was running when they were turned off can still be stopped.
 		t, err := a.Timer(ctx, u)

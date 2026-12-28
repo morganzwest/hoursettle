@@ -75,7 +75,12 @@ func (p *person) approve(whose *person, first string, want int) {
 
 func (p *person) sendBack(whose *person, first, reason string, want int) {
 	p.w.t.Helper()
-	p.call("POST", "/api/approvals/return", obj{"userId": whose.id, "first": first, "reason": reason}, want)
+	status := 200
+	if want == 404 {
+		status = 404
+	}
+	week := p.call("GET", "/api/approvals/week?user="+str(whose.id)+"&first="+first, nil, status)
+	p.call("POST", "/api/approvals/return", obj{"userId": whose.id, "first": first, "version": at(week, "version"), "reason": reason}, want)
 }
 
 // listed names the weeks in a list of approvals.
@@ -136,9 +141,15 @@ func TestSubmittingAndApproving(t *testing.T) {
 	w.expect("still submitted", sam.statuses("2026-03-09"), "submitted")
 	grace.call("POST", "/api/approvals/approve", obj{"userId": sam.id, "first": "2026-03-09", "version": stale}, 409)
 
+	seen := at(grace.get("/api/approvals"), "submitted", 0, "version")
 	grace.sendBack(sam, "2026-03-09", " ", 422)
 	grace.sendBack(sam, "2026-03-09", "Which project was this?", 204)
 	grace.sendBack(sam, "2026-03-09", "Again", 409)
+
+	// Nor can one approver undo what another has just decided.
+	submitted := at(sam.get("/api/week?day=2026-03-09"), "parts", 0, "status")
+	w.expect("sent back", submitted, "returned")
+	grace.call("POST", "/api/approvals/approve", obj{"userId": sam.id, "first": "2026-03-09", "version": seen}, 409)
 	week := at(sam.get("/api/week?day=2026-03-09"), "parts", 0)
 	w.expect("reason", at(week, "reason"), "Which project was this?")
 	w.expect("by", at(week, "by"), "Sam")
@@ -149,6 +160,10 @@ func TestSubmittingAndApproving(t *testing.T) {
 	grace.approve(sam, "2026-03-09", 204)
 	grace.approve(sam, "2026-03-09", 409)
 	w.expect("approved", sam.statuses("2026-03-09"), "approved")
+	grace.sendBack(sam, "2026-03-09", "Approved by mistake", 204)
+	w.expect("taken back", sam.statuses("2026-03-09"), "returned asked")
+	sam.submit(204, "2026-03-09")
+	grace.approve(sam, "2026-03-09", 204)
 	sam.submit(204, "2026-03-09")
 	w.expect("still approved", sam.statuses("2026-03-09"), "approved")
 
@@ -353,6 +368,29 @@ func TestWhoIsAskedForAWeek(t *testing.T) {
 	w.expect("a timer", at(sam.get("/api/session"), "time", "timer"), true)
 	w.expect("nothing to time", at(tom.get("/api/session"), "time", "timer"), false)
 
+	// Nor from before they were on a project.
+	priya.call("PUT", "/api/projects/"+project, obj{"name": "Research", "memberIds": []int64{sam.id, tom.id}, "active": true}, 204)
+	w.expect("put on one today", tom.statuses("2026-03-09"), "open")
+	w.expect("and asked from now on", tom.statuses("2026-03-18"), "open asked")
+	w.expect("still on it", sam.statuses("2026-03-09"), "open asked")
+
+	// An old week that is emptied again needs nothing.
+	slip := entry(project, "2026-01-12", 60)
+	slip["billable"] = false
+	id := sam.add("/api/time", slip)
+	w.expect("a slip", sam.statuses("2026-01-12"), "open asked")
+	sam.call("DELETE", "/api/time/"+id, nil, 204)
+	w.expect("undone", sam.statuses("2026-01-12"), "open")
+	w.expect("not overdue", strings.Contains(str(at(sam.get("/api/week?day=2026-03-18"), "overdue")), "2026-01-12"), false)
+
+	// Before the first week, time is logged as ever.
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-23"})
+	today := entry(project, "2026-03-18", 60)
+	today["billable"] = false
+	sam.add("/api/time", today)
+	w.expect("not begun", sam.statuses("2026-03-18"), "open")
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-02-23"})
+
 	// Time added long after the week has to be submitted, however old it is.
 	old := entry(project, "2025-02-03", 60)
 	old["billable"] = false
@@ -451,6 +489,9 @@ func TestMissingTimeEmails(t *testing.T) {
 	priya.setTime(obj{"weekMinutes": 1200, "skipNext": true})
 	friday("2026-03-27", 17)
 	w.expect("skipped", recipients(w.deliver(smtp)), []string{})
+	priya.call("POST", "/api/login", obj{"email": "priya@example.com", "password": password}, 200)
+	priya.setTime(obj{"weekMinutes": 1200, "skipNext": true}) // the next one, by now
+	w.expect("still skipped", recipients(w.deliver(smtp)), []string{})
 	priya.setTime(obj{"weekMinutes": 1200, "nudges": false})
 	friday("2026-04-03", 17)
 	w.expect("off", recipients(w.deliver(smtp)), []string{})
@@ -744,7 +785,7 @@ func TestCalendar(t *testing.T) {
 	id := sam.add("/api/time", log)
 	sam.call("POST", "/api/time", log, 409)
 	w.expect("known", titles(), []string{"03-09 09:00 Stand-up known", "03-16 09:00 Stand-up known", "03-17 10:00 Doctor", "03-18 10:00 Harbour call"})
-	w.expect("as before", at(sam.get(list), "meetings", 0, "description"), "Stand-up with Harbour")
+	w.expect("in its own words", at(sam.get(list), "meetings", 0, "description"), "Stand-up")
 	call := entry(project, "2026-02-03", 15)
 	call["description"] = "harbour CALL"
 	sam.add("/api/time", call)
@@ -772,7 +813,27 @@ func TestCalendar(t *testing.T) {
 	))
 	w.now = w.now.Add(11 * time.Minute)
 	w.expect("moved", titles(), []string{"03-09 10:30 Stand-up known", "03-16 10:30 Stand-up known", "03-18 10:00 Harbour call known"})
-	sam.call("DELETE", "/api/time/"+id, nil, 204)
+
+	// Or to another day of the week. A meeting that starts to repeat is the
+	// same one, and so is time that they logged themselves in the same words.
+	once := entry(project, "2026-03-18", 60)
+	once["meeting"], once["description"] = key(2), "Harbour call"
+	logged := sam.add("/api/time", once)
+	hand := entry(project, "2026-03-17", 45)
+	hand["description"] = "budget REVIEW"
+	byHand := sam.add("/api/time", hand)
+	serve(ical(
+		"UID:standup\nDTSTART:20260303T103000Z\nDURATION:PT15M\nRRULE:FREQ=WEEKLY\nSUMMARY:Stand-up",
+		"UID:call\nDTSTART:20260318T100000Z\nDURATION:PT1H\nRRULE:FREQ=WEEKLY\nSUMMARY:Harbour call",
+		"UID:budget\nDTSTART:20260317T100000Z\nDURATION:PT1H\nSUMMARY:Budget review",
+	))
+	w.now = w.now.Add(11 * time.Minute)
+	w.expect("nothing twice", titles(), []string{"03-10 10:30 Stand-up known", "03-17 10:30 Stand-up known"})
+	for _, id := range []string{id, logged, byHand} {
+		sam.call("DELETE", "/api/time/"+id, nil, 204)
+	}
+	serve(ical("UID:standup\nDTSTART:20260302T103000Z\nDURATION:PT15M\nRRULE:FREQ=WEEKLY\nSUMMARY:Stand-up"))
+	w.now = w.now.Add(11 * time.Minute)
 
 	// None in a week that is approved.
 	priya.setTime(obj{"calendars": true, "approval": "warn", "approvalFrom": "2026-03-02"})

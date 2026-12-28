@@ -134,8 +134,8 @@ func New(c Config) http.Handler {
 				r.With(s.slowDownEach(10)).Put("/calendar", s.saveCalendar) // each one has the server fetch it
 				r.Delete("/calendar", s.removeCalendar)
 				r.With(s.slowDownEach(60)).Get("/calendar/meetings", s.meetings)
-				r.Post("/calendar/ignore", s.ignoreMeeting)
-				r.Post("/calendar/restore", s.restoreMeeting)
+				r.With(s.slowDownEach(60)).Post("/calendar/ignore", s.ignoreMeeting)
+				r.With(s.slowDownEach(60)).Post("/calendar/restore", s.restoreMeeting)
 
 				r.Get("/account", s.account)
 				r.Post("/account/password", s.changePassword)

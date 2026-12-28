@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { api, message, useLoad } from '../api'
@@ -12,25 +12,30 @@ import type { ApprovalDetail, Approvals, ApprovalWeek } from '../types'
 
 const key = (w: { userId: number; first: string }) => `${w.userId} ${w.first}`
 const route = useRoute()
-/** The week that a link from month end is for. */
-const wanted = Number(route.query.person) ? { userId: Number(route.query.person), first: String(route.query.week) } : null
+/** The week that a link is for, such as one from month end. */
+const wanted = computed(() => (Number(route.query.person) ? { userId: Number(route.query.person), first: String(route.query.week) } : null))
 const otherError = ref('')
-const open = ref(new Set(wanted ? [key(wanted)] : []))
+const open = ref(new Set(wanted.value ? [key(wanted.value)] : []))
 const toggle = (w: ApprovalWeek, on: boolean) => (on ? open.value.add(key(w)) : open.value.delete(key(w)))
 
 const { data, error, reload } = useLoad(async () => {
+  const one = wanted.value
   const list = await api.get<Approvals>('/approvals')
-  const listed = [...list.submitted, ...list.missing].some((w) => wanted && key(w) === key(wanted))
+  const listed = [...list.submitted, ...list.missing].some((w) => one && key(w) === key(one))
   // It may be approved by now, or not be over. If it cannot be shown, the rest still can.
   let other: ApprovalDetail | null = null
   otherError.value = ''
-  if (wanted && !listed) {
-    await api.get<ApprovalDetail>(`/approvals/week?user=${wanted.userId}&first=${encodeURIComponent(wanted.first)}`).then(
+  if (one && !listed) {
+    await api.get<ApprovalDetail>(`/approvals/week?user=${one.userId}&first=${encodeURIComponent(one.first)}`).then(
       (w) => (other = w),
       (e) => (otherError.value = message(e)),
     )
   }
   return { ...list, other: other as ApprovalDetail | null }
+})
+watch(wanted, (one) => {
+  if (one) open.value.add(key(one))
+  void reload()
 })
 const empty = computed(() => data.value && !data.value.submitted.length && !data.value.missing.length && !data.value.other)
 const page = useTemplateRef<HTMLElement>('page')

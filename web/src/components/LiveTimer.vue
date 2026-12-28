@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api, useAction, useLoad } from '../api'
-import { clock, monday, moment, parseTime, today, words } from '../format'
+import { clock, listed, monday, moment, parseTime, today, words } from '../format'
 import { features, loadTodo, timeLogged } from '../time'
 import type { Project, Timer, WeekView } from '../types'
 import AppCombobox from './AppCombobox.vue'
@@ -22,7 +22,7 @@ const open = ref(false)
 const now = ref(Date.now())
 const loadedAt = ref(0)
 
-const { data: timer, reload } = useLoad(async () => {
+const { data: timer, error: loadError, reload } = useLoad(async () => {
   const { timer } = await api.get<{ timer: Timer | null }>('/timer')
   loadedAt.value = now.value = Date.now()
   return timer
@@ -30,6 +30,7 @@ const { data: timer, reload } = useLoad(async () => {
 useIntervalFn(() => (now.value = Date.now()), 5000)
 // It may have been started or stopped on another device.
 useEventListener(document, 'visibilitychange', () => document.hidden || reload())
+useEventListener(window, 'focus', () => void reload())
 
 // The server says how long it has run, so a wrong clock here does not matter.
 const seconds = computed(() => (timer.value ? timer.value.seconds + Math.max(0, now.value - loadedAt.value) / 1000 : 0))
@@ -45,11 +46,20 @@ const label = computed(() => (project.value ? project.value.clientName || projec
 
 const form = reactive({ projectId: 0, description: '', billable: true, time: '' })
 const body = () => ({ projectId: form.projectId || null, description: form.description, billable: form.billable && (!project.value || !!project.value.agreementId) })
+/** What the server has. Whatever differs from it was changed here, and is not saved yet. */
+let kept = { projectId: 0, description: '', billable: true }
+const unsaved = () => form.projectId !== kept.projectId || form.description !== kept.description || form.billable !== kept.billable
 watch(timer, (t, before) => {
   if (t && !projects.value) void loadProjects()
-  if (t?.id === before?.id && open.value) return // do not take away what they are typing
-  Object.assign(form, { projectId: t?.projectId ?? 0, description: t?.description ?? '', billable: t?.billable ?? true, time: '' })
-  saved = t ? JSON.stringify(body()) : ''
+  const next = { projectId: t?.projectId ?? 0, description: t?.description ?? '', billable: t?.billable ?? true }
+  if (t?.id !== before?.id) Object.assign(form, next, { time: '' })
+  else {
+    // Changed on another device, perhaps. What they are typing here stays.
+    if (form.projectId === kept.projectId) form.projectId = next.projectId
+    if (form.description === kept.description) form.description = next.description
+    if (form.billable === kept.billable) form.billable = next.billable
+  }
+  kept = next
 })
 
 const { busy, error, run } = useAction()
@@ -57,22 +67,20 @@ const start = () =>
   run(async () => {
     open.value = true
     await api.post('/timer', { on: today(), projectId: null, description: '', billable: true }).finally(reload)
+    void checkWeek()
     await focusNext()
   })
 
 // What it is for is kept as it is filled in, so closing this loses nothing.
-let saved = ''
 let saving: ReturnType<typeof setTimeout> | undefined
 async function keep() {
   clearTimeout(saving)
-  const next = JSON.stringify(body())
-  if (!timer.value || next === saved) return
-  saved = next
-  try {
-    await api.put('/timer', { id: timer.value.id, ...body() })
-  } catch {
-    saved = '' // stopping sends it again, and says what is wrong
-  }
+  if (!timer.value || !unsaved()) return
+  await reload() // so that this does not undo a change from another device
+  if (!timer.value || !unsaved()) return
+  const sent = { projectId: form.projectId, description: form.description, billable: form.billable }
+  // If it fails, stopping sends it again, and says what is wrong.
+  await api.put('/timer', { id: timer.value.id, ...body() }).then(() => (kept = sent), () => {})
 }
 watch(() => [form.projectId, form.description, form.billable], () => {
   clearTimeout(saving)
@@ -110,17 +118,22 @@ const keepPlace = () =>
   }, 300) // once a dialog has closed
 
 const missing = computed(() => {
-  if (!form.projectId) return form.description.trim() ? 'Choose a project, then add it.' : 'Choose a project and say what you were doing, then add it.'
-  return form.description.trim() ? '' : 'Say what you were doing, then add it.'
+  const list = [!form.projectId && 'choose a project', !form.description.trim() && 'say what you were doing', long.value && !parseTime(form.time) && 'say how long you worked'].filter((s) => s !== false)
+  return list.length ? `To add this, ${listed(list)}.` : ''
 })
+const pressed = ref(false)
+watch(open, () => (pressed.value = false))
 /** Stops at once if nothing is missing, and otherwise asks. */
 async function quickStop() {
   if (busy.value) return
+  await reload()
+  if (!timer.value) return
   await checkWeek()
-  if (!missing.value && !long.value && !reopens.value && (await stop())) return
+  if (!missing.value && !reopens.value && (await stop())) return
   const problem = error.value || missing.value
   open.value = true
   await nextTick()
+  pressed.value = true
   error.value = problem
   void focusNext()
 }
@@ -131,11 +144,18 @@ async function stop() {
   if (form.time || long.value) {
     length = parseTime(form.time) || undefined
     if (!length) {
+      pressed.value = true
       error.value = 'Enter how long you worked, like 1:30, 1.5 or 45m.'
+      panel.value?.querySelector<HTMLElement>('[data-field=time]')?.focus()
       return false
     }
   }
   clearTimeout(saving)
+  await reload()
+  if (timer.value?.id !== t.id) {
+    error.value = 'That timer has already been stopped.'
+    return false
+  }
   let entry = 0
   const ok = await run(async () => {
     entry = (await api.post<{ id: number }>('/timer/stop', { id: t.id, ...body(), minutes: length })).id
@@ -148,6 +168,7 @@ async function stop() {
   }
   const added = length ?? Math.max(1, Math.round(seconds.value / 60))
   toast.success(`Added ${clock(added)} to ${project.value?.name ?? 'your time'}`, {
+    duration: 10_000,
     action: { label: 'Change', onClick: () => void router.push({ path: '/week', query: { week: monday(t.startedOn), entry } }) },
   })
   open.value = false
@@ -185,6 +206,7 @@ watch(discarding, (now) => now || keepPlace())
         </PopoverTrigger>
         <Button variant="outline" size="icon-sm" class="-ml-px rounded-l-none" aria-label="Stop the timer" title="Stop the timer" :aria-disabled="busy" @click="quickStop"><SquareIcon class="size-3 fill-current" /></Button>
       </template>
+      <Button v-else-if="loadError" variant="ghost" size="sm" aria-label="The timer could not be loaded. Try again" :title="loadError" @click="reload()"><TriangleAlertIcon /><span class="max-md:hidden">Timer unavailable</span></Button>
       <PopoverTrigger v-else as-child>
         <Button variant="ghost" size="sm" aria-label="Start the timer" title="Start the timer" :aria-disabled="busy" @click.prevent="start"><PlayIcon /><span class="max-md:hidden">Start timer</span></Button>
       </PopoverTrigger>
@@ -201,7 +223,7 @@ watch(discarding, (now) => now || keepPlace())
           <label class="flex items-center gap-2 text-sm" :class="{ 'text-muted-foreground': project && !project.agreementId }">
             <Checkbox v-model="form.billable" :disabled="!!project && !project.agreementId" />Billable
           </label>
-          <TextField v-if="long" v-model="form.time" label="How long you worked" hint="It has been running for a long time, so check before you add it." placeholder="0:00" data-field="time" autocomplete="off" />
+          <TextField v-if="long" v-model="form.time" label="How long you worked" hint="It has been running for a long time, so check before you add it." placeholder="0:00" data-field="time" :aria-invalid="pressed && !parseTime(form.time)" autocomplete="off" />
           <p v-if="reopens" class="text-xs text-muted-foreground">That week is approved. Adding this sends it back for approval.</p>
           <ErrorNote :message="error" />
           <div class="flex flex-wrap gap-2">

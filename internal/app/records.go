@@ -243,10 +243,10 @@ func (a *App) SaveProject(ctx context.Context, id int64, p ProjectInput) (int64,
 		if err != nil {
 			return err
 		}
-		if err := q.ClearProjectMembers(ctx, id); err != nil {
+		if err := q.RemoveProjectMembers(ctx, store.RemoveProjectMembersParams{ProjectID: id, Keep: append([]int64{}, p.MemberIDs...)}); err != nil {
 			return err
 		}
-		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs}); err != nil {
+		if err := q.AddProjectMembers(ctx, store.AddProjectMembersParams{ProjectID: id, UserIds: p.MemberIDs, AddedOn: a.today().Time()}); err != nil {
 			return err
 		}
 		summary := "Changed the project %s"

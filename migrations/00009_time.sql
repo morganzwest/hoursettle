@@ -73,6 +73,9 @@ CREATE TABLE nudges (
     PRIMARY KEY (user_id, week)
 );
 
+-- Nobody is asked for weeks from before they were on a project.
+ALTER TABLE project_members ADD COLUMN added_on date NOT NULL DEFAULT '0001-01-01';
+
 -- Emails about somebody's week.
 ALTER TABLE emails
     ADD COLUMN user_id bigint REFERENCES users ON DELETE CASCADE,
@@ -81,4 +84,5 @@ ALTER TABLE emails
 -- +goose Down
 DELETE FROM emails WHERE user_id IS NOT NULL;
 ALTER TABLE emails DROP COLUMN user_id, DROP COLUMN week;
+ALTER TABLE project_members DROP COLUMN added_on;
 DROP TABLE nudges, meetings, calendars, timers, timesheets, expected_hours, time_settings;

@@ -21,7 +21,7 @@ import TextField from '../components/TextField.vue'
 import WeekLine from '../components/WeekLine.vue'
 import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortMonth, shortWeekday, shortWeekRange, today, weekRange } from '../format'
 import { can, user } from '../session'
-import { features, loadTodo, timeLogged, timeZone } from '../time'
+import { features, loadTodo, nearlyOver, timeLogged, timeZone } from '../time'
 import type { Balance, Meeting, Meetings, People, Project, TimeEntry, WeekView } from '../types'
 
 const route = useRoute()
@@ -87,6 +87,7 @@ watch(from, () => {
   void reloadWeek()
   showIgnored.value = false
   clear(startOn())
+  keepFocus() // what opened it may be gone, such as a line about this week
 })
 watch(personId, () => {
   void reload()
@@ -192,32 +193,50 @@ const projectName = (m: Meeting) => {
 }
 /** Puts a meeting in the form, to finish there. */
 function changeMeeting(m: Meeting) {
+  const typed = { ...form }
+  const entry = entries.value?.find((e) => e.id === form.id)
+  if (!form.meeting && (entry ? form.time !== clock(entry.minutes) || form.description !== entry.description : form.time || form.description)) {
+    toast('This replaced what you were typing', { duration: 10_000, action: { label: 'Undo', onClick: () => void Object.assign(form, typed) } })
+  }
   clear(m.day)
   Object.assign(form, { time: clock(m.minutes), description: m.description, meeting: m.key })
   if (m.projectId) Object.assign(form, { projectId: m.projectId, billable: m.billable })
   void focusTime()
 }
+const board = useTemplateRef<{ $el: HTMLElement }>('board')
+const cards = () => [...(board.value?.$el.querySelectorAll<HTMLElement>('[data-meeting]') ?? [])]
+const deciding = useAction()
+/** What is done to a meeting on the board. Goes on to the next one, and says there what went wrong, as the form may be out of sight. */
+async function decide(m: Meeting, action: () => Promise<unknown>) {
+  const at = cards().findIndex((c) => c.dataset.meeting === m.key)
+  const ok = await deciding.run(action)
+  if (deciding.error.value) toast.error(deciding.error.value)
+  if (!ok) return
+  await nextTick()
+  setTimeout(() => {
+    if (document.activeElement && document.activeElement !== document.body) return
+    const left = cards()
+    ;(left[Math.min(at, left.length - 1)]?.querySelector<HTMLElement>('button') ?? document.querySelector<HTMLElement>('h1'))?.focus()
+  }, 300) // once a menu has closed
+}
 const addMeeting = async (m: Meeting) => {
   if (!m.projectId || !m.description) return changeMeeting(m)
-  await run(async () => {
+  await decide(m, async () => {
     await api.post('/time', { projectId: m.projectId, workedOn: m.day, minutes: m.minutes, description: m.description, billable: m.billable, meeting: m.key })
-    await refresh()
-    keepFocus()
+    await Promise.all([refresh(), reloadMeetings()])
   })
 }
 const restoreMeeting = (m: Meeting, series = m.ignored === 'series') =>
-  run(async () => {
+  decide(m, async () => {
     await api.post('/calendar/restore', { key: m.key, series })
     await reloadMeetings()
-    keepFocus()
   })
 const ignoreMeeting = (m: Meeting, series: boolean) =>
-  run(async () => {
+  decide(m, async () => {
     await api.post('/calendar/ignore', { key: m.key, series })
     if (form.meeting === m.key) clear()
     await reloadMeetings()
-    keepFocus()
-    toast(series ? 'You will not be asked about these again' : 'Meeting ignored', { action: { label: 'Undo', onClick: () => void restoreMeeting(m, series) } })
+    toast(series ? 'You will not be asked about these again' : 'Meeting ignored', { duration: 10_000, action: { label: 'Undo', onClick: () => void restoreMeeting(m, series) } })
   })
 
 const save = () => {
@@ -251,7 +270,7 @@ const remove = () =>
 
 <template>
   <PageHeader :title="phone ? shortWeekRange(from) : weekRange(from)" :tab="`Time, ${weekRange(from)}`">
-    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span><span class="max-md:hidden">{{ week?.expectedMinutes ? ` of ${clock(week.expectedMinutes)}` : '' }} logged</span></span></template>
+    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span>{{ week?.expectedMinutes ? ` of ${clock(week.expectedMinutes)}` : '' }}<span class="max-md:hidden"> logged</span></span></template>
     <AppCombobox v-if="users" :model-value="personId" :options="asOptions(users)" search="Search people" aria-label="Whose time" class="w-40" @update:model-value="go(from, $event ?? undefined)" />
     <div class="flex">
       <Button variant="outline" size="icon" class="rounded-r-none" aria-label="Previous week" @click="go(addDays(from, -7))"><ChevronLeftIcon /></Button>
@@ -264,7 +283,7 @@ const remove = () =>
   <!-- On a phone the form comes first, so it is not below a whole week. -->
   <div class="flex flex-col gap-3">
     <OverdueWeeks v-if="week?.overdue.length" :weeks="week.overdue" />
-    <Card class="gap-0 py-0 max-md:order-last md:grid" :style="{ gridTemplateColumns: columns }">
+    <Card ref="board" class="gap-0 py-0 max-md:order-last md:grid" :style="{ gridTemplateColumns: columns }">
       <section v-for="d in days" :key="d.date" class="flex min-w-0 flex-col border-t first:border-0 md:border-t-0 md:border-l" :class="{ 'bg-muted/40': d.date === form.date }">
         <button
           class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm md:h-8 md:py-0 outline-none hover:bg-muted/60 focus-visible:bg-muted"
@@ -304,7 +323,8 @@ const remove = () =>
             :key="m.key"
             :meeting="m"
             :project="projectName(m)"
-            :busy="busy"
+            :busy="busy || deciding.busy.value"
+            :data-meeting="m.key"
             :class="{ 'ring-2 ring-primary': form.meeting === m.key }"
             @add="addMeeting(m)"
             @change="changeMeeting(m)"
@@ -321,8 +341,8 @@ const remove = () =>
       <RouterLink v-if="!calendar.connected" to="/account#calendar" class="underline underline-offset-4">Connect your calendar to add meetings</RouterLink>
       <button v-if="ignored" type="button" class="underline underline-offset-4" @click="showIgnored = !showIgnored">{{ showIgnored ? 'Hide' : 'Show' }} {{ ignored }} ignored {{ ignored === 1 ? 'meeting' : 'meetings' }}</button>
     </p>
-    <!-- What somebody asked them to change comes before the form. -->
-    <WeekLine v-if="week" :class="{ 'max-md:order-last': !week.parts.some((p) => p.status === 'returned') }" :week="week" @changed="refresh" />
+    <!-- What there is to do about the week comes before the form. -->
+    <WeekLine v-if="week" :class="{ 'max-md:order-last': !week.parts.some((p) => p.status === 'returned' || (p.asked && nearlyOver(p.first))) }" :week="week" @changed="refresh" />
 
     <form v-if="own || form.id" ref="composer" @submit.prevent="save">
       <Card>
@@ -346,15 +366,15 @@ const remove = () =>
           <label class="flex h-8 items-center gap-2 text-sm" :class="{ 'text-muted-foreground': !project?.agreementId && !form.billable }">
             <Checkbox v-model="form.billable" :disabled="!project?.agreementId && !form.billable" />Billable
           </label>
-          <Button class="max-lg:justify-self-end" :disabled="busy || !options.length">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
-          <p v-if="reopens" class="col-span-full text-xs text-muted-foreground">This week is approved. Saving a change sends it back for approval.</p>
+          <Button class="max-lg:justify-self-end" :disabled="busy || !options.length" :aria-describedby="reopens ? 'reopens' : undefined">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
+          <p v-if="reopens" id="reopens" class="col-span-full text-xs text-muted-foreground">This week is approved. Changing its time sends it back for approval.</p>
           <div v-if="form.id || form.meeting || (projects && !options.length)" class="col-span-full flex flex-wrap items-center gap-2 text-muted-foreground">
             <template v-if="form.id">
               <Button type="button" variant="outline" size="sm" @click="clear()">Cancel</Button>
-              <Button type="button" variant="destructive" size="sm" :disabled="busy" @click="remove">Delete this entry</Button>
+              <Button type="button" variant="destructive" size="sm" :disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined" @click="remove">Delete this entry</Button>
             </template>
             <Button v-else-if="form.meeting" type="button" variant="outline" size="sm" @click="clear()">Cancel</Button>
-            <span v-else>You are not on any projects yet. Ask a manager to add you to one.</span>
+            <span v-if="!form.id && projects && !options.length">You are not on any projects yet. Ask a manager to add you to one.</span>
           </div>
           <ErrorNote class="col-span-full" :message="error" />
         </CardContent>

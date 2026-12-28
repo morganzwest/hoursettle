@@ -32,6 +32,9 @@ const (
 	mostMeetings = 1_000
 	mostRule     = 500
 	mostInterval = 1_000
+	mostOfOne    = 60              // values for one part of a rule
+	mostPlaces   = 7               // for BYSETPOS, which is slow
+	mostTimes    = 50_000          // found, before the oldest are left out
 	thinking     = 3 * time.Second // on working out repeats
 )
 
@@ -43,6 +46,7 @@ type Meeting struct {
 	// the same if the meeting is moved, or if the whole series is, to another
 	// time of day. A second one on the same day has its time too.
 	Occurrence string
+	First      bool // of its series
 	Start, End time.Time
 	Title      string
 	Private    bool
@@ -207,7 +211,7 @@ func (p *parser) event(lines []string) (e event, ok bool) {
 		upper := strings.ToUpper(value)
 		switch strings.ToUpper(prop.IANAToken) {
 		case "UID":
-			e.uid = value
+			e.uid = strings.Clone(value) // and not the line that it is in
 		case "SUMMARY":
 			e.title = title(prop.Value)
 		case "SEQUENCE":
@@ -339,6 +343,9 @@ func (p *parser) zone(id string) *time.Location {
 		return z
 	}
 	z := p.w.Zone
+	if len(p.zones) >= 1000 {
+		return z // nobody has that many
+	}
 	name := strings.Trim(id, `"/ `)
 	if len(name) > 100 {
 		return z
@@ -356,9 +363,7 @@ func (p *parser) zone(id string) *time.Location {
 			}
 		}
 	}
-	if len(p.zones) < 1000 {
-		p.zones[id] = z
-	}
+	p.zones[strings.Clone(id)] = z
 	return z
 }
 
@@ -383,7 +388,7 @@ func title(s string) string {
 	if r := []rune(s); len(r) > mostTitle {
 		s = strings.TrimSpace(string(r[:mostTitle-1])) + "…"
 	}
-	return s
+	return strings.Clone(s)
 }
 
 // meetings works out every time that something happens in the window.
@@ -422,14 +427,15 @@ func (p *parser) meetings(ctx context.Context) ([]Meeting, error) {
 			return
 		}
 		out = append(out, Meeting{
-			UID: e.uid, Repeats: occurrence != "", Occurrence: occurrence, Start: start, End: start.Add(e.length), Title: e.title, Private: e.private,
+			UID: e.uid, Repeats: occurrence != "", Occurrence: occurrence,
+			First: occurrence != "" && start.Equal(e.start) && e.replaces.IsZero(), Start: start, End: start.Add(e.length), Title: e.title, Private: e.private,
 		})
 	}
 	for _, e := range whole {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if time.Since(started) > thinking {
+		if time.Since(started) > thinking || len(out) > mostTimes {
 			return nil, tooBig
 		}
 		repeats := e.rule != "" || len(e.also) > 0
@@ -477,14 +483,15 @@ func (p *parser) meetings(ctx context.Context) ([]Meeting, error) {
 	slices.SortFunc(out, func(a, b Meeting) int {
 		return cmp.Or(a.Start.Compare(b.Start), a.End.Compare(b.End), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Occurrence, b.Occurrence))
 	})
-	return out[max(0, len(out)-mostMeetings):], nil
+	return slices.Clone(out[max(0, len(out)-mostMeetings):]), nil // so that the rest can go
 }
 
 var untilDay = regexp.MustCompile(`UNTIL=(\d{8})(;|$)`)
 
 // times returns when a repeating event starts within the window, leaving out
-// rules that are unreasonable. Even an impossible one, such as 30 February,
-// ends by itself, since the library stops at the year 9999.
+// rules that are unreasonable. An impossible one, such as 30 February, ends by
+// itself, since the library stops at the year 9999. That has to be quick, as
+// nothing can stop it sooner.
 func (e event) times(from, to, deadline time.Time) (out []time.Time) {
 	defer func() {
 		if recover() != nil {
@@ -504,7 +511,16 @@ func (e event) times(from, to, deadline time.Time) (out []time.Time) {
 	}
 	// The whole of the last day counts, if only the day is given.
 	o, err := rrule.StrToROptionInLocation(untilDay.ReplaceAllString(e.rule, "UNTIL=${1}T235959$2"), e.start.Location())
-	if err != nil || o.Freq > rrule.DAILY || o.Interval > mostInterval || len(o.Byhour)+len(o.Byminute)+len(o.Bysecond) > 0 {
+	if err != nil || o.Freq > rrule.DAILY || o.Interval > mostInterval || len(o.Byhour)+len(o.Byminute)+len(o.Bysecond)+len(o.Byeaster) > 0 {
+		return out
+	}
+	for _, of := range []*[]int{&o.Bymonth, &o.Bymonthday, &o.Byyearday, &o.Byweekno, &o.Bysetpos} {
+		slices.Sort(*of)
+		if *of = slices.Compact(*of); len(*of) > mostOfOne {
+			return out
+		}
+	}
+	if len(o.Byweekday) > mostOfOne || len(o.Bysetpos) > mostPlaces || len(o.Bysetpos) > 0 && o.Freq > rrule.MONTHLY {
 		return out
 	}
 	o.Dtstart = e.start

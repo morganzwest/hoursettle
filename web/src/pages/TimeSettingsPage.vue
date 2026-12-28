@@ -80,6 +80,7 @@ const save = () => {
     await Promise.all([reload(), reloadFeatures()])
     void loadTodo()
     toast.success('Time settings saved')
+    keepFocus()
   })
 }
 </script>
@@ -89,7 +90,7 @@ const save = () => {
     <Button v-if="panel" form="time-settings" :disabled="busy || !changed">Save changes</Button>
   </PageHeader>
   <ErrorNote :message="loadError || error" class="mb-3" />
-  <form v-if="panel" id="time-settings" class="grid items-start gap-3 lg:grid-cols-2" @submit.prevent="save">
+  <form v-if="panel" id="time-settings" class="grid items-start gap-3 *:min-w-0 lg:grid-cols-2" @submit.prevent="save">
     <div class="space-y-3">
       <Card>
         <CardHeader><CardTitle>Weekly approval</CardTitle><CardDescription>People submit each week, and somebody checks it. Managers approve anybody’s, and team leads approve the people on their team.</CardDescription></CardHeader>

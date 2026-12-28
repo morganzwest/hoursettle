@@ -185,12 +185,13 @@ INSERT INTO projects (name, client_id, agreement_id) VALUES ($1, $2, $3) RETURNI
 -- name: UpdateProject :exec
 UPDATE projects SET name = $2, client_id = $3, agreement_id = $4, active = $5 WHERE id = $1;
 
--- name: ClearProjectMembers :exec
-DELETE FROM project_members WHERE project_id = $1;
+-- name: RemoveProjectMembers :exec
+DELETE FROM project_members WHERE project_id = $1 AND user_id <> ALL(sqlc.arg(keep)::bigint[]);
 
 -- name: AddProjectMembers :exec
-INSERT INTO project_members (project_id, user_id)
-SELECT sqlc.arg(project_id), id FROM users WHERE id = ANY(sqlc.arg(user_ids)::bigint[]);
+INSERT INTO project_members (project_id, user_id, added_on)
+SELECT sqlc.arg(project_id), id, sqlc.arg(added_on) FROM users WHERE id = ANY(sqlc.arg(user_ids)::bigint[])
+ON CONFLICT DO NOTHING;
 
 -- name: IsProjectMember :one
 SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2);
@@ -867,6 +868,9 @@ SELECT * FROM time_settings;
 -- name: LockTimeSettings :one
 SELECT * FROM time_settings FOR UPDATE;
 
+-- name: ShareTimeSettings :one
+SELECT * FROM time_settings FOR SHARE;
+
 -- name: UpdateTimeSettings :exec
 UPDATE time_settings SET approval = $1, approval_from = $2, week_minutes = $3, nudges = $4, nudges_from = $5,
     nudges_skip = $6, timers = $7, calendars = $8;
@@ -895,7 +899,8 @@ SELECT user_id FROM time_entries WHERE id = $1;
 -- People with an account, and what decides the hours expected of them.
 -- name: ListWorkers :many
 SELECT u.id, u.name, u.email, u.created_at, e.week_minutes AS own_minutes, coalesce(e.nudges_from, '0001-01-01')::date AS own_from,
-    EXISTS (SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = u.id AND p.active) AS on_project
+    EXISTS (SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = u.id AND p.active) AS on_project,
+    coalesce((SELECT min(m.added_on) FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = u.id AND p.active), '0001-01-01')::date AS on_since
 FROM users u LEFT JOIN expected_hours e ON e.user_id = u.id
 WHERE u.active AND (sqlc.narg(user_id)::bigint IS NULL OR u.id = sqlc.narg(user_id))
   AND (sqlc.narg(led_by)::bigint IS NULL OR EXISTS (SELECT 1 FROM team_members l JOIN team_members m ON m.team_id = l.team_id
@@ -998,7 +1003,7 @@ JOIN project_members m ON m.project_id = p.id
 JOIN users u ON u.id = m.user_id
 CROSS JOIN generate_series(sqlc.arg(first_day)::date::timestamp, sqlc.arg(last_day)::date::timestamp, interval '1 day') AS d(day)
 WHERE p.agreement_id = sqlc.arg(agreement_id) AND p.active AND u.active AND extract(isodow FROM d.day) < 6
-  AND d.day >= u.created_at::date
+  AND d.day >= greatest(u.created_at::date, m.added_on)
   AND NOT EXISTS (SELECT 1 FROM expected_hours e WHERE e.user_id = u.id AND e.week_minutes = 0)
   AND NOT EXISTS (SELECT 1 FROM timesheets s WHERE s.user_id = u.id AND s.status IN ('submitted', 'approved')
       AND s.first_day = greatest(date_trunc('week', d.day), date_trunc('month', d.day))::date)
@@ -1057,7 +1062,22 @@ DELETE FROM calendars;
 UPDATE calendars SET read_at = $2 WHERE id = $1;
 
 -- name: ListMeetings :many
-SELECT meeting, series, entry_id FROM meetings WHERE user_id = $1 AND series = ANY(sqlc.arg(series)::bytea[]);
+SELECT m.meeting, m.series, m.entry_id, coalesce(t.worked_on, '0001-01-01')::date AS worked_on
+FROM meetings m LEFT JOIN time_entries t ON t.id = m.entry_id
+WHERE m.user_id = $1 AND m.series = ANY(sqlc.arg(series)::bytea[]);
+
+-- Time with one of some descriptions that did not come from a calendar.
+-- name: ListLoggedByHand :many
+SELECT t.worked_on, lower(t.description)::text AS description FROM time_entries t
+WHERE t.user_id = sqlc.arg(user_id) AND t.worked_on >= sqlc.arg(since) AND lower(t.description) = ANY(sqlc.arg(descriptions)::text[])
+  AND NOT EXISTS (SELECT 1 FROM meetings m WHERE m.entry_id = t.id);
+
+-- name: CountIgnored :one
+SELECT count(*) FROM meetings WHERE user_id = $1 AND entry_id IS NULL;
+
+-- Forgets what one person has ignored, or everybody.
+-- name: ForgetIgnored :exec
+DELETE FROM meetings WHERE entry_id IS NULL AND (sqlc.narg(user_id)::bigint IS NULL OR user_id = sqlc.narg(user_id));
 
 -- One that is already in the time log stays with that entry.
 -- name: PutMeeting :execrows
@@ -1069,7 +1089,7 @@ DELETE FROM meetings WHERE user_id = $1 AND series = $2 AND meeting = $3 AND ent
 
 -- What was last logged for each series, on projects the person can still use.
 -- name: LastOfSeries :many
-SELECT DISTINCT ON (m.series) m.series, t.project_id, t.description, (t.agreement_id IS NOT NULL AND p.agreement_id IS NOT NULL)::boolean AS billable
+SELECT DISTINCT ON (m.series) m.series, t.project_id, (t.agreement_id IS NOT NULL AND p.agreement_id IS NOT NULL)::boolean AS billable
 FROM meetings m JOIN time_entries t ON t.id = m.entry_id JOIN projects p ON p.id = t.project_id
 WHERE m.user_id = sqlc.arg(user_id) AND m.series = ANY(sqlc.arg(series)::bytea[]) AND p.active
   AND (sqlc.arg(any_project)::boolean OR EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = p.id AND x.user_id = m.user_id))

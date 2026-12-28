@@ -171,6 +171,28 @@ func TestSlowCalendars(t *testing.T) {
 			t.Errorf("%s took %v", name, took)
 		}
 	}
+	// Rules that match nothing until the year 9999 cannot be stopped, so they
+	// have to be quick or refused.
+	many := strings.TrimSuffix(strings.Repeat("2,", 100), ",")
+	places := []string{}
+	for i := range 100 {
+		places = append(places, fmt.Sprint(i+100))
+	}
+	for _, rule := range []string{
+		"FREQ=DAILY;BYSETPOS=" + many, "FREQ=DAILY;BYSETPOS=" + strings.Join(places, ","), "FREQ=WEEKLY;BYSETPOS=8",
+		"FREQ=MONTHLY;BYDAY=MO;BYSETPOS=6,7,8,9,10,11,12", "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=" + strings.Join(places, ","),
+		"FREQ=YEARLY;BYSETPOS=360,361,362,363,364,365,366;BYDAY=MO", "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30", "FREQ=DAILY;BYYEARDAY=" + many + ";BYMONTH=2;BYMONTHDAY=30",
+	} {
+		started := time.Now()
+		if _, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:19010101T090000Z\nDURATION:PT1H\nRRULE:"+rule+"\nEND:VEVENT\n"), march(t)); err != nil {
+			t.Errorf("%s: %v", rule, err)
+		}
+		took := time.Since(started)
+		t.Logf("%v: %.60s", took, rule)
+		if took > 5*time.Second {
+			t.Errorf("%s took %v", rule, took)
+		}
+	}
 	dates := "BEGIN:VEVENT\n" + nine + strings.Repeat("EXDATE:20260318T090000Z\n", 2000) + "END:VEVENT\n"
 	if _, err := parse(t.Context(), strings.NewReader("BEGIN:VCALENDAR\n"+strings.Repeat(dates, 30)), march(t)); err != tooBig {
 		t.Errorf("too many dates: %v", err)

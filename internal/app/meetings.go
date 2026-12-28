@@ -23,6 +23,7 @@ const (
 	problemsKept  = time.Minute
 	readsAtOnce   = 4
 	waitsForTurn  = 5 * time.Second
+	mostIgnored   = 5000
 	learnFromLast = 180 // days of descriptions, to guess a project from
 )
 
@@ -198,14 +199,15 @@ func (a *App) SaveCalendar(ctx context.Context, u User, address, zone string) er
 		if !person.Active {
 			return errAccountOff // since they asked
 		}
-		if s, err := q.GetTimeSettings(ctx); err != nil {
+		if s, err := q.ShareTimeSettings(ctx); err != nil {
 			return err
 		} else if !s.Calendars {
-			return errCalendarsOff
+			return errCalendarsOff // since they asked
 		}
-		if err := a.dropCalendar(ctx, q, u.ID); err != nil {
+		if _, err := q.DeleteCalendar(ctx, u.ID); err != nil {
 			return err
 		}
+		a.calendars.forget(u.ID)
 		return q.AddCalendar(ctx, store.AddCalendarParams{
 			UserID: u.ID, Address: a.vault.seal(address, calendarPurpose(u.ID)), Site: site, ReadAt: new(a.now()),
 		})
@@ -214,13 +216,15 @@ func (a *App) SaveCalendar(ctx context.Context, u User, address, zone string) er
 
 // RemoveCalendar deletes the user's calendar address.
 func (a *App) RemoveCalendar(ctx context.Context, u User) error {
-	return a.dropCalendar(ctx, a.q, u.ID)
+	return a.tx(ctx, func(q *store.Queries) error { return a.dropCalendar(ctx, q, u.ID) })
 }
 
 func (a *App) dropCalendar(ctx context.Context, q *store.Queries, user int64) error {
-	_, err := q.DeleteCalendar(ctx, user)
+	if _, err := q.DeleteCalendar(ctx, user); err != nil {
+		return err
+	}
 	a.calendars.forget(user)
-	return err
+	return q.ForgetIgnored(ctx, &user)
 }
 
 // MeetingKey is the fingerprint of a meeting, and of the series it is in. It
@@ -228,11 +232,18 @@ func (a *App) dropCalendar(ctx context.Context, q *store.Queries, user int64) er
 type MeetingKey struct{ series, one [32]byte }
 
 func meetingKey(user int64, m calendar.Meeting) MeetingKey {
-	owner := formatID(user) + "\x00" + m.UID
-	when := "once" // so that moving it does not make it a new one
 	if m.Repeats {
-		when = m.Occurrence
+		return keyOf(user, m.UID, m.Occurrence)
 	}
+	return keyOf(user, m.UID, once)
+}
+
+// once stands for the time of a meeting that does not repeat, so that moving
+// it does not make it a new one.
+const once = "once"
+
+func keyOf(user int64, uid, when string) MeetingKey {
+	owner := formatID(user) + "\x00" + uid
 	return MeetingKey{sha256.Sum256([]byte("series\x00" + owner)), sha256.Sum256([]byte("one\x00" + when + "\x00" + owner))}
 }
 
@@ -270,9 +281,10 @@ type Meeting struct {
 	Private bool            `json:"private"`
 	Repeats bool            `json:"repeats"`
 	Ignored string          `json:"ignored,omitempty"` // "one" or "series"
+	// was is its key from before it repeated, if it is the first of a series.
+	was MeetingKey
 
-	// What it would be logged as. The description is empty for a private one,
-	// unless they have logged one of its series before.
+	// What it would be logged as. The description is empty for a private one.
 	ProjectID   *int64 `json:"projectId"`
 	Description string `json:"description"`
 	Billable    bool   `json:"billable"`
@@ -319,14 +331,21 @@ func (a *App) Meetings(ctx context.Context, u User, zoneName string) (Meetings, 
 		}
 	}
 	series, titles := [][]byte{}, []string{}
+	current := map[MeetingKey]bool{}
 	for _, m := range all {
+		key, was := meetingKey(u.ID, m), MeetingKey{}
+		current[key] = true
+		if m.First {
+			was = keyOf(u.ID, m.UID, once)
+			current[was] = true
+		}
 		start, end := m.Start.In(zone), m.End.In(zone)
 		day := billing.DateOf(start)
 		if start.After(a.now()) || approved[billing.StretchOf(day).First] {
 			continue
 		}
 		v := Meeting{
-			Key: meetingKey(u.ID, m), Day: day, Start: start.Format("15:04"), End: end.Format("15:04"),
+			Key: key, was: was, Day: day, Start: start.Format("15:04"), End: end.Format("15:04"),
 			Minutes: billing.Minutes(m.End.Sub(m.Start) / time.Minute), Title: m.Title, Private: m.Private, Repeats: m.Repeats,
 		}
 		if !m.Private {
@@ -336,20 +355,47 @@ func (a *App) Meetings(ctx context.Context, u User, zoneName string) (Meetings, 
 		out.Meetings = append(out.Meetings, v)
 		series = append(series, v.Key.series[:])
 	}
-	return out, a.recogniseMeetings(ctx, u, &out, series, titles)
+	return out, a.recogniseMeetings(ctx, u, &out, billing.DateOf(w.From), current, series, titles)
 }
 
 // recogniseMeetings leaves out the meetings already logged, marks those
-// ignored, and fills in what the others were logged as before.
-func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, series [][]byte, titles []string) error {
+// ignored, and fills in the project that the others were logged on before.
+// Current is the keys of everything in the calendar.
+func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, since billing.Date, current map[MeetingKey]bool, series [][]byte, titles []string) error {
 	known, err := a.q.ListMeetings(ctx, store.ListMeetingsParams{UserID: u.ID, Series: series})
 	if err != nil {
 		return err
 	}
+	type seriesWeek struct {
+		series [32]byte
+		monday billing.Date
+	}
 	logged, ignored := map[MeetingKey]bool{}, map[MeetingKey]bool{}
+	moved, left := map[seriesWeek]int{}, map[seriesWeek]int{}
 	for _, k := range known {
 		key := MeetingKey{[32]byte(k.Series), [32]byte(k.Meeting)}
 		logged[key], ignored[key] = k.EntryID != nil, k.EntryID == nil
+		if k.EntryID != nil && !current[key] {
+			moved[seriesWeek{key.series, billing.Monday(billing.DateOf(k.WorkedOn))}]++
+		}
+	}
+	for _, m := range out.Meetings {
+		if !logged[m.Key] && !logged[m.was] {
+			left[seriesWeek{m.Key.series, billing.Monday(m.Day)}]++
+		}
+	}
+	// Time that they logged themselves, in the same words.
+	type worded struct {
+		day   billing.Date
+		words string
+	}
+	byHand := map[worded]int{}
+	hand, err := a.q.ListLoggedByHand(ctx, store.ListLoggedByHandParams{UserID: u.ID, Since: since.Time(), Descriptions: titles})
+	if err != nil {
+		return err
+	}
+	for _, t := range hand {
+		byHand[worded{billing.DateOf(t.WorkedOn), t.Description}]++
 	}
 	any := u.Can(ScopeBilling)
 	past, err := a.q.LastOfSeries(ctx, store.LastOfSeriesParams{UserID: u.ID, Series: series, AnyProject: any})
@@ -372,16 +418,25 @@ func (a *App) recogniseMeetings(ctx context.Context, u User, out *Meetings, seri
 	}
 	keep := out.Meetings[:0]
 	for _, m := range out.Meetings {
-		if logged[m.Key] {
+		if logged[m.Key] || logged[m.was] {
+			continue
+		}
+		// A series that moved to another day of the week has what was logged of
+		// it on the old one.
+		if w := (seriesWeek{m.Key.series, billing.Monday(m.Day)}); moved[w] >= left[w] {
+			continue
+		}
+		if w := (worded{m.Day, strings.ToLower(m.Description)}); m.Description != "" && byHand[w] > 0 {
+			byHand[w]--
 			continue
 		}
 		if ignored[MeetingKey{series: m.Key.series}] {
 			m.Ignored = "series"
-		} else if ignored[m.Key] {
+		} else if ignored[m.Key] || ignored[m.was] {
 			m.Ignored = "one"
 		}
 		if p, ok := bySeries[m.Key.series]; ok {
-			m.ProjectID, m.Description, m.Billable = &p.ProjectID, p.Description, p.Billable
+			m.ProjectID, m.Billable = &p.ProjectID, p.Billable
 		} else if p, ok := byTitle[strings.ToLower(m.Description)]; ok && m.Description != "" {
 			m.ProjectID, m.Billable = &p.ProjectID, p.Billable
 		}
@@ -418,6 +473,7 @@ func (a *App) readCalendar(ctx context.Context, u User, row store.Calendar, w ca
 	}
 	k = &keptCalendar{id: row.ID, zone: w.Zone.String(), day: day, at: a.now()}
 	k.meetings, k.err = a.calendars.read(ctx, address, w)
+	k.at = a.now() // it can take a while
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -445,6 +501,16 @@ func (c MeetingChoice) one() []byte {
 
 // IgnoreMeeting stops suggesting a meeting.
 func (a *App) IgnoreMeeting(ctx context.Context, u User, c MeetingChoice) error {
+	if i, err := a.Calendar(ctx, u); err != nil {
+		return err
+	} else if !i.Connected {
+		return conflict("You have no calendar connected.")
+	}
+	if n, err := a.q.CountIgnored(ctx, u.ID); err != nil {
+		return err
+	} else if n >= mostIgnored {
+		return conflict("You have ignored too many meetings. Remove your calendar and connect it again to start afresh.")
+	}
 	n, err := a.q.PutMeeting(ctx, store.PutMeetingParams{UserID: u.ID, Meeting: c.one(), Series: c.Key.series[:]})
 	if err == nil && n == 0 {
 		err = conflict("That meeting is in your week already.")

@@ -18,13 +18,13 @@ It works if:
 
 1. A company chooses: off, warn at month end, or block closing the month. An admin also chooses the first week it applies to, which starts as the current one. Months already closed, and earlier weeks as they stand, need nothing.
 2. People submit their own week from the week board, even one still to come. They can add a note, such as "On holiday from Wednesday". Time still missing never stops them.
-3. A week that crosses two months has two parts, one for each month. Otherwise closing March on the 1st would wait for the first Friday in April. From Friday, one button submits both. Before that, the days of the month that is ending can be submitted alone. A part that is only a weekend, with no time in it, is never asked for.
+3. A week that crosses two months has two parts, one for each month. Otherwise closing March on the 1st would wait for the first Friday in April. From Friday, one button submits both. Before that, the days of the month that is ending can be submitted alone. A part that is only a weekend, with no time in it, is never asked for. Nor is an empty week from before somebody joined, or was put on a project.
 4. Managers and admins approve anybody's week. The lead of a team approves the people on it, if all the time in that week is internal, for clients their teams look after, or on projects they are on. Weeks that a lead cannot approve are left out of their list, with only a count of how many need a manager.
 5. Nobody approves their own week, unless nobody else can. Then it is approved when it is submitted.
-6. Sending a week back needs a reason. The person sees it on their board, whichever week they are looking at, and by email if email is on. They fix the time and submit again.
-7. A submitted week can still be changed. Approving fails if it has changed since the approver opened it.
+6. Sending a week back needs a reason. The person sees it on their board, whichever week they are looking at, and by email if email is on. They fix the time and submit again. A week approved by mistake can be sent back too, until its month is closed.
+7. A submitted week can still be changed. Approving it, or sending it back, fails if it has changed since the approver opened it, or if somebody else has decided meanwhile.
 8. Changing an approved week sends it back for approval, and people are told so before they do it, the timer included. A change by somebody who could approve that week keeps it approved. This goes on while approval is off, so nothing slips through if it is turned on again.
-9. Time added or changed in a week from before the first one, once approval is on, needs approving too. Otherwise backdating would be a way round it.
+9. Time added or changed in a week from before the first one, once that has begun, needs approving too. Otherwise backdating would be a way round it.
 10. Once a week is over, somebody who could approve it can do so even if it was never submitted, for a person who is ill or has left. The activity log says so.
 11. Month end lists, for each agreement, the weeks that hold time counting in that month and are not approved. With "warn" the month can be closed anyway, and the activity log says how many there were. With "block" it cannot.
 12. Only weeks with time in that agreement and month count. Somebody on holiday never holds up an invoice. As a hint, month end also names people on the agreement's projects who have not submitted a week in that month, in case their time is missing altogether.
@@ -36,12 +36,12 @@ It works if:
 15. A company can set the hours it expects in a week. There are none to start with. They apply to everybody who is on an active project. Any person can have their own figure, or none.
 16. The board shows the hours logged against the hours expected. It compares whole weeks only, and speaks of missing time from Friday, not before.
 17. On Fridays at 4 pm, anybody below their expected hours gets one email. It says how much is missing and which working days have nothing, and opens the board. It is written when it is sent.
-18. It is not sent to somebody who has submitted the week, whose account is off, or who joined that week. Where no approval is needed, the board offers "That is all this week", which does the same. If the email cannot go on the Friday, it does not go.
+18. It is not sent to somebody who has submitted the week, whose account is off, or who joined, or was first put on a project, that week. Where no approval is needed, the board offers "That is all this week", which does the same. If the email cannot go on the Friday, it does not go.
 19. It needs email to be set up, and expected hours. It is off until an admin turns it on, and can be skipped for the next Friday, such as a bank holiday. Nobody gets one on the day that email, expected hours or the Friday email are turned on or changed.
 
 ### Live timer
 
-20. Anybody who can log time, because they are on a project or run billing, can start and stop a timer from any page. Each person has one. It is kept on the server, so it survives a closed laptop and shows on every device.
+20. Anybody who can log time, because they are on a project or run billing, can start and stop a timer from any page. Each person has one. It is kept on the server, so it survives a closed laptop and shows on every device. What was changed on another one is picked up before it is stopped.
 21. Starting needs nothing. The project, description and whether it is billable can be filled in at any time, and are kept as they are typed. A project and description are needed to stop.
 22. Stopping makes an ordinary time entry, in whole minutes, under the same rules as any other. If it cannot be saved, for example because the project is archived or its agreement has ended, the timer keeps running and says why.
 23. The time goes on the day the timer was started, even if it runs past midnight.
@@ -53,11 +53,11 @@ It works if:
 
 27. Each person can paste the private iCal address of their own Google or Outlook calendar. It has to begin with `https://` or `webcal://`.
 28. Their meetings then show on their own board as drafts, for the last four weeks and this one, once they have started. Each can be added, changed first, or ignored. Nothing is logged until they say so. None are shown in an approved week.
-29. A meeting from a series they have logged before, or with a description they have used, comes with the same project and is added in one click.
+29. A meeting from a series they have logged before, or with a description they have used, comes with the same project and is added in one click. Its description is always its own title, which is what the board shows. One that they logged themselves on that day, in the same words, is not suggested.
 30. Left out: all-day events, cancelled meetings, those marked as free or away, those they declined, and anything that lasts 12 hours or more. Repeating meetings, changed or moved occurrences, and time zones are followed.
-31. A meeting marked private never puts its title in the time entry by itself, because clients may be able to read descriptions.
+31. A meeting marked private never puts its title in the time entry by itself, because clients may be able to read descriptions. Adding one fills in the form instead.
 32. Ignoring can be undone, and can cover every repeat of a meeting. Deleting an entry that came from a meeting offers the meeting again.
-33. Only that person ever sees their meetings. Hoursettle does not store them: they are read when the board is opened, and held in memory for ten minutes. What is kept is a fingerprint of each one that was added or ignored.
+33. Only that person ever sees their meetings. Hoursettle does not store them: they are read when the board is opened, and held in memory for ten minutes. What is kept is a fingerprint of each one that was added or ignored. Removing the calendar forgets those that were ignored.
 34. The address is a secret. It is encrypted, never sent back, never passed on to another site, and never written to a log. The page shows only which site it is on. It needs `HOURSETTLE_SECRET_KEY`. Removing it deletes it, and so does turning off the person's account, or calendar suggestions for the company.
 35. The board never waits for a calendar. If one cannot be read, a line on the board says so, and the account page says when it last worked.
 
