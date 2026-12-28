@@ -65,7 +65,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         <TableCell class="align-top whitespace-normal"><span class="font-medium">{{ eventNames[m.event] ?? m.event }}</span><p class="text-xs text-muted-foreground md:hidden">{{ capital(moment(m.at)) }}</p></TableCell>
         <TableCell class="align-top text-muted-foreground max-md:hidden">{{ capital(moment(m.at)) }}</TableCell>
         <TableCell class="align-top whitespace-normal"><Badge :variant="m.status === 'failed' ? 'destructive' : m.status === 'accepted' ? 'secondary' : 'outline'">{{ states[m.status] }}</Badge><p class="mt-0.5 text-xs wrap-anywhere text-muted-foreground">{{ answer(m) }}</p></TableCell>
-        <TableCell class="text-right align-top"><Button v-if="hook.enabled && m.status !== 'waiting'" variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Send again: ${eventNames[m.event] ?? m.event}, ${moment(m.at)}`" @click="send(m)">Send again</Button></TableCell>
+        <TableCell class="text-right align-top"><Button v-if="hook.enabled && (m.status !== 'waiting' || m.problem)" variant="outline" size="sm" :aria-disabled="busy" :aria-label="`${m.status === 'waiting' ? 'Try now' : 'Send again'}: ${eventNames[m.event] ?? m.event}, ${moment(m.at)}`" @click="send(m)">{{ m.status === 'waiting' ? 'Try now' : 'Send again' }}</Button></TableCell>
       </TableRow>
     </TableBody>
   </Table>

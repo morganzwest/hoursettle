@@ -21,6 +21,7 @@ func TestRead(t *testing.T) {
 		"Excel's UTF-8":    "\ufeffName,Notes\r\nCafé,\"one, two\"\r\nBar,\"a\r\nb\"\r\nBaz,\r\n,,\r\n",
 		"semicolons":       "Name;Notes\nCafé;one, two\nBar;\"a\nb\"\nBaz\n",
 		"a note to itself": "sep=;\r\nName;Notes\r\n", // checked below
+		"loose quotes":     "Name,Notes\nCafé, \"one, two\" \nBar,\"a\nb\"\nBaz,",
 		"Windows":          "Name,Notes\nCaf\xe9,\"one, two\"\nBar,\"a\nb\"\nBaz,\n",
 		"UTF-16":           utf16,
 	} {
@@ -46,11 +47,15 @@ func TestRead(t *testing.T) {
 		}
 	}
 	for raw, reason := range map[string]string{
+		"A\n\"x\" y\n2\n": "marks on line 2", "A,B\n1,\"never closed\n2,3\n": "marks on line 2", strings.Repeat(",", 200) + "\n1\n": "more than 200 columns",
 		"PK\x03\x04rest": "Excel workbook", "a\x00b\nc": "not a CSV", "": "nothing in that file", "Name\n": "nothing in that file", "A\n1\n2\n3\n": "more than 2",
 	} {
 		if _, err := Read([]byte(raw), 2); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Errorf("%q: got %v, want %q", raw, err, reason)
 		}
+	}
+	if got, err := Read([]byte("Name,Notes\n5\" pipe,\"say \"\"hello\"\"\"\n"), 5); err != nil || got.Rows[0].Cells[0] != `5" pipe` || got.Rows[0].Cells[1] != `say "hello"` {
+		t.Errorf("quotes inside cells: %v %v", got.Rows, err)
 	}
 	got, _ := Read([]byte("Name\n'=1+1\n'tis\n"), 5)
 	if got.Rows[0].Cells[0] != "=1+1" || got.Rows[1].Cells[0] != "'tis" {

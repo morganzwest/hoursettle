@@ -112,11 +112,14 @@ const getMissing = (what: 'clients' | 'projects') =>
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
   })
 
+/** Whether something below would help with the problems. */
+const choices = computed(() => !!preview.value && (!!preview.value.unbillable || (!!preview.value.canAdd && can('admin'))))
 const most = 200 // of each sort are listed
 const rows = computed(() => preview.value?.rows.filter((r) => r.existing === (show.value === 'there')) ?? [])
 const total = computed(() => (show.value === 'new' ? preview.value?.new : preview.value?.existing) ?? 0)
 /** Cells for a phone, without the ones that are empty. */
-const brief = (cells: string[]) => cells.filter(Boolean).join(', ')
+const brief = (cells: string[]) =>
+  (kind.value === 'time' ? [...cells.slice(0, 6), cells[6] === 'No' ? 'not billable' : ''] : cells).filter(Boolean).join(', ')
 
 const undoing = ref<ImportRecord>()
 const undo = async () => {
@@ -129,15 +132,20 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 </script>
 
 <template>
-  <PageHeader title="Import" description="Bring in what you already have, in this order: clients, projects, people, agreements, then time.">
+  <PageHeader title="Import" description="Bring in what you already have, in this order: clients, people, agreements, projects, then time.">
     <template v-if="preview">
-      <Button variant="outline" @click="input?.click()">Choose another file</Button>
-      <Button :disabled="!ready" :aria-disabled="saving.busy.value || busy" @click="save">{{ saving.busy.value ? 'Saving' : preview.new ? `Save ${countOf(kind, preview.new)}` : 'Save' }}</Button>
+      <Button variant="outline" @click="input?.click()"><span class="sm:hidden">Change file</span><span class="max-sm:hidden">Choose another file</span></Button>
+      <Button :disabled="!ready" :aria-disabled="saving.busy.value || busy" @click="save">
+        <template v-if="saving.busy.value">Saving</template><template v-else>Save<span v-if="preview.new"> <span class="max-sm:hidden">{{ countOf(kind, preview.new) }}</span><span class="sm:hidden">{{ preview.new.toLocaleString('en-GB') }}</span></span></template>
+      </Button>
     </template>
   </PageHeader>
   <input ref="input" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" class="hidden" aria-label="CSV file" @change="choose(($event.target as HTMLInputElement).files?.[0])" />
 
-  <Tabs v-model="kind" class="mb-3 max-w-full overflow-x-auto">
+  <p role="status" class="sr-only">{{ preview ? importSummary(preview) : '' }}</p>
+
+  <!-- Changing it clears the file, so an arrow key only moves along. -->
+  <Tabs v-model="kind" activation-mode="manual" class="mb-3 max-w-full overflow-x-auto">
     <TabsList><TabsTrigger v-for="(k, value) in kinds" :key="value" :value="value">{{ k.label }}</TabsTrigger></TabsList>
   </Tabs>
   <ErrorNote :message="error || saving.error.value" class="mb-3" />
@@ -159,7 +167,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
   </template>
 
   <div v-else class="space-y-3" :aria-busy="busy">
-    <div role="status" class="rounded-lg border bg-muted/50 px-3 py-2 text-sm">
+    <div class="rounded-lg border bg-muted/50 px-3 py-2 text-sm">
       <p class="wrap-anywhere">
         <span class="font-medium">{{ preview.file }}</span> {{ importSummary(preview) }}
         <span class="text-muted-foreground">{{ importSpan(preview) }}</span>
@@ -170,7 +178,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     <Card v-if="preview.problems.length">
       <CardHeader>
         <CardTitle>{{ preview.wrong === 1 ? 'One line has a problem' : `${preview.wrong.toLocaleString('en-GB')} lines have a problem` }}</CardTitle>
-        <CardDescription>Nothing can be saved until these are put right. Change the file, then choose it again.</CardDescription>
+        <CardDescription>Nothing can be saved until these are put right. {{ choices ? 'Change the file, or see the choices below.' : 'Change the file, then choose it again.' }}</CardDescription>
       </CardHeader>
       <CardContent class="space-y-3">
         <ul class="divide-y">
@@ -211,7 +219,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
     </Card>
 
     <Card v-if="preview.new || preview.existing">
-      <CardHeader><CardTitle>{{ preview.wrong ? 'The other lines' : 'What will be saved' }}</CardTitle></CardHeader>
+      <CardHeader><CardTitle>{{ preview.wrong ? 'The other lines' : preview.new ? 'What will be saved' : 'Nothing new to save' }}</CardTitle><CardDescription v-if="kind !== 'time' && ready">This cannot be undone in one go. {{ kinds[kind].label }} can be changed or archived afterwards, but not deleted.</CardDescription></CardHeader>
       <CardContent>
         <Tabs v-model="show" class="mb-2 max-w-full overflow-x-auto">
           <TabsList><TabsTrigger value="new">New {{ preview.new.toLocaleString('en-GB') }}</TabsTrigger><TabsTrigger value="there">Already there {{ preview.existing.toLocaleString('en-GB') }}</TabsTrigger></TabsList>
@@ -219,15 +227,15 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
         <Table v-if="rows.length">
           <TableHeader>
             <TableRow>
-              <TableHead class="w-14">Line</TableHead><TableHead class="md:hidden">What</TableHead>
-              <TableHead v-for="(c, i) in preview.columns" :key="c" class="max-md:hidden" :class="{ 'text-right': kind === 'time' && i === 4 }">{{ c }}</TableHead>
+              <TableHead class="w-14">Line</TableHead><TableHead class="lg:hidden">What</TableHead>
+              <TableHead v-for="(c, i) in preview.columns" :key="c" class="max-lg:hidden" :class="{ 'text-right': kind === 'time' && i === 4 }">{{ c }}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             <TableRow v-for="r in rows" :key="r.line">
               <TableCell class="align-top text-muted-foreground">{{ r.line }}</TableCell>
-              <TableCell class="align-top wrap-anywhere whitespace-normal md:hidden">{{ brief(r.cells) }}<p v-if="r.note" class="text-xs text-muted-foreground">{{ r.note }}</p></TableCell>
-              <TableCell v-for="(c, i) in r.cells" :key="i" class="max-w-72 align-top wrap-anywhere whitespace-normal max-md:hidden" :class="{ 'text-right tabular-nums': kind === 'time' && i === 4, 'whitespace-nowrap': kind === 'time' && i === 0 }">
+              <TableCell class="align-top wrap-anywhere whitespace-normal lg:hidden">{{ brief(r.cells) }}<p v-if="r.note" class="text-xs text-muted-foreground">{{ r.note }}</p></TableCell>
+              <TableCell v-for="(c, i) in r.cells" :key="i" class="max-w-72 align-top wrap-anywhere max-lg:hidden" :class="kind === 'time' && (i === 0 || i === 4) ? { 'whitespace-nowrap': true, 'text-right tabular-nums': i === 4 } : 'whitespace-normal'">
                 {{ c }}<p v-if="r.note && i === (kind === 'time' ? 5 : 0)" class="text-xs text-muted-foreground">{{ r.note }}</p>
               </TableCell>
             </TableRow>

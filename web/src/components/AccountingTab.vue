@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { CircleAlertIcon } from '@lucide/vue'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, useTemplateRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -39,7 +39,9 @@ const kept = computed(() => {
   const p = panel.value
   return !!p?.hasSecret && p.provider === chosen.value && p.clientId === app.clientId && p.sandbox === app.sandbox
 })
-const pick = (p: Provider | '') => {
+const title = useTemplateRef<{ $el: HTMLElement }>('title')
+const pick = (p: Provider) => {
+  void nextTick(() => title.value?.$el.focus()) // the button that was pressed has gone
   chosen.value = p
   notice.value = ''
   const same = p === panel.value?.provider
@@ -111,7 +113,7 @@ const save = () =>
     </div>
 
     <Card v-else-if="!panel.connected" class="max-w-2xl">
-      <CardHeader><CardTitle>Connect to {{ name }}</CardTitle></CardHeader>
+      <CardHeader><CardTitle ref="title" tabindex="-1" class="outline-none">Connect to {{ name }}</CardTitle></CardHeader>
       <CardContent>
         <form @submit.prevent="connect">
           <ol class="space-y-6">
@@ -186,7 +188,7 @@ const save = () =>
             <FormField v-for="t in panel.taxes" :key="t.rateBasisPoints" v-slot="{ id, hintId }" :label="`Tax rate for ${percent(t.rateBasisPoints)}`" :hint="rates(t.rateBasisPoints).length ? undefined : `There is no rate of ${percent(t.rateBasisPoints)} in ${name}. Add one there, then reload this page.`">
               <AppSelect :id="id" v-model="settings.taxes[t.rateBasisPoints]" :options="rates(t.rateBasisPoints)" :disabled="!rates(t.rateBasisPoints).length" :aria-describedby="hintId" />
             </FormField>
-            <SwitchField v-model="settings.send" label="Send invoices when they are issued" hint="If this is off, send them from each invoice." />
+            <SwitchField v-model="settings.send" label="Send invoices when they are issued" :hint="panel.account ? 'If this is off, send them from each invoice.' : 'Ones that were issued before today are not sent. You can send those one at a time, from Invoices.'" />
             <ErrorNote :message="saving.error.value" />
             <Button :disabled="!settings.account" :aria-disabled="saving.busy.value">{{ panel.account ? 'Save changes' : 'Save and start' }}</Button>
           </form>

@@ -5,12 +5,18 @@ import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { api, keepFocus, useAction } from '../api'
-import type { Invoice, InvoiceBook } from '../types'
 import AppDialog from './AppDialog.vue'
 import ErrorNote from './ErrorNote.vue'
 
 // Says who an invoice's client is in Xero or QuickBooks.
-const props = defineProps<{ invoice: Invoice; book: InvoiceBook }>()
+const props = defineProps<{
+  invoiceId: number
+  client: string
+  bookId: number
+  service: string
+  /** Whether the invoice waits for this, stays with who it went to, or is not going now. */
+  when: 'waiting' | 'sent' | 'later'
+}>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ done: [] }>()
 
@@ -20,6 +26,12 @@ const found = ref<Contact[]>()
 const looking = ref(false)
 const finding = useAction()
 const { busy, error, run } = useAction()
+
+const about = {
+  waiting: 'This invoice goes to whoever you choose, and so do later ones.',
+  sent: 'Later invoices go to whoever you choose. This one stays as it is. To move it, choose here first, then void it and choose Draft again.',
+  later: 'Invoices to this client go to whoever you choose, from the next one on.',
+}
 
 let latest = 0
 async function look() {
@@ -41,7 +53,7 @@ watch(open, (now) => {
   if (!now) return
   error.value = ''
   found.value = undefined
-  search.value = props.invoice.buyerName
+  search.value = props.client
   void look()
 })
 const type = () => {
@@ -51,8 +63,8 @@ const type = () => {
 
 const choose = (c: Contact) =>
   run(async () => {
-    await api.put(`/invoices/${props.invoice.id}/books/contact`, { id: c.id, name: c.name })
-    toast.success(props.book.state === 'sent' ? 'Saved for later invoices' : `On its way to ${props.book.service}`)
+    await api.put(`/invoices/${props.invoiceId}/books/contact`, { bookId: props.bookId, id: c.id, name: c.name })
+    toast.success(props.when === 'waiting' ? `On its way to ${props.service}` : 'Saved for later invoices')
     open.value = false
     emit('done')
     keepFocus()
@@ -60,8 +72,8 @@ const choose = (c: Contact) =>
 </script>
 
 <template>
-  <AppDialog v-model:open="open" :title="`Who is ${invoice.buyerName} in ${book.service}?`" :description="book.state === 'sent' ? 'Later invoices go to whoever you choose. This one stays as it is.' : 'This invoice goes to whoever you choose, and so do later ones.'">
-    <InputGroup><InputGroupInput v-model="search" type="search" :placeholder="`Search ${book.service}`" :aria-label="`Search contacts in ${book.service}`" maxlength="100" @update:model-value="type" /><InputGroupAddon><SearchIcon /></InputGroupAddon></InputGroup>
+  <AppDialog v-model:open="open" :title="`Who is ${client} in ${service}?`" :description="about[when]">
+    <InputGroup><InputGroupInput v-model="search" type="search" :placeholder="`Search ${service}`" :aria-label="`Search contacts in ${service}`" maxlength="100" @update:model-value="type" /><InputGroupAddon><SearchIcon /></InputGroupAddon></InputGroup>
     <ErrorNote :message="finding.error.value || error" />
     <ul v-if="found?.length" class="max-h-72 divide-y overflow-y-auto" :aria-busy="looking">
       <li v-for="c in found" :key="c.id" class="flex items-center justify-between gap-2 py-2 pr-1">
@@ -69,6 +81,6 @@ const choose = (c: Contact) =>
         <Button variant="outline" size="sm" :aria-disabled="busy" :aria-label="`Choose ${c.name}`" @click="choose(c)">Choose</Button>
       </li>
     </ul>
-    <p role="status" class="text-sm text-muted-foreground">{{ looking && !found ? 'Looking' : found && !found.length ? 'Nobody there matches. Try part of the name.' : '' }}</p>
+    <p role="status" class="text-sm text-muted-foreground">{{ looking && !found ? 'Looking' : found && !found.length ? `Nobody there matches. Try part of the name, or add them in ${service} first.` : '' }}</p>
   </AppDialog>
 </template>

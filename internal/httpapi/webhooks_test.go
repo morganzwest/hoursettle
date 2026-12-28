@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -182,8 +183,36 @@ func TestWebhooksThatFail(t *testing.T) {
 		t.Error("the answer can be read")
 	}
 
+	// A message that waits is tried now if somebody asks, or puts the address right.
+	waits := func() {
+		t.Helper()
+		for w.now = w.now.Add(time.Hour); ; w.now = w.now.Add(6 * time.Minute) {
+			w.work()
+			if _, got := r.take(); len(got) == 0 {
+				return
+			}
+		}
+	}
+	for name, hurry := range map[string]func(){
+		"asked for": func() { priya.call("POST", "/api/webhooks/"+id+"/messages/"+str(at(message(), "id")), nil, 204) },
+		"new address": func() {
+			priya.call("PUT", "/api/webhooks/"+id, obj{"url": r.URL + "/" + rand.Text(), "events": everything, "enabled": true}, 204)
+		},
+	} {
+		r.answers(500)
+		priya.add("/api/clients", obj{"name": name})
+		waits()
+		r.answers(200)
+		priya.login("priya@example.com", 200)
+		hurry()
+		w.work()
+		_, got := r.take()
+		w.expect(name, []any{len(got), at(message(), "status")}, []any{1, "accepted"})
+	}
+	priya.login("priya@example.com", 200)
+	priya.call("PUT", "/api/webhooks/"+id, obj{"url": r.URL, "events": everything, "enabled": true}, 204)
+
 	// Sent again by hand, it has the same number.
-	r.answers(200)
 	first := at(message(), "messageId")
 	priya.call("POST", "/api/webhooks/"+id+"/messages/"+str(at(message(), "id")), nil, 204)
 	w.work()

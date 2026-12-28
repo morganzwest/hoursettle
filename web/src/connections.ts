@@ -46,7 +46,7 @@ export function bookLine(inv: Pick<Invoice, 'status' | 'totalPence'>, b: Invoice
   }
   const checked = b.seenAt ? `Checked ${moment(b.seenAt, now)}.` : ''
   if (b.seen === 'void') {
-    return inv.status === 'void' ? line(`Voided in ${b.service} too.`) : line(`It has been voided or deleted in ${b.service}, but not here.`, checked, true)
+    return inv.status === 'void' ? line(`Voided in ${b.service} too.`) : line(`It has been voided or deleted in ${b.service}, but not here. Void it here too. If it is still owed, choose Draft again after that.`, checked, true)
   }
   const total = b.differs ? ` The total there is ${money(b.totalPence)}, and here it is ${money(inv.totalPence)}.` : ''
   if (b.seen === 'paid') return line(`Paid in ${b.service}${inv.status === 'issued' ? ', but marked as unpaid here' : ''}.${total}`, checked, b.differs)

@@ -207,6 +207,8 @@ func TestChangingClientsWithAKey(t *testing.T) {
 	p.call("PATCH", "/v1/clients/"+client, obj{"contactEmail": "nobody"}, 422)
 	added := str(at(p.call("POST", "/v1/clients", obj{"name": "Northfold"}, 200), "id"))
 	p.call("POST", "/v1/clients", obj{"name": "northfold"}, 409)
+	p.call("PATCH", "/v1/clients/"+added, obj{"contactEmail": "thief@example.com"}, 409) // they would get the invoices
+	p.call("PATCH", "/v1/clients/"+added, obj{"contactName": "Ana"}, 204)
 	p.call("PATCH", "/v1/clients/999", obj{"name": "X"}, 404)
 
 	// A project keeps what it is billed under, and its people.

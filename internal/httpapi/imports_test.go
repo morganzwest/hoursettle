@@ -207,9 +207,44 @@ func TestImportTime(t *testing.T) {
 	w.expect("other problems", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Description,Billable\n03/04/2026,Priya,Harbour,Website,1,x,\n"+
 		"04/13/2026,Priya,Harbour,Website,1,x,\n01/04/2026,Priya,Harbour,Website,lots,x,\n01/04/2026,Priya,Harbour,Website,25,x,\n01/04/2026,Priya,Harbour,Website,1,,\n01/04/2026,Priya,Harbour,Website,1,x,maybe\n", "", 200)), []string{
 		"Line 2: 3 April 2026 is in the future.", "Line 3: 04/13/2026 is not a date. Dates are read day first, such as 25/03/2026.",
-		"Line 4: lots is not a length of time. Use 1.5 or 1:30.", "Line 5: Enter a time between 1 minute and 24 hours.", "Line 6: Enter what you did.",
+		"Line 4: lots is not a length of time. Use 1.5 or 1:30.", "Line 5: Enter a time between 1 minute and 24 hours.", 
 		"Line 7: maybe is not yes or no, for whether time is billable.",
 	})
+}
+
+// Files from other programs, and ones that somebody has typed into.
+func TestImportTimeAsOthersWriteIt(t *testing.T) {
+	w := newWorld(t, "2026-04-02")
+	priya := w.admin()
+	client := priya.add("/api/clients", obj{"name": "Harbour"})
+	priya.add("/api/projects", obj{"name": "Website", "clientId": json.RawMessage(client)})
+	file := "Date,Person,Client,Project,Hours,Minutes,Task,Notes,Billable\n" +
+		"02/03/2026,Priya,Harbour,Website,1,30,Design,,No\n" + // hours, and the minutes left over
+		"02/03/2026,Priya,Harbour,Website,1.5,90,Design,Pages,No\n" + // the same in both
+		"02/03/2026,Priya,Harbour,Website,0,45,,,No\n" +
+		"02/03/2026,Priya,Harbour,Website,1.5,20,Design,,No\n"
+	preview := priya.upload("time", file, "", 200)
+	w.expect("problems", problems(preview), []string{"Line 5: Hours says 1.5 and Minutes says 20, which do not agree. Leave one of them empty."})
+	w.expect("minutes", at(preview, "minutes"), 225)
+	w.expect("a task", at(preview, "rows", 0, "cells", 5), "Design")
+	w.expect("both", at(preview, "rows", 1, "cells", 5), "Pages")
+	w.expect("neither", []any{at(preview, "rows", 2, "cells", 5), at(preview, "rows", 2, "note")}, []string{"Website", "No description, so it is the project's name"})
+	w.expect("unused", at(preview, "unused"), []string{})
+	file = strings.Join(strings.Split(file, "\n")[:4], "\n")
+	priya.saveFile("time", file, "")
+	w.expect("again", counts(priya.upload("time", file, "", 200)), "0 3 0")
+
+	// A project without an agreement says what to do.
+	w.expect("not billed", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Notes,Billable\n02/03/2026,Priya,Harbour,Website,1,x,Yes\n", "", 200)), []string{
+		"Line 2: Website is not billed under an agreement. Choose one for it in Projects first, if this time is to be billed.",
+	})
+	for kind, text := range map[string]string{
+		"time":     "Date,Person,Client,Project,Hours,Notes\n02/03/2026,Priya,Harbour,Website,1,\"Urgent\" fix\n02/03/2026,Priya,Harbour,Website,2,\"Other\"\n",
+		"clients":  "Date,Client,Project,Hours\n02/03/2026,Harbour,Website,1\n",
+		"projects": "Name" + strings.Repeat(",", 300) + "\nA\n",
+	} {
+		priya.upload(kind, text, "", 422)
+	}
 }
 
 func TestImportIsSavedAsItWasShown(t *testing.T) {

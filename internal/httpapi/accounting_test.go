@@ -1,14 +1,19 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/morganzwest/hoursettle/internal/app"
 	"github.com/morganzwest/hoursettle/internal/books"
@@ -167,6 +172,24 @@ func TestConnecting(t *testing.T) {
 			}
 			o.there.Country = "GB"
 		}
+
+		// Two people at once, or one who takes too long.
+		mine := o.visitThere(at(priya.call("POST", "/api/accounting/connect", nil, 200), "url").(string))
+		hers := o.visitThere(at(grace.call("POST", "/api/accounting/connect", nil, 200), "url").(string))
+		grace.call("GET", hers.RequestURI(), nil, 200)
+		w.expect("hers", at(grace.get("/api/accounting"), "connected"), true)
+		o.back(mine)
+		if notice := str(at(priya.get("/api/accounting"), "notice")); !strings.Contains(notice, "Somebody else") {
+			t.Errorf("the second of two: %s", notice)
+		}
+		priya.call("DELETE", "/api/accounting/connection", nil, 204)
+		late := o.visitThere(at(priya.call("POST", "/api/accounting/connect", nil, 200), "url").(string))
+		w.now = w.now.Add(16 * time.Minute)
+		o.back(late)
+		if notice := str(at(priya.get("/api/accounting"), "notice")); !strings.Contains(notice, "too long") {
+			t.Errorf("after a long time: %s", notice)
+		}
+		priya.login("priya@example.com", 200)
 
 		w.expect("notice", o.signIn(), "null")
 		page = priya.get("/api/accounting")
@@ -406,6 +429,19 @@ func TestNumbersThatAreTaken(t *testing.T) {
 	})
 }
 
+// issuedAgain issues another invoice to a client that has had one.
+func (o *office) issuedAgain(client string) string {
+	o.t.Helper()
+	o.priya.call("POST", "/api/projects", obj{
+		"name": "Another " + str(o.there.Creates()), "clientId": json.RawMessage(client), "fixedPrice": obj{"feePence": 1000_00, "start": "2026-01-01"},
+	}, 200)
+	agreements := o.priya.get("/api/agreements").([]any)
+	newest := slices.MaxFunc(agreements, func(a, b any) int { return int(at(a, "id").(float64) - at(b, "id").(float64)) })
+	invoice := str(at(o.priya.call("POST", "/api/agreements/"+str(at(newest, "id"))+"/invoice", nil, 200), "invoice", "id"))
+	o.priya.call("POST", "/api/invoices/"+invoice+"/issue", obj{"revision": 0}, 204)
+	return invoice
+}
+
 func TestWhoAnInvoiceIsFor(t *testing.T) {
 	eachService(t, "2026-04-02", func(o *office) {
 		o.ready()
@@ -430,16 +466,141 @@ func TestWhoAnInvoiceIsFor(t *testing.T) {
 		o.state("no such name", second, "issued stopped ")
 		found := o.priya.get("/api/books/contacts?search=northfold")
 		o.expect("found", at(found, 0, "id"), group)
-		o.priya.call("PUT", "/api/invoices/"+second+"/books/contact", obj{"id": group, "name": "The Northfold Group"}, 204)
+		o.priya.call("PUT", "/api/invoices/"+second+"/books/contact", obj{"bookId": 0, "id": group, "name": "The Northfold Group"}, 409) // from other books
+		also := o.issuedAgain(client)
+		o.work()
+		o.state("nor for this", also, "issued stopped ")
+		o.priya.call("PUT", "/api/invoices/"+second+"/books/contact", obj{"bookId": at(o.book(second), "bookId"), "id": group, "name": "The Northfold Group"}, 204)
 		o.work()
 		o.expect("sent to", o.there.Invoices()[1].Contact, group)
+		o.expect("and the other that waited", o.there.Invoices()[2].Contact, group)
 		agreement, _ := harbour2(o.priya, client)
 		o.travel("2026-05-01")
 		o.priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-01", 0, -600), 200)
 		third := str(at(o.priya.get("/api/invoices"), 0, "id"))
 		o.priya.call("POST", "/api/invoices/"+third+"/issue", obj{"revision": 0}, 204)
 		o.work()
-		o.expect("and the next", o.there.Invoices()[2].Contact, group)
+		o.expect("and the next", o.there.Invoices()[3].Contact, group)
+
+		// Somebody else from now on. This one stays, and so does one whose
+		// answer was lost, though it is found under the old contact.
+		o.there.Fail(bookstest.Lost)
+		fourth := o.issuedAgain(client)
+		o.work()
+		o.state("lost", fourth, "issued sending ")
+		plc := o.there.AddContact("Northfold PLC", "")
+		o.priya.call("PUT", "/api/invoices/"+third+"/books/contact", obj{"bookId": at(o.book(third), "bookId"), "id": plc, "name": "Northfold PLC"}, 204)
+		o.later(2 * time.Minute)
+		o.state("found all the same", fourth, "issued sent unpaid")
+		o.expect("there", len(o.there.Invoices()), 5)
+		o.mark(fourth, "void", 204)
+		o.expect("still known", at(o.book(fourth), "contact"), "Northfold PLC")
+	})
+}
+
+// However the payments there got to that point, nobody is asked for all of an
+// invoice that is paid in part.
+func TestRemindersOfPartPaidInvoices(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		o.there.AddContact("Harbour", "")
+		o.priya.mail(obj{"reminders": true})
+		o.ready()
+		_, invoice := o.priya.issued(obj{"name": "Harbour", "contactEmail": "ruth@harbour.example"})
+		o.work()
+		pay := func(p int64) {
+			o.there.Change("0001", func(i *bookstest.Invoice) { i.Paid = p })
+			o.priya.call("POST", "/api/books/check", nil, 204)
+		}
+		reminder := func(what, want string) {
+			o.t.Helper()
+			o.expect(what, at(o.priya.get("/api/invoices/"+invoice+"/email"), "reminder", "state"), want)
+		}
+		resume := func() {
+			o.t.Helper()
+			o.priya.call("PUT", "/api/invoices/"+invoice+"/reminders", obj{"on": true}, 204)
+			reminder("on again", "next")
+		}
+		reminder("at first", "next")
+		pay(1200_00)
+		pay(400_00)
+		o.state("one of two payments was taken back", invoice, "issued sent unpaid")
+		reminder("then", "stopped")
+		pay(0)
+		resume()
+		o.mark(invoice, "paid", 204)
+		pay(400_00)
+		o.mark(invoice, "issued", 204)
+		reminder("marked as paid too soon", "stopped")
+		resume() // if that is what they want
+		o.later(61 * time.Minute)
+		reminder("and it stays", "next")
+	})
+}
+
+// Voids wait for the service without keeping the database to themselves.
+func TestManyVoidsAtOnce(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		o.ready()
+		small, err := pgxpool.ParseConfig(o.pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		small.MaxConns = 2
+		pool, err := pgxpool.NewWithConfig(t.Context(), small)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		a, err := app.New(pool, app.Options{
+			URL: "https://hours.example.com", SecretKey: strings.Repeat("test key ", 4), Now: func() time.Time { return o.now }, BooksAt: o.there.URL,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []int64
+		for i := range 6 {
+			name := fmt.Sprintf("Client %d", i)
+			o.there.AddContact(name, "")
+			_, invoice := o.priya.issued(obj{"name": name})
+			id, _ := strconv.ParseInt(invoice, 10, 64)
+			ids = append(ids, id, id)
+		}
+		o.work()
+		o.there.Expire(false) // so that each finds that it has to renew
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var voids sync.WaitGroup
+		for _, id := range ids {
+			voids.Go(func() { _ = a.MarkInvoice(ctx, id, "void") }) // one of each two is too late
+		}
+		done := make(chan struct{})
+		go func() { voids.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("they wait for each other")
+		}
+		for _, id := range ids {
+			o.expect("status", o.status(fmt.Sprint(id)), "void")
+		}
+	})
+}
+
+func TestTheServiceIsDown(t *testing.T) {
+	eachService(t, "2026-04-02", func(o *office) {
+		o.ready()
+		problem := func() any { return at(o.priya.get("/api/books"), "books", "problem") }
+		o.there.Shut(true)
+		o.later(61 * time.Minute)
+		for i := range 10 {
+			if problem() == "" {
+				t.Errorf("after %d minutes, nothing says so", i)
+			}
+			o.later(time.Minute)
+		}
+		o.there.Shut(false)
+		o.later(5 * time.Minute)
+		o.expect("problem", problem(), "")
 	})
 }
 

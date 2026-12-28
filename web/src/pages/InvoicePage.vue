@@ -16,7 +16,7 @@ import InvoiceMailNote from '../components/InvoiceMailNote.vue'
 import InvoicePortalSwitch from '../components/InvoicePortalSwitch.vue'
 import InvoiceSheet from '../components/InvoiceSheet.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { invoiceNumber } from '../format'
+import { invoiceNumber, listed } from '../format'
 import { can, session } from '../session'
 import type { Invoice, InvoiceBook, InvoiceEmails, InvoiceRef, InvoiceStatus as Status } from '../types'
 
@@ -39,6 +39,14 @@ const booked = computed(() => data.value?.book?.state === 'sent' && data.value.b
 const title = computed(() => (inv.value?.number ? `Invoice ${invoiceNumber(inv.value.number)}` : inv.value ? 'Draft invoice' : 'Invoice'))
 /** Not everyone who can open an invoice can see the list of them. */
 const trail: [string, string][] = can('billing') ? [['/invoices', 'Invoices']] : [['/clients', 'Clients']]
+
+/** What else voiding it does. */
+const voidThere = computed(() => {
+  const b = data.value?.book
+  if (booked.value) return `It is voided in ${b!.service} too. `
+  if (b?.old.length) return `It stays in ${listed(b.old.map((o) => o.service))}, which is no longer connected. Void it there yourself. `
+  return ''
+})
 
 const { busy, error, run } = useAction()
 const voiding = ref(false)
@@ -123,10 +131,10 @@ const actions = computed<[string, () => unknown][]>(() => {
       <InvoicePortalSwitch :invoice="inv" :emails="emails" @changed="reload" />
     </InvoiceMailNote>
     <p v-else-if="inv.inPortal === false && inv.status !== 'void'" class="mx-auto mb-3 max-w-3xl text-sm text-muted-foreground print:hidden">Not shown in the client portal.</p>
-    <InvoiceBookNote v-if="data?.book && inv.status !== 'draft'" :invoice="inv" :book="data.book" @changed="watchAgain(); reload()" />
+    <InvoiceBookNote v-if="data?.book && can('billing')" :invoice="inv" :book="data.book" @changed="watchAgain(); reload()" />
     <InvoiceSheet :inv="inv" :logo="session?.logo" />
     <InvoiceMailDialog v-if="emails" v-model:open="mailing" :invoice="inv" :ready="emails" @done="mailed" @stale="reload" />
     <DraftDialog v-if="inv.status === 'draft'" v-model:open="editing" :invoice="inv" @saved="reload" @stale="reload" />
-    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="`This cannot be undone, and the number stays used. ${inv.parts.length > 1 ? 'Everything on it' : 'What it was for'} can then be invoiced again. To correct it, choose Draft again next.`" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
+    <ConfirmDialog v-model:open="voiding" :title="`Void invoice ${invoiceNumber(inv.number ?? 0)}?`" :description="`${voidThere}This cannot be undone, and the number stays used. ${inv.parts.length > 1 ? 'Everything on it' : 'What it was for'} can then be invoiced again. To correct it, choose Draft again next.`" confirm="Void invoice" destructive :action="async () => { await change('void'); keepFocus() }" />
   </template>
 </template>

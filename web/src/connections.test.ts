@@ -18,7 +18,7 @@ test('what a file holds', () => {
 suite('an invoice in the accounts', () => {
   const now = new Date(2026, 2, 5, 12)
   const book = (b: Partial<InvoiceBook>): InvoiceBook => ({
-    service: 'Xero', name: 'Ridgeline', state: 'sent', problem: '', remedy: '', contact: '', canSend: false, signedOut: false, seen: 'unpaid',
+    bookId: 1, service: 'Xero', name: 'Ridgeline', state: 'sent', problem: '', remedy: '', contact: '', canSend: false, signedOut: false, seen: 'unpaid',
     seenAt: new Date(2026, 2, 5, 10, 42).toISOString(), totalPence: 120000, paidPence: 0, differs: false, waits: false, old: [], ...b,
   })
   const say = (status: 'draft' | 'issued' | 'paid' | 'void', b: Partial<InvoiceBook>) => {
@@ -32,7 +32,7 @@ suite('an invoice in the accounts', () => {
     ['issued', { seen: 'paid', paidPence: 120000 }, ['Paid in Xero, but marked as unpaid here.', 'Checked today at 10:42.', false]],
     ['issued', { paidPence: 40000 }, ['£400.00 of £1,200.00 is paid in Xero.', 'Checked today at 10:42.', false]],
     ['issued', { totalPence: 120001, differs: true }, ['In Xero. Not paid there. The total there is £1,200.01, and here it is £1,200.00.', 'Checked today at 10:42.', true]],
-    ['issued', { seen: 'void' }, ['It has been voided or deleted in Xero, but not here.', 'Checked today at 10:42.', true]],
+    ['issued', { seen: 'void' }, ['It has been voided or deleted in Xero, but not here. Void it here too. If it is still owed, choose Draft again after that.', 'Checked today at 10:42.', true]],
     ['void', { seen: 'void' }, ['Voided in Xero too.', '', false]],
     ['issued', { state: '', canSend: true }, ['Not in Xero.', '', false]],
     ['issued', { state: 'waiting' }, ['On its way to Xero.', '', false]],

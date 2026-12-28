@@ -748,7 +748,10 @@ export interface AccountingChoices {
 }
 
 /** How the invoices in the accounts stand. */
+export interface BookItem { invoiceId: number; number: number; clientName: string; problem: string; remedy: '' | 'contact'; sent: boolean }
+
 export interface Books {
+  id: number
   service: string
   name: string
   ready: boolean
@@ -756,11 +759,18 @@ export interface Books {
   problem: string
   checkedAt: string | null
   waiting: number
-  items: { invoiceId: number; number: number; clientName: string; problem: string; remedy: '' | 'contact'; sent: boolean }[]
+  /** Connections are turned off on the server. */
+  off: boolean
+  /** Invoices that need somebody. */
+  items: BookItem[]
+  /** Owed, and issued before this was connected or while sending was off. */
+  unsent: BookItem[]
 }
 
 /** One invoice in the accounts. */
 export interface InvoiceBook {
+  /** Which accounts these are, to choose a contact from. */
+  bookId: number
   /** Empty if nothing is connected. */
   service: string
   name: string

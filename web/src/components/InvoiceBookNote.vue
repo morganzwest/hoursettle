@@ -15,6 +15,8 @@ const emit = defineEmits<{ changed: [] }>()
 
 const line = computed(() => bookLine(props.invoice, props.book))
 const old = computed(() => props.book.old.map((o) => `${o.service} for ${o.name}`))
+/** Drafts and void invoices show it too, as that is when to change it. */
+const contact = computed(() => (props.book.state === 'sent' && props.book.seen !== 'void') || ['draft', 'void'].includes(props.invoice.status) ? props.book.contact : '')
 const choosing = ref(false)
 const { busy, error, run } = useAction()
 const act = async (action: () => Promise<unknown>) => {
@@ -29,7 +31,7 @@ const check = () => act(() => api.post('/books/check'))
 </script>
 
 <template>
-  <div :class="line || old.length ? 'mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden' : 'sr-only'">
+  <div :class="line || contact || old.length ? 'mx-auto mb-3 max-w-3xl space-y-1.5 rounded-lg border bg-muted/50 px-3 py-2 text-sm print:hidden' : 'sr-only'">
     <div v-if="line" class="flex flex-wrap items-center justify-between gap-2">
       <p role="status" class="min-w-0 flex-1 basis-60 wrap-anywhere"><span :class="{ 'text-destructive': line.bad }">{{ line.text }}</span> <span class="text-muted-foreground">{{ line.more }}</span></p>
       <div v-if="book.canSend" class="flex flex-wrap gap-2">
@@ -41,8 +43,8 @@ const check = () => act(() => api.post('/books/check'))
       </div>
       <Button v-else-if="book.state === 'sent' && book.seen !== 'void' && !book.signedOut" variant="outline" size="sm" :aria-disabled="busy" @click="check">{{ busy ? 'Checking' : 'Check now' }}</Button>
     </div>
-    <div v-if="book.state === 'sent' && book.contact && invoice.status !== 'void'" class="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-      <p class="min-w-0 wrap-anywhere">The contact there is {{ book.contact }}.</p>
+    <div v-if="contact" class="flex flex-wrap items-center gap-x-2 text-muted-foreground">
+      <p class="min-w-0 wrap-anywhere">{{ invoice.status === 'draft' || invoice.status === 'void' ? `Invoices to ${invoice.buyerName} go to ${contact} in ${book.service}.` : `The contact there is ${contact}.` }}</p>
       <button type="button" class="rounded-sm underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50" @click="choosing = true">Change it</button>
     </div>
     <p v-if="book.signedOut && line" class="text-destructive">
@@ -53,5 +55,5 @@ const check = () => act(() => api.post('/books/check'))
     <p v-if="old.length" class="wrap-anywhere text-muted-foreground">Also in {{ listed(old) }}, which is no longer connected.</p>
     <ErrorNote :message="error" />
   </div>
-  <BookContactDialog v-model:open="choosing" :invoice="invoice" :book="book" @done="emit('changed')" />
+  <BookContactDialog v-model:open="choosing" :invoice-id="invoice.id" :client="invoice.buyerName" :book-id="book.bookId" :service="book.service" :when="book.remedy === 'contact' ? 'waiting' : ['draft', 'void'].includes(invoice.status) ? 'later' : 'sent'" @done="emit('changed')" />
 </template>

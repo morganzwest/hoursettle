@@ -651,6 +651,9 @@ func (a *App) voidThere(ctx context.Context, book int64, id string) error {
 		if len(found) == 0 || found[0].Status == books.Voided {
 			return nil
 		}
+		if books.IsReason(failed, books.Refused) {
+			return failed
+		}
 		if there := found[0]; there.Paid > 0 {
 			return conflict("%s of this invoice has been paid in %s. Remove the payment there before voiding it.", formatPence(there.Paid), l.name())
 		}
@@ -660,10 +663,7 @@ func (a *App) voidThere(ctx context.Context, book int64, id string) error {
 		} else if !books.IsReason(failed, books.Unclear) && !books.IsReason(failed, books.Refused) {
 			return failed
 		}
-		// Look again: it was done after all, or by somebody else.
-	}
-	if books.IsReason(failed, books.Refused) {
-		return failed
+		// Look again: perhaps it was done after all, or by somebody else.
 	}
 	return &books.Problem{Reason: books.Unclear, Message: l.name() + " did not say whether it voided the invoice. Try again."}
 }
