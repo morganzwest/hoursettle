@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/morganzwest/hoursettle/internal/app"
@@ -107,11 +108,13 @@ func (s *server) timeCSV(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, nil, err)
 		return
 	}
-	rows := [][]string{{"Date", "Person", "Client", "Project", "Agreement", "Description", "Hours", "Billable", "Counts in", "Locked"}}
+	rows := [][]string{{"Date", "Person", "Client", "Project", "Agreement", "Description", "Hours", "Billable", "Counts in", "Locked", "Minutes"}}
 	for _, e := range entries {
+		// Hours are rounded, so only the minutes add up to what the app shows.
 		rows = append(rows, []string{
 			e.WorkedOn.String(), plain(e.UserName), plain(e.ClientName), plain(e.ProjectName), plain(e.Agreement), plain(e.Description),
 			fmt.Sprintf("%.2f", float64(e.Minutes)/60), yesNo(e.Billable), e.CountsIn.String(), yesNo(e.Locked),
+			strconv.FormatInt(int64(e.Minutes), 10),
 		})
 	}
 	writeCSV(w, fmt.Sprintf("time-%s-to-%s.csv", f.From, f.To), rows)

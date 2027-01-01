@@ -222,7 +222,7 @@ Payment terms and a reference can be set for each client. An invoice past its du
 - Three reports: time, agreements (hours, fees and earnings per hour) and invoices (invoiced, tax, paid, and what is unpaid by age).
 - Time can be filtered by date, team, client, project, person, agreement and whether it is billable, and grouped two levels deep with months or weeks across the top.
 - Saved reports keep every choice. A range such as last month moves on by itself.
-- Excel files hold dates, hours and money as real values. Totals are formulas that follow the filters. CSV files are there too.
+- Excel files hold dates, hours and money as real values. Totals are formulas that follow the filters. CSV files are there too. In the one of time, Hours is rounded to two decimals, and Minutes, the last column, is exact and adds up to the total in the app.
 - Agreements and invoices cannot be split by person or project, so those sheets cover each client in full.
 
 ## Email
