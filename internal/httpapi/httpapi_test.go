@@ -521,6 +521,114 @@ func TestCorrectingTimeAfterLeavingAProject(t *testing.T) {
 	sam.call("PUT", "/api/time/"+free, with(entry(project, "2026-01-13", 60), obj{"billable": false}), 204)
 }
 
+// What was not billable can be made so after its month is closed, and then
+// counts in the next open one. What was billable is locked.
+func TestCorrectingTimeInAClosedMonthAfterLeaving(t *testing.T) {
+	w := newWorld(t, "2026-02-10")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, nil, sam)
+	travel := func(billable bool) obj {
+		e := entry(project, "2026-01-06", 30)
+		e["description"], e["billable"] = "Travel", billable
+		return e
+	}
+	billed := sam.add("/api/time", entry(project, "2026-01-05", 60))
+	free := sam.add("/api/time", travel(false))
+	priya.call("POST", "/api/agreements/"+agreement+"/close", closing("2026-01", 60, -540), 200)
+	priya.call("PUT", "/api/projects/"+project, obj{"name": "Website", "agreementId": json.RawMessage(agreement), "active": true, "memberIds": []int64{}}, 204)
+
+	sam.call("PUT", "/api/time/"+billed, entry(project, "2026-01-05", 90), 409)
+	sam.call("DELETE", "/api/time/"+billed, nil, 409)
+	stands := func(what string, want ...any) {
+		t.Helper()
+		e := at(sam.times("2026-01-06", "2026-01-06"), 0)
+		w.expect(what, []any{at(e, "description"), at(e, "billable"), at(e, "countsIn")}, want)
+	}
+	sam.call("PUT", "/api/time/"+free, travel(false), 204)
+	stands("still not billable", "Travel", false, "2026-01")
+	sam.call("PUT", "/api/time/"+free, travel(true), 204)
+	stands("billable now", "Travel", true, "2026-02")
+}
+
+// Time can follow its project to a newer agreement, once its own is over.
+func TestMovingTimeToANewerAgreementAfterLeaving(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	first, project := harbour(priya, nil, sam)
+	id := sam.add("/api/time", entry(project, "2026-01-05", 60))
+	priya.call("PUT", "/api/agreements/"+first+"/end", obj{"end": "2026-01-10"}, 204)
+	second := priya.add("/api/agreements", obj{
+		"clientId": at(priya.get("/api/projects"), 0, "clientId"), "name": "Extra", "kind": "payg", "start": "2026-01-11", "terms": obj{"overageRatePence": 90_00},
+	})
+	priya.call("PUT", "/api/projects/"+project, obj{"name": "Website", "agreementId": json.RawMessage(second), "active": true, "memberIds": []int64{}}, 204)
+	used := func(what string, want ...int) {
+		t.Helper()
+		w.expect(what, []any{at(priya.get("/api/agreements/"+first), "usedMinutes"), at(priya.get("/api/agreements/"+second), "usedMinutes")}, want)
+	}
+
+	sam.call("PUT", "/api/time/"+id, entry(project, "2026-01-09", 90), 204)
+	used("before the end", 90, 0)
+	sam.call("PUT", "/api/time/"+id, entry(project, "2026-01-12", 90), 204)
+	used("after the end", 0, 90)
+}
+
+// An archived project takes no new time, by whichever way. What is on it
+// already can still be corrected, or moved off it.
+func TestTimeOnAnArchivedProject(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, nil, sam)
+	internal := priya.add("/api/projects", obj{"name": "Internal", "memberIds": []int64{sam.id}})
+	p := priya.key("Tracker", "time:change")
+	save := func(active bool, members ...int64) {
+		t.Helper()
+		priya.call("PUT", "/api/projects/"+project, obj{"name": "Website", "agreementId": json.RawMessage(agreement), "active": active, "memberIds": append([]int64{}, members...)}, 204)
+	}
+	free := func(project, day string) obj {
+		e := entry(project, day, 30)
+		e["billable"] = false
+		return e
+	}
+	there := sam.add("/api/time", entry(project, "2026-01-05", 120))
+	also := sam.add("/api/time", free(project, "2026-01-06"))
+	other := sam.add("/api/time", free(internal, "2026-01-07"))
+	onto := obj{"projectId": json.RawMessage(project)}
+	save(false, sam.id)
+
+	refused := p.call("POST", "/v1/time", obj{"personId": sam.id, "projectId": json.RawMessage(project), "date": "2026-01-08", "minutes": 60, "description": "Work"}, 409)
+	w.expect("new time", at(refused, "error"), "Website is archived.")
+	w.expect("moved by a key", at(p.call("PATCH", "/v1/time/"+other, onto, 409), "error"), "Website is archived.")
+	for _, who := range []*person{sam, priya} {
+		w.expect("moved by a person", at(who.call("PUT", "/api/time/"+other, entry(project, "2026-01-07", 30), 409), "error"), "Website is archived.")
+	}
+	w.expect("where it was", at(sam.times("2026-01-07", "2026-01-07"), 0, "projectId"), json.RawMessage(internal))
+
+	p.call("PATCH", "/v1/time/"+there, obj{"projectId": json.RawMessage(project), "date": "2026-01-08", "minutes": 90, "description": "Design"}, 204)
+	e := at(sam.times("2026-01-08", "2026-01-08"), 0)
+	w.expect("corrected", []any{at(e, "minutes"), at(e, "description"), at(e, "billable")}, []any{90, "Design", true})
+	p.call("PATCH", "/v1/time/"+there, obj{"billable": false}, 204)
+	w.expect("not billable", at(priya.get("/api/agreements/"+agreement), "usedMinutes"), 0)
+	p.call("PATCH", "/v1/time/"+there, obj{"billable": true}, 204)
+	w.expect("billable again", at(priya.get("/api/agreements/"+agreement), "usedMinutes"), 90)
+
+	// Somebody who has left it can do the same, and no more.
+	save(false)
+	sam.call("PUT", "/api/time/"+there, entry(project, "2026-01-05", 60), 204)
+	sam.call("PUT", "/api/time/"+also, free(project, "2026-01-08"), 204)
+	sam.call("PUT", "/api/time/"+other, free(project, "2026-01-07"), 404)
+	sam.call("DELETE", "/api/time/"+there, nil, 204)
+
+	// It can be moved off, but not back until the project is restored.
+	save(false, sam.id)
+	p.call("PATCH", "/v1/time/"+also, obj{"projectId": json.RawMessage(internal)}, 204)
+	p.call("PATCH", "/v1/time/"+also, onto, 409)
+	save(true, sam.id)
+	p.call("PATCH", "/v1/time/"+also, onto, 204)
+}
+
 func TestFixedPriceProject(t *testing.T) {
 	w := newWorld(t, "2026-01-20")
 	priya := w.admin()

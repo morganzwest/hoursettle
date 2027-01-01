@@ -725,6 +725,9 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 			if err != nil {
 				return err
 			}
+			if !p.Active {
+				return conflict("%s is archived.", p.Name)
+			}
 			agreement = p.AgreementID
 		}
 		both := onAgreement(e)

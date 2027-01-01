@@ -70,7 +70,7 @@ It works if:
 
 ### Correcting time
 
-40. Somebody who has been taken off a project can still correct or delete the time they logged on it, billable or not, until its month is closed. That covers the day, length, description and whether it is billable. They cannot log new time there, or move other time to it.
+40. Somebody who has been taken off a project can still correct or delete the time they logged on it. Billable time can be changed until its month is closed, and time that is not billable at any time. That covers the day, length, description and whether it is billable. They cannot log new time there, or move other time to it. Nobody can log time on an archived project, or move other time to it, but time that is on it already can still be corrected.
 41. Saving an entry never changes whether it is billable, unless the person changes that or chooses another project. The form names the entry's project even if it is not one they can choose any more, and says so if the list of projects could not be loaded.
 
 ## Left out

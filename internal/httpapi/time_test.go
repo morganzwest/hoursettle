@@ -198,6 +198,32 @@ func TestSubmittingAndApproving(t *testing.T) {
 	w.expect("log", strings.HasPrefix(at(priya.get("/api/activity?area=time"), "events", 0, "summary").(string), "Approved the week of 23 March 2026 for Sam"), true)
 }
 
+// Correcting time on a project they have left sends its week back as well.
+func TestApprovalOfTimeCorrectedAfterLeaving(t *testing.T) {
+	w := newWorld(t, "2026-03-18")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, nil, sam)
+	priya.setTime(obj{"approval": "warn", "approvalFrom": "2026-03-09"})
+	free := func(minutes int) obj {
+		e := entry(project, "2026-03-10", minutes)
+		e["billable"] = false
+		return e
+	}
+	billed := sam.add("/api/time", entry(project, "2026-03-09", 60))
+	other := sam.add("/api/time", free(30))
+	sam.submit(204, "2026-03-09")
+	priya.approve(sam, "2026-03-09", 204)
+	priya.call("PUT", "/api/projects/"+project, obj{"name": "Website", "agreementId": json.RawMessage(agreement), "active": true, "memberIds": []int64{}}, 204)
+	w.expect("approved", sam.statuses("2026-03-09"), "approved")
+
+	sam.call("PUT", "/api/time/"+billed, entry(project, "2026-03-09", 90), 204)
+	w.expect("billable time changed", sam.statuses("2026-03-09"), "submitted changed")
+	priya.approve(sam, "2026-03-09", 204)
+	sam.call("PUT", "/api/time/"+other, free(45), 204)
+	w.expect("other time changed", sam.statuses("2026-03-09"), "submitted changed")
+}
+
 func TestTheOnlyApprover(t *testing.T) {
 	w := newWorld(t, "2026-03-18")
 	priya := w.admin()
