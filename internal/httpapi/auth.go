@@ -500,7 +500,7 @@ func (s *server) samlStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) samlAnswer(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10) // real answers are a few KB
 	if err := r.ParseForm(); err != nil {
 		writeError(w, http.StatusBadRequest, "That request could not be read.")
 		return
