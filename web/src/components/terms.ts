@@ -1,6 +1,6 @@
 import { ApiError } from '../api'
-import { moneyHint, parseMoney, parseTime, short, termsOn, timeHint, today } from '../format'
-import type { Agreement, Kind, OtherTerms } from '../types'
+import { money, moneyHint, parseMoney, parseTime, short, termsOn, timeHint, today } from '../format'
+import type { Agreement, Kind, OtherTerms, Terms } from '../types'
 import type { Option } from './options'
 
 // Monthly terms as they are typed, for a new agreement and for trying others.
@@ -32,7 +32,7 @@ export const lasting: Option<number | null>[] = [{ value: null, label: 'No limit
 const limited = (kind: Kind) => ['averaged', 'monthly', 'rollover'].includes(kind)
 
 /** Which fields a kind of agreement has. */
-export function fieldsOf(f: TermsForm) {
+export function fieldsOf(f: Pick<TermsForm, 'kind' | 'billOverage'>) {
   const hours = limited(f.kind)
   return {
     hours,
@@ -76,6 +76,31 @@ export const typed = (t: OtherTerms): TermsForm => ({
   unused: !t.carryUnused ? 'expire' : t.carryCapMinutes === null ? 'carry' : 'cap',
   cap: short(t.carryCapMinutes ?? 300),
 })
+
+/** The figures that can change during an agreement, as they are typed. */
+export type Figures = Pick<TermsForm, 'fee' | 'hours' | 'rate'>
+
+const figures = (t: Omit<Terms, 'from'>): Figures => ({ fee: poundsTyped(t.monthlyFeePence), hours: short(t.allowanceMinutes), rate: poundsTyped(t.overageRatePence) })
+
+/** Those of some terms that an agreement has a field for. The rest stay as they are. */
+export function figuresGiven(a: Agreement, t: OtherTerms): Partial<Figures> {
+  const has = fieldsOf(a)
+  const { fee, hours, rate } = figures(t)
+  return { ...(has.fee && { fee }), ...(has.hours && { hours }), ...(has.rate && { rate }) }
+}
+
+/** New terms from a date: what was typed or given, and otherwise what is in force on that date. */
+export const figuresFrom = (a: Agreement, date: string, own: Partial<Figures>): Figures => ({ ...figures(termsOn(a, date)), ...own })
+
+/** What to say beside each figure that differs from the one in force on a date. */
+export function replacing(a: Agreement, date: string, f: Figures): Partial<Figures> {
+  const now = termsOn(a, date)
+  return {
+    fee: parseMoney(f.fee) === now.monthlyFeePence ? undefined : `Replaces ${money(now.monthlyFeePence)}.`,
+    hours: parseTime(f.hours) === now.allowanceMinutes ? undefined : `Replaces ${short(now.allowanceMinutes)}.`,
+    rate: parseMoney(f.rate) === now.overageRatePence ? undefined : `Replaces ${money(now.overageRatePence)}.`,
+  }
+}
 
 /** An agreement's terms as they are now. */
 export function agreedTerms(a: Agreement): OtherTerms {

@@ -259,7 +259,7 @@ const remove = async () => {
 
     <ExtraDialog v-model:open="asking" :agreement="a.id" :client="{ id: a.clientId, name: a.clientName }" :month="askFor" @asked="asked" />
     <ConfirmDialog v-model:open="withdrawing" title="Withdraw this request?" :description="`${a.clientName} can no longer answer it. They still see that you asked.`" confirm="Withdraw request" :action="withdraw" />
-    <TermsDialog v-model:open="terms" :agreement="a" :first-open="a.firstOpen" @saved="reload" />
+    <TermsDialog v-model:open="terms" :agreement="a" :first-open="a.firstOpen" @saved="reload" @stale="reload" />
     <TopUpDialog v-if="a.prepaid" v-model:open="toppingUp" :agreement="a" @saved="reload" @stale="reload" />
     <AppDialog v-model:open="end" title="End date" :description="a.prepaid ? ending : a.kind === 'fixed' ? undefined : 'The agreement settles on its last day, even partway through a month or averaging period.'">
       <form class="space-y-4" @submit.prevent="act(() => api.put(path + '/end', { end: form.end || null }))">

@@ -715,8 +715,10 @@ func (a *App) changeAgreement(ctx context.Context, id int64, fn func(*store.Quer
 	})
 }
 
-// ChangeTerms sets new figures from a date onwards.
-func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms) error {
+// ChangeTerms sets new figures from a date onwards. Seen is every set of terms
+// on the page that they were entered on, or nil to go ahead whatever they are
+// now.
+func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms, seen []Terms) error {
 	if t.MonthlyFee < 0 || t.Allowance < 0 || t.OverageRate < 0 {
 		return invalid("Fees, hours and rates cannot be negative.")
 	}
@@ -733,6 +735,8 @@ func (a *App) ChangeTerms(ctx context.Context, id int64, t Terms) error {
 			return invalid("New terms cannot begin after the agreement ends.")
 		case l.closed(t.From.In()):
 			return conflict("%s is closed. New terms can begin from 1 %s.", formatMonth(t.From.In()), formatMonth(l.firstOpen()))
+		case seen != nil && !slices.Equal(seen, l.terms):
+			return conflict("The terms have changed since you opened this. Check the figures, then save again.")
 		}
 		normaliseTerms(l.row.Kind, &t)
 		if err := q.PutTerms(ctx, termsParams(id, t)); err != nil {

@@ -294,9 +294,12 @@ func (s *server) deleteAgreement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) changeTerms(w http.ResponseWriter, r *http.Request) {
-	var in app.Terms
+	var in struct {
+		app.Terms
+		Seen []app.Terms `json:"seen"`
+	}
 	if id, ok := id(w, r); ok && read(w, r, &in) {
-		s.reply(w, r, nil, s.app.ChangeTerms(r.Context(), id, in))
+		s.reply(w, r, nil, s.app.ChangeTerms(r.Context(), id, in.Terms, in.Seen))
 	}
 }
 

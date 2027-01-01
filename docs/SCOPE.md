@@ -64,7 +64,7 @@ Every type with a monthly cycle is a preset over the same settings, so there is 
 
 - **Windows are fixed blocks counted from the agreement's first month, not rolling.** In a rolling average, one busy month falls inside several windows and could be billed more than once.
 - **The monthly fee is invoiced every month.** Only the overage waits for the end of the window.
-- **Changes to terms have a start date.** Moving Harbour to 15 hours from April does not alter January to March.
+- **Changes to terms have a start date.** Moving Harbour to 15 hours from April does not alter January to March. New terms last until the next ones that are already set. The form starts from the figures in force on the date chosen, and says when others take over.
 - **A window's allowance is the sum of its months**, so a change partway through still works.
 - **Part months are pro-rated by day**, and a manager can override the figure.
 - **Overage is charged at the rate in force on the window's last day**, or at the rate a client agreed to for extra hours, if that is lower.
