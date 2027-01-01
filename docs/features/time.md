@@ -68,6 +68,11 @@ It works if:
 38. Up to three redirects, 25 MB and 20 seconds. No proxy is used. What goes wrong is described in general terms, so the answer says nothing about the server's own network.
 39. One event that makes no sense is skipped, not the whole calendar, and so are a line with more than 20 parameters and an event with more than 1,000 lines. Rules that repeat more often than daily are skipped too. Making sense of events and working out repeats each have a time limit of three seconds, and there is a limit to how many meetings are kept.
 
+### Correcting time
+
+40. Somebody who has been taken off a project can still correct or delete the time they logged on it, billable or not, until its month is closed. That covers the day, length, description and whether it is billable. They cannot log new time there, or move other time to it.
+41. Saving an entry never changes whether it is billable, unless the person changes that or chooses another project. The form names the entry's project even if it is not one they can choose any more, and says so if the list of projects could not be loaded.
+
 ## Left out
 
 - Holidays and leave. A note on the week, or an internal project, covers it.

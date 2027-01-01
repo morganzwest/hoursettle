@@ -705,7 +705,7 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 				return err
 			}
 			if end := datePtr(old.Agreement.EndDate); end != nil && in.WorkedOn.After(*end) {
-				p, err := a.loggable(ctx, q, u, in.ProjectID)
+				p, err := q.GetProject(ctx, in.ProjectID)
 				if err != nil {
 					return err
 				}
@@ -713,6 +713,13 @@ func (a *App) changeTime(ctx context.Context, u User, id int64, change func(old 
 					agreement = p.AgreementID
 				}
 			}
+		} else if e.ProjectID == in.ProjectID {
+			// They may have left the project since, and can still correct this.
+			p, err := q.GetProject(ctx, in.ProjectID)
+			if err != nil {
+				return err
+			}
+			agreement = p.AgreementID
 		} else {
 			p, err := a.loggable(ctx, q, u, in.ProjectID)
 			if err != nil {

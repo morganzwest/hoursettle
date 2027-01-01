@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { nearlyOver, range, submittable } from './time'
-import type { WeekPart, WeekView } from './types'
+import { canBill, formOf, nearlyOver, projectChoices, range, sentBy, submittable } from './time'
+import type { Project, TimeEntry, WeekPart, WeekView } from './types'
 
 const part = (first: string, last: string, asked = true): WeekPart => ({
   first, last, asked, needed: true, closed: false, status: 'open', minutes: 0, changed: false, note: '', reason: '', by: '', approvers: [],
@@ -21,6 +21,51 @@ describe('submittable', () => {
   })
   test('nothing that is not asked for', () => {
     expect(submittable(week(part('2026-03-02', '2026-03-08', false)), '2026-03-09')).toEqual([])
+  })
+})
+
+describe('changing an entry', () => {
+  const entry = (changes: Partial<TimeEntry> = {}): TimeEntry => ({
+    id: 5, userId: 2, userName: 'Sam', projectId: 7, projectName: 'Website', clientId: 3, clientName: 'Harbour', agreementName: 'Support',
+    workedOn: '2026-03-10', countsIn: '2026-03', minutes: 120, description: 'Wrok', billable: true, locked: false, ...changes,
+  })
+  const project = (changes: Partial<Project> = {}): Project => ({
+    id: 7, name: 'Website', clientId: 3, clientName: 'Harbour', agreementId: 4, agreementName: 'Support', active: true, memberIds: [2], ...changes,
+  })
+  const elsewhere = project({ id: 8, name: 'Research', clientId: null, clientName: '', agreementId: null, agreementName: '' })
+
+  test('what is sent matches the box, whatever is known of the project', () => {
+    for (const billable of [true, false]) {
+      const form = { ...formOf(entry({ billable })), description: 'Work' }
+      expect(sentBy(form, 120)).toEqual({ projectId: 7, workedOn: '2026-03-10', minutes: 120, description: 'Work', billable })
+    }
+  })
+  test('the page sends nothing else', () => {
+    const page = Object.values(import.meta.glob<string>('./pages/WeekPage.vue', { query: '?raw', import: 'default', eager: true }))[0]!
+    expect(page).toContain('const body = sentBy(form, minutes)')
+  })
+  test('its project is named, though it is not in the list or there is no list', () => {
+    const website = { value: 7, label: 'Website', hint: 'Harbour' }
+    const research = { value: 8, label: 'Research', hint: 'Internal' }
+    const form = formOf(entry())
+    expect(projectChoices(null, form)).toEqual([website])
+    expect(projectChoices([elsewhere], form)).toEqual([website, research])
+    expect(projectChoices([elsewhere], { ...form, projectId: 8 })).toEqual([website, research])
+    expect(projectChoices([project(), elsewhere], form)).toEqual([website, research])
+    expect(projectChoices([elsewhere], { old: null, projectId: 0 })).toEqual([research])
+  })
+  test('an archived project is there only while it is chosen', () => {
+    const archived = project({ active: false })
+    expect(projectChoices([archived], formOf(entry())).map((c) => c.value)).toEqual([7])
+    expect(projectChoices([archived, elsewhere], { old: null, projectId: 8 }).map((c) => c.value)).toEqual([8])
+  })
+  test('time for a client can be made billable again after leaving the project', () => {
+    const form = formOf(entry({ billable: false, agreementName: '' }))
+    expect(canBill([elsewhere], form)).toBe(true)
+    expect(canBill([project({ agreementId: null })], form)).toBe(false)
+    expect(canBill([], formOf(entry({ clientId: null, billable: false })))).toBe(false)
+    expect(canBill([elsewhere], { ...form, projectId: 8 })).toBe(false)
+    expect(canBill(null, { old: null, projectId: 0 })).toBe(false)
   })
 })
 
