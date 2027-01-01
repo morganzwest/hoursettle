@@ -26,6 +26,15 @@ cd web && npm run check && npm test
 
 After changing `internal/store/queries.sql` or a migration, run [sqlc](https://sqlc.dev) 1.32 with `sqlc generate`.
 
+## Release a version
+
+Push a tag such as `v1.2.0`. [The release workflow](../.github/workflows/release.yml) runs the CI checks on that commit, publishes the image as `1.2.0` and starts it. If all of that works, it moves `1.2` and `latest` to the same image.
+
+- A tag never moves back. After `1.2.0`, releasing `1.1.1` moves `1.1` but not `latest`.
+- A pre-release, such as `v1.3.0-rc.1`, is published only under its exact version.
+- If a run fails, `latest` stays at a version that works. If only the last job failed, choose **Re-run failed jobs**, which uses the image that was already checked. Running all the jobs again builds a new image under the same version.
+- GitHub uses the workflows in the tagged commit. Those in `v1.0.0` move `latest` every time, so before tagging a fix made from it, bring over `release.yml` and `ci.yml` from `main`.
+
 ## Where things are
 
 | Folder | Holds |
