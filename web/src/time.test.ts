@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { canBill, formOf, nearlyOver, projectChoices, range, sentBy, submittable } from './time'
-import type { Project, TimeEntry, WeekPart, WeekView } from './types'
+import { canBill, changesOn, formOf, nearlyOver, projectChoices, range, sentBy, submittable, unsaved, type TimeForm } from './time'
+import type { Meeting, Project, TimeEntry, WeekPart, WeekView } from './types'
 
 const part = (first: string, last: string, asked = true): WeekPart => ({
   first, last, asked, needed: true, closed: false, status: 'open', minutes: 0, changed: false, note: '', reason: '', by: '', approvers: [],
@@ -66,6 +66,27 @@ describe('changing an entry', () => {
     expect(canBill([], formOf(entry({ clientId: null, billable: false })))).toBe(false)
     expect(canBill([elsewhere], { ...form, projectId: 8 })).toBe(false)
     expect(canBill(null, { old: null, projectId: 0 })).toBe(false)
+  })
+  test('any change to it counts as unsaved', () => {
+    const form = formOf(entry())
+    expect(unsaved(form)).toBe(false)
+    const changes: Partial<TimeForm>[] = [{ time: '1:30' }, { description: 'Work' }, { projectId: 8 }, { date: '2026-03-11' }, { billable: false }]
+    for (const change of changes) expect(unsaved({ ...form, ...change }), JSON.stringify(change)).toBe(true)
+  })
+  test('new time is unsaved once there is a time or a description, other than those of its meeting', () => {
+    const empty: TimeForm = { id: 0, old: null, date: '2026-03-10', time: '', description: '', projectId: 7, billable: true, meeting: '' }
+    expect(unsaved(empty)).toBe(false)
+    expect(unsaved({ ...empty, date: '2026-03-11', projectId: 8, billable: false })).toBe(false)
+    expect(unsaved({ ...empty, time: '1' })).toBe(true)
+    expect(unsaved({ ...empty, description: 'Work' })).toBe(true)
+    const meeting = { key: 'a', minutes: 30, description: 'Review' } as Meeting
+    const form = { ...empty, time: '0:30', description: 'Review', meeting: 'a' }
+    expect(unsaved(form, meeting)).toBe(false)
+    expect(unsaved({ ...form, time: '0:45' }, meeting)).toBe(true)
+  })
+  test('changes go on top of what was saved since', () => {
+    const now = entry({ workedOn: '2026-03-12', minutes: 60 })
+    expect(changesOn(now, { ...formOf(entry()), description: 'Work' })).toEqual({ ...formOf(now), description: 'Work' })
   })
 })
 
