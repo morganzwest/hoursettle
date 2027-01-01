@@ -49,6 +49,13 @@ const joins = (on: boolean) => run(async () => { await api.put(`/invoices/${prop
   <div class="mx-auto mb-5 max-w-4xl space-y-2 rounded-xl bg-muted/70 px-4 py-3 text-sm print:hidden">
     <p v-if="invoice.problem" class="text-destructive">{{ invoice.problem }} <RouterLink v-if="invoice.parts.some((p) => p.waiting)" to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
     <p v-if="lacks.length" class="text-over-text">It is missing {{ listed(lacks) }}.{{ invoice.taxRateBasisPoints ? '' : ' It charges no tax either.' }} <RouterLink v-if="can('admin')" to="/settings" class="underline underline-offset-4">Fill in your company’s details</RouterLink><template v-else>Ask an admin to fill in the company’s details.</template></p>
+    <div v-if="invoice.unprinted" class="text-over-text">
+      <p>The PDF cannot show these words properly. Letters that it does not have come out as question marks. You can still issue the invoice.</p>
+      <ul class="mt-1 list-disc pl-5">
+        <!-- Each word keeps its own direction, and does not turn the sentence around. -->
+        <li v-for="u in invoice.unprinted" :key="u.where" class="wrap-anywhere">In {{ u.where }}: <template v-for="(word, i) in u.words.slice(0, 5)" :key="word">{{ i ? ', ' : '' }}<bdi>{{ word }}</bdi></template>{{ u.words.length > 5 ? ` and ${u.words.length - 5} more` : '' }}</li>
+      </ul>
+    </div>
     <p v-if="invoice.unclosed?.length">{{ invoice.unclosed.join('; ') }} {{ invoice.unclosed.length === 1 ? 'is' : 'are' }} not closed yet. <RouterLink to="/month-end" class="underline underline-offset-4">Go to month end</RouterLink></p>
     <div v-if="others.length" class="flex items-center justify-between gap-4">
       <p>{{ invoice.buyerName }} has {{ others.length === 1 ? 'another draft' : `${others.length} other drafts` }}, for {{ money(others.reduce((n, o) => n + o.subtotalPence, 0)) }}{{ before }}.</p>

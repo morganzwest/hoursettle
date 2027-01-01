@@ -17,6 +17,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /hoursettle /hoursettle
+# The fonts inside it have to come with their licences.
+COPY --from=build /src/internal/invoicepdf/fonts/*.txt /licences/
 ENV HOURSETTLE_ADDR=:8080
 EXPOSE 8080
 HEALTHCHECK --interval=30s --start-period=1m --start-interval=1s CMD ["/hoursettle", "healthcheck"]

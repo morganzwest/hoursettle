@@ -12,11 +12,13 @@ import (
 	"image/png"
 	"strings"
 	"time"
+	"unicode"
 
 	"codeberg.org/go-pdf/fpdf"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/font/sfnt"
 	_ "golang.org/x/image/webp"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Row is a line with an amount, already written out.
@@ -65,7 +67,19 @@ var regular []byte
 //go:embed fonts/Geist-SemiBold.ttf
 var bold []byte
 
-var glyphs, _ = sfnt.Parse(regular)
+// Inter has the Greek letters that Geist lacks.
+//
+//go:embed fonts/Inter-Regular.ttf
+var interRegular []byte
+
+//go:embed fonts/Inter-SemiBold.ttf
+var interBold []byte
+
+// Both weights of a font have the same letters.
+var (
+	geist, _ = sfnt.Parse(regular)
+	inter, _ = sfnt.Parse(interRegular)
+)
 
 // Sizes, in millimetres and points.
 const (
@@ -77,14 +91,11 @@ const (
 	normal = 9.5
 )
 
-type page struct {
-	*fpdf.Fpdf
-	buffer sfnt.Buffer
-}
+type page struct{ *fpdf.Fpdf }
 
 // Write returns the invoice as a PDF.
 func Write(inv Invoice) ([]byte, error) {
-	p := &page{Fpdf: fpdf.New("P", "mm", "A4", "")}
+	p := &page{fpdf.New("P", "mm", "A4", "")}
 	p.SetMargins(margin, margin, margin)
 	p.SetAutoPageBreak(true, 297-bottom)
 	p.SetCatalogSort(true)
@@ -92,8 +103,10 @@ func Write(inv Invoice) ([]byte, error) {
 	p.SetModificationDate(inv.Made)
 	p.AddUTF8FontFromBytes("Geist", "", regular)
 	p.AddUTF8FontFromBytes("Geist", "B", bold)
-	p.SetTitle(p.clean(inv.Title+", "+inv.Buyer), true)
-	p.SetAuthor(p.clean(inv.Seller), true)
+	title, _, _ := fit(inv.Title + ", " + inv.Buyer)
+	author, _, _ := fit(inv.Seller)
+	p.SetTitle(title, true)
+	p.SetAuthor(author, true)
 	p.SetCellMargin(0)
 	p.AliasNbPages(pages)
 	p.SetFooterFunc(func() {
@@ -105,17 +118,18 @@ func Write(inv Invoice) ([]byte, error) {
 	p.AddPage()
 	p.header(inv)
 	p.table(inv)
-	if note := p.clean(inv.Note); note != "" {
+	if strings.TrimSpace(inv.Note) != "" {
 		p.gap(5)
 		p.text(normal, "", false)
-		p.MultiCell(width, line, note, "", "L", false)
+		p.MultiCell(width, line, p.clean(inv.Note), "", "L", false)
 	}
 	for _, h := range inv.Hours {
 		p.hours(h)
 	}
-	if payment := p.clean(inv.Payment); payment != "" {
+	if strings.TrimSpace(inv.Payment) != "" {
 		p.gap(7)
 		p.text(normal, "", false)
+		payment := p.clean(inv.Payment)
 		p.keep(min(40, float64(len(p.SplitText(payment, width)))*line))
 		p.MultiCell(width, line, payment, "", "L", false)
 	}
@@ -296,21 +310,76 @@ func (p *page) rule(grey int) {
 	p.Line(margin, p.GetY(), margin+width, p.GetY())
 }
 
-// clean replaces what the font cannot draw, which would otherwise come out as
-// an empty box or stop the PDF from being made.
+// clean returns what can be drawn of some text, and changes to the font that
+// has it. So it comes after "text", and just before measuring or drawing.
 func (p *page) clean(s string) string {
+	s, family, _ := fit(s)
+	if family == "Inter" {
+		// Only here, as every font that was added makes the file bigger.
+		p.AddUTF8FontFromBytes("Inter", "", interRegular)
+		p.AddUTF8FontFromBytes("Inter", "B", interBold)
+	}
+	if !strings.EqualFold(family, p.GetFontFamily()) {
+		p.SetFont(family, p.GetFontStyle(), 0) // the same size
+	}
+	return s
+}
+
+// Lost returns the words that are not printed properly, if text is printed as
+// one piece.
+func Lost(text string) []string {
+	_, _, lost := fit(text)
+	return lost
+}
+
+// fit finds the font for some text, and the words in it that do not come out
+// properly. It puts a question mark for each letter that the font lacks, which
+// would otherwise be an empty box or stop the PDF from being made.
+//
+// Each text has one font, so that no word is made of two. That is Geist, unless
+// Inter can draw more of it.
+func fit(s string) (text, family string, lost []string) {
+	// Accents have to be part of their letter, as nothing here places them.
+	s = norm.NFC.String(strings.TrimSpace(strings.ReplaceAll(s, "\r", "")))
+	family, font := "Geist", geist
+	if missing := lacks(geist, s); missing > 0 && lacks(inter, s) < missing {
+		family, font = "Inter", inter
+	}
+	for _, word := range strings.Fields(s) {
+		if lacks(font, word) > 0 {
+			lost = append(lost, word)
+		}
+	}
 	return strings.Map(func(r rune) rune {
-		if r == '\n' {
+		switch {
+		case r == '\n':
 			return r
-		}
-		if r < ' ' {
+		case r < ' ':
 			return ' '
-		}
-		if i, err := glyphs.GlyphIndex(&p.buffer, r); err != nil || i == 0 || r > 0xffff {
+		case !has(font, r):
 			return '?'
 		}
 		return r
-	}, strings.TrimSpace(strings.ReplaceAll(s, "\r", "")))
+	}, s), family, lost
+}
+
+// lacks counts the letters that do not come out properly. An accent that is
+// still on its own is drawn beside its letter, not on it.
+func lacks(font *sfnt.Font, s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= ' ' && (!has(font, r) || unicode.Is(unicode.M, r)) {
+			n++
+		}
+	}
+	return n
+}
+
+// has reports whether a font can draw a letter. Both have symbols of their own
+// under codes that mean something else, or nothing, everywhere else.
+func has(font *sfnt.Font, r rune) bool {
+	i, err := font.GlyphIndex(nil, r)
+	return err == nil && i != 0 && r <= 0xffff && !unicode.Is(unicode.Co, r)
 }
 
 // Picture is a logo made ready to print.

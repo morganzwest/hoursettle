@@ -675,6 +675,8 @@ export interface Invoice extends InvoiceRef {
   portalOpen?: boolean
   /** Why a draft cannot be issued yet. */
   problem?: string
+  /** Words in a draft that its PDF does not show properly. */
+  unprinted?: { where: string; words: string[] }[]
   others?: OtherDraft[]
   /** Whether new charges join this draft, for a client with one invoice for everything. */
   joins?: boolean

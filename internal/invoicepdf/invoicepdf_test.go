@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/image/font/sfnt"
 )
 
 func example() Invoice {
@@ -64,6 +66,74 @@ func TestAwkwardText(t *testing.T) {
 	inv.Payment = strings.Repeat("Line\r\n", 90)
 	inv.Logo = ReadPicture([]byte("not a picture"))
 	write(t, inv)
+}
+
+// What is printed for some text, in which font, and what the draft warns about.
+func TestFit(t *testing.T) {
+	for _, test := range []struct{ text, want, family, lost string }{
+		{"Harbour Hôtels, Łódź, Việt, Москва, −£50.00", "Harbour Hôtels, Łódź, Việt, Москва, −£50.00", "Geist", ""},
+		{"Αθήνα Design", "Αθήνα Design", "Inter", ""},
+		{"Ἀθῆναι, Москва, Łódź", "Ἀθῆναι, Москва, Łódź", "Inter", ""},
+		{"שלום Design", "???? Design", "Geist", "שלום"},
+		{"مرحبا", "?????", "Geist", "مرحبا"},
+		{"東京 1-2-3", "?? 1-2-3", "Geist", "東京"},
+		{"서울 and हिन्दी", "?? and ??????", "Geist", "서울 हिन्दी"},
+		{"Αθήνα 東京", "Αθήνα ??", "Inter", "東京"},
+		{"🎉", "?", "Geist", "🎉"},
+		// Accents typed on their own join their letter, or are warned about.
+		{"Cafe\u0301", "Café", "Geist", ""},
+		{"Αθη\u0301να", "Αθήνα", "Inter", ""},
+		{"o\u0323\u0301", "ọ\u0301", "Geist", "ọ\u0301"},
+		// Reversed on screen, and private symbols that mean nothing elsewhere.
+		{"a \u202eb", "a ?b", "Geist", "\u202eb"},
+		{"\uf8ff \ue000", "? ?", "Geist", "\uf8ff \ue000"},
+		{" two\r\nlines\t ", "two\nlines", "Geist", ""},
+		{"", "", "Geist", ""},
+	} {
+		got, family, lost := fit(test.text)
+		if got != test.want || family != test.family || strings.Join(lost, " ") != test.lost {
+			t.Errorf("%q is %q in %s without %q, want %q in %s without %q", test.text, got, family, lost, test.want, test.family, test.lost)
+		}
+	}
+}
+
+// Letters must be in both weights, as only one is looked at.
+func TestWeights(t *testing.T) {
+	for name, fonts := range map[string][2][]byte{"Geist": {regular, bold}, "Inter": {interRegular, interBold}} {
+		light, err := sfnt.Parse(fonts[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		heavy, err := sfnt.Parse(fonts[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for r := rune(' '); r <= 0xffff; r++ {
+			if has(light, r) != has(heavy, r) {
+				t.Errorf("only one weight of %s has %U", name, r)
+			}
+		}
+	}
+}
+
+func TestGreek(t *testing.T) {
+	const second = "/BaseFont /utf8inter"
+	if bytes.Contains(write(t, example()), []byte(second)) {
+		t.Error("the second font is in an invoice that does not need it")
+	}
+	inv := example()
+	inv.Buyer, inv.Address = "Αθήνα Design", []string{"Ελένη Παπαδοπούλου", "Leeds"}
+	inv.Note = strings.Repeat("Ευχαριστούμε για τη συνεργασία. ", 200) // onto another page
+	inv.Payment = "Πληρωμή"
+	out := write(t, inv)
+	for _, font := range []string{second + "\n", second + "B\n", "/BaseFont /utf8geist\n"} {
+		if !bytes.Contains(out, []byte(font)) {
+			t.Errorf("%q is missing", font)
+		}
+	}
+	if !bytes.Equal(out, write(t, inv)) {
+		t.Error("the same invoice came out differently")
+	}
 }
 
 func TestManyLines(t *testing.T) {
