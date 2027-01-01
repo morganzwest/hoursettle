@@ -7,7 +7,7 @@ import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { api, keepFocus, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useChoice, useLoad } from '../api'
 import AppCombobox from '../components/AppCombobox.vue'
 import DatePicker from '../components/DatePicker.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -40,7 +40,11 @@ const go = (week: string, person = personId.value) =>
 
 // Four weeks earlier too, for the entries offered under "Log again".
 const timeOf = (week: string, person: number) => api.get<TimeEntry[]>(`/time?from=${addDays(week, -28)}&to=${addDays(week, 6)}&user=${person}`)
-const { data: entries, error: loadError, reload } = useLoad(() => timeOf(from.value, personId.value))
+const { data: loaded, shown, error: loadError, reload } = useChoice(() => ({ week: from.value, person: personId.value }), ({ week, person }) => timeOf(week, person))
+/** Never somebody else's, while this person's load or if they cannot be. */
+const entries = computed(() => (shown.value?.person === personId.value ? loaded.value : null))
+/** Whether those are all there are for the week in view. Without them it only looks empty. */
+const known = computed(() => !!entries.value && from.value <= shown.value!.week && from.value >= addDays(shown.value!.week, -28))
 const { data: balances, reload: reloadBalances } = useLoad(() => api.get<Standing[]>('/balances'))
 const { data: projects, error: projectsError } = useLoad(() => api.get<Project[]>('/projects'))
 const { data: users } = useLoad(async () => (can('billing') ? (await api.get<People>('/people')).users : null))
@@ -84,9 +88,11 @@ const billing = computed(() => canBill(projects.value, form))
 
 watch([from, personId], ([week, person], [lastWeek, lastPerson]) => {
   offerUndo(lastWeek, lastPerson)
-  void reload()
   void reloadWeek()
-  if (person !== lastPerson) void reloadMeetings()
+  if (person !== lastPerson) {
+    void reloadMeetings()
+    form.projectId = 0 // it may come from the last person's time
+  }
   // The day of somebody's entry is not the one to log other time on.
   clear(week === lastWeek && !form.id ? form.date : startOn())
   if (week === lastWeek) return
@@ -310,7 +316,7 @@ const remove = () =>
 
 <template>
   <PageHeader :title="phone ? shortWeekRange(from) : weekRange(from)" :tab="`Time, ${weekRange(from)}`">
-    <template #badges><span class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span><span v-if="week?.expectedMinutes" class="max-[24rem]:hidden"> of {{ clock(week.expectedMinutes) }}</span><span class="max-md:hidden"> logged</span></span></template>
+    <template #badges><span v-if="known" class="ml-1.5 whitespace-nowrap text-muted-foreground"><span class="font-medium text-foreground">{{ clock(total) }}</span><span v-if="week?.expectedMinutes" class="max-[24rem]:hidden"> of {{ clock(week.expectedMinutes) }}</span><span class="max-md:hidden"> logged</span></span></template>
     <AppCombobox v-if="users" :model-value="personId" :options="asOptions(users)" search="Search people" aria-label="Whose time" class="w-40" @update:model-value="go(from, $event ?? undefined)" />
     <div class="flex">
       <Button variant="outline" size="icon" class="rounded-r-none" aria-label="Previous week" @click="go(addDays(from, -7))"><ChevronLeftIcon /></Button>
@@ -324,7 +330,7 @@ const remove = () =>
   <!-- On a phone the form comes first, so it is not below a whole week. -->
   <div class="flex flex-col gap-6">
     <OverdueWeeks v-if="week?.overdue.length" :weeks="week.overdue" />
-    <Card boxed ref="board" class="gap-0 py-0 max-md:order-last md:grid" :style="{ gridTemplateColumns: columns }">
+    <Card boxed ref="board" class="gap-0 py-0 transition-opacity max-md:order-last md:grid" :class="{ 'opacity-50': !known && !loadError }" :aria-busy="!known && !loadError" :style="{ gridTemplateColumns: columns }">
       <section v-for="d in days" :key="d.date" class="flex min-w-0 flex-col border-t first:border-0 md:border-t-0 md:border-l" :class="{ 'bg-muted/40': d.date === form.date }">
         <button
           class="flex items-center justify-between gap-1 border-b px-2.5 py-2.5 text-left text-sm whitespace-nowrap md:h-11 md:px-3 md:py-0 md:max-lg:px-1 outline-none hover:bg-muted/60 focus-visible:bg-muted"

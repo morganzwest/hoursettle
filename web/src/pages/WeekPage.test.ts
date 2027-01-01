@@ -13,7 +13,10 @@ interface Page {
   from: string
   personId: number
   form: TimeForm
-  entries: TimeEntry[]
+  entries: TimeEntry[] | null
+  known: boolean
+  total: number
+  again: TimeEntry[]
   edit: (e: TimeEntry) => void
   save: () => Promise<unknown>
 }
@@ -33,10 +36,13 @@ let logged: TimeEntry[]
 let app: App | undefined
 /** Saving waits for this. */
 let saving: Promise<void> | undefined
+/** So does loading time, which may then fail. */
+let loading: Promise<void> | undefined
 async function answer(address: string, method: string) {
   const url = new URL(address, 'http://localhost')
   const asked = (name: string) => url.searchParams.get(name)!
   if (method !== 'GET') return void (await saving)
+  if (url.pathname === '/api/time') await loading
   if (url.pathname === '/api/time') return structuredClone(logged.filter((e) => e.userId === Number(asked('user')) && e.workedOn >= asked('from') && e.workedOn <= asked('to')))
   if (url.pathname === '/api/projects') return [project(7), project(8)]
   return url.pathname === '/api/people' ? { users: [] } : []
@@ -62,7 +68,7 @@ async function open(query: Record<string, string | number>) {
   app.use(router).provide(ssrContextKey, {})
   const page = (app.mount({}).$ as unknown as { setupState: Page }).setupState
   await settled()
-  const edit = (id: number) => page.edit(page.entries.find((e) => e.id === id)!)
+  const edit = (id: number) => page.edit(page.entries!.find((e) => e.id === id)!)
   return { page, form: page.form, go, edit }
 }
 
@@ -83,7 +89,7 @@ beforeEach(() => {
     return { ok: true, status: 200, json: async () => data }
   })
   logged = [entry(1, me, '2026-03-10'), entry(2, me, '2026-03-11'), entry(5, sam, '2026-03-10')]
-  saving = undefined
+  saving = loading = undefined
   session.value = {
     user: { id: me, scopes: ['work', 'clients', 'billing'] },
     time: { approval: false, expected: false, timer: false, calendar: false, approver: false },
@@ -190,6 +196,47 @@ test('time that is saved after all is not offered back, and what was typed next 
   await done
   expect(offers()).toHaveLength(0)
   expect(form).toMatchObject({ time: '2', description: 'Next' })
+})
+
+const ids = (page: Page) => page.entries?.map((e) => e.id)
+
+test("nobody's time is shown for somebody else while theirs loads", async () => {
+  logged[2]!.projectId = 8
+  const { page, form, go } = await open(samsWeek)
+  expect([ids(page), page.known, page.total, form.projectId]).toEqual([[5], true, 120, 8])
+  let arrive = () => {}
+  loading = new Promise((done) => (arrive = done))
+  await go(thisWeek)
+  expect([ids(page), page.known, page.total, page.again]).toEqual([undefined, false, 0, []])
+  expect(form.projectId).toBe(0)
+  arrive()
+  await settled()
+  expect([ids(page), page.known, page.total]).toEqual([[1, 2], true, 240])
+  expect(form.projectId).toBe(7)
+})
+
+test("nor if theirs cannot be loaded, and the first person's is there again after going back", async () => {
+  const { page, go } = await open(thisWeek)
+  loading = Promise.reject(new Error('No connection'))
+  loading.catch(() => {}) // the page handles it, a moment later
+  await go(samsWeek)
+  expect([ids(page), page.known, page.total]).toEqual([undefined, false, 0])
+  await go(thisWeek)
+  expect([ids(page), page.known]).toEqual([[1, 2], true])
+})
+
+test('the total of a week is not known until its time arrives, unless it was loaded with a later one', async () => {
+  const { page, go } = await open(thisWeek)
+  let arrive = () => {}
+  loading = new Promise((done) => (arrive = done))
+  await go(nextWeek)
+  expect(page.known).toBe(false)
+  arrive()
+  await settled()
+  expect([page.known, page.total]).toEqual([true, 0])
+  loading = new Promise(() => {})
+  await go(thisWeek)
+  expect([page.known, page.total]).toEqual([true, 240])
 })
 
 test('no Undo is left after leaving the page', async () => {
