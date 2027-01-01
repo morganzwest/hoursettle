@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"encoding/csv"
+	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -18,8 +20,8 @@ func company(changes obj) obj {
 	return out
 }
 
-// download returns a CSV as rows.
-func (p *person) download(path string) [][]string {
+// file returns a CSV as it is sent.
+func (p *person) file(path string) string {
 	p.w.t.Helper()
 	res, err := p.http.Get(address + path)
 	if err != nil {
@@ -31,7 +33,13 @@ func (p *person) download(path string) [][]string {
 		!strings.Contains(res.Header.Get("Content-Disposition"), "attachment") {
 		p.w.t.Fatalf("%s: %d %v %s", path, res.StatusCode, res.Header, body)
 	}
-	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(body), "\ufeff"))).ReadAll()
+	return string(body)
+}
+
+// download returns a CSV as rows.
+func (p *person) download(path string) [][]string {
+	p.w.t.Helper()
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(p.file(path), "\ufeff"))).ReadAll()
 	if err != nil {
 		p.w.t.Fatal(err)
 	}
@@ -146,9 +154,53 @@ func TestTimeReport(t *testing.T) {
 
 	rows := priya.download(strings.Replace(all, "time?", "time.csv?", 1) + "&billable=false")
 	w.expect("CSV", rows, [][]string{
-		{"Date", "Person", "Client", "Project", "Agreement", "Description", "Hours", "Billable", "Counts in", "Locked"},
-		{"2026-01-07", "Sam", "", "Internal", "", `'=HYPERLINK("http://example.com"), "quoted"`, "0.25", "No", "2026-01", "No"},
+		{"Date", "Person", "Client", "Project", "Agreement", "Description", "Hours", "Billable", "Counts in", "Locked", "Minutes"},
+		{"2026-01-07", "Sam", "", "Internal", "", `'=HYPERLINK("http://example.com"), "quoted"`, "0.25", "No", "2026-01", "No", "15"},
 	})
+}
+
+func TestTimeCSVKeepsLengths(t *testing.T) {
+	w := newWorld(t, "2026-03-20")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	_, project := harbour(priya, nil, sam)
+	for i, minutes := range []int{20, 20, 20, 1, 7, 59, 61, 100, 1439, 1440} {
+		sam.add("/api/time", entry(project, fmt.Sprintf("2026-01-%02d", i+1), minutes))
+	}
+	sum := func(rows [][]string) (total int) {
+		t.Helper()
+		last := len(rows[0]) - 1
+		w.expect("the last column", rows[0][last], "Minutes")
+		for _, row := range rows[1:] {
+			n, err := strconv.Atoi(row[last])
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += n
+		}
+		return total
+	}
+	thirds := priya.download("/api/reports/time.csv?from=2026-01-01&to=2026-01-03")
+	w.expect("hours, as before", thirds[1][6], "0.33")
+	w.expect("three entries of 20 minutes", sum(thirds), 60)
+	dates := "from=2026-01-01&to=2026-01-31"
+	w.expect("the total in the app", sum(priya.download("/api/reports/time.csv?"+dates)), at(priya.get("/api/reports/time?"+dates), "totalMinutes"))
+
+	// Imported again, every entry is as long as it was.
+	lengths := func() []any {
+		out := []any{}
+		for _, e := range sam.times("2026-01-01", "2026-01-31") {
+			out = append(out, []any{at(e, "workedOn"), at(e, "minutes")})
+		}
+		return out
+	}
+	file, before := priya.file("/api/reports/time.csv?"+dates), lengths()
+	for _, e := range sam.times("2026-01-01", "2026-01-31") {
+		sam.call("DELETE", "/api/time/"+str(at(e, "id")), nil, 204)
+	}
+	w.expect("deleted", len(lengths()), 0)
+	w.expect("imported", counts(priya.saveFile("time", file, "")), "10 0 0")
+	w.expect("lengths", lengths(), before)
 }
 
 func TestActivity(t *testing.T) {

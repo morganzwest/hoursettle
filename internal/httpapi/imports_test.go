@@ -282,6 +282,39 @@ func TestImportTimeAsOthersWriteIt(t *testing.T) {
 	}
 }
 
+// Hours and Minutes say the same in a file from Hoursettle, so if they differ,
+// somebody has changed one and not the other.
+func TestImportTimeExportedAndChanged(t *testing.T) {
+	w := newWorld(t, "2026-04-02")
+	priya := w.admin()
+	_, project := harbour(priya, nil)
+	priya.add("/api/time", entry(project, "2026-03-02", 30))
+	file := priya.file("/api/reports/time.csv?from=2026-03-01&to=2026-03-31")
+	change := func(hours, minutes string) any {
+		t.Helper()
+		changed := strings.Replace(file, ",0.50,Yes,2026-03,No,30", ","+hours+",Yes,2026-03,No,"+minutes, 1)
+		if changed == file {
+			t.Fatalf("nothing to change in %s", file)
+		}
+		return priya.upload("time", changed, "", 200)
+	}
+	w.expect("as it was", counts(priya.upload("time", file, "", 200)), "0 1 0")
+	for _, c := range [][2]string{{"1", "30"}, {"0", "30"}, {"0.50", "45"}, {"0.50", "0"}} {
+		preview := change(c[0], c[1])
+		w.expect("counts", counts(preview), "0 0 1")
+		w.expect("problems", problems(preview), []string{"Line 2: Hours says " + c[0] + " and Minutes says " + c[1] + ", which do not agree. Leave one of them empty."})
+	}
+	for _, c := range [][2]string{{"", "45"}, {"0.75", ""}, {"0.75", "45"}} {
+		preview := change(c[0], c[1])
+		w.expect("counts", counts(preview), "1 0 0")
+		w.expect("minutes", at(preview, "minutes"), 45)
+	}
+
+	// Other programs put the minutes left over beside the hours.
+	preview := priya.upload("time", "Date,Person,Client,Project,Hours,Minutes,Notes\n02/03/2026,Priya,Harbour,Website,1,30,Call\n", "", 200)
+	w.expect("added together", []any{at(preview, "minutes"), at(preview, "rows", 0, "note")}, []any{90, "Hours and Minutes added together"})
+}
+
 func TestImportIsSavedAsItWasShown(t *testing.T) {
 	w := newWorld(t, "2026-03-10")
 	priya := w.admin()
