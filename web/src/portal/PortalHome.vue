@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, useLoad } from '../api'
+import { api, useChoice, useLoad } from '../api'
 import AppSelect from '../components/AppSelect.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -25,8 +25,7 @@ const { data: home, error, reload: refresh } = useLoad(() => api.get<PortalHome>
 const months = computed(() => [...(home.value?.months ?? [])].reverse())
 const month = ref<string>()
 watch(months, (list) => (month.value ??= list[0]?.month))
-const { data: time, error: timeError, reload } = useLoad(async () => (month.value ? api.get<PortalTime>(`${props.api}/time?month=${month.value}`) : null))
-watch(month, reload)
+const { data: time, shown, old, error: timeError } = useChoice(() => month.value, async (m) => (m ? api.get<PortalTime>(`${props.api}/time?month=${m}`) : null))
 
 /** The months up to the latest one, with none left out. */
 const chart = computed(() => {
@@ -78,17 +77,17 @@ const has = (key: 'person' | 'description') => time.value?.entries?.some((e) => 
       <InvoiceTable :invoices="home.invoices" :base="invoices" portal />
     </section>
 
-    <Card v-if="time">
+    <Card v-if="time || timeError">
       <CardHeader>
         <CardTitle class="text-base">Time</CardTitle>
-        <CardDescription>{{ clock(time.totalMinutes) }} hours in {{ longMonth(month!) }}</CardDescription>
+        <CardDescription v-if="time && !timeError" class="transition-opacity" :class="{ 'opacity-50': old }">{{ clock(time.totalMinutes) }} hours in {{ longMonth(shown!) }}</CardDescription>
         <CardAction class="flex gap-2">
           <AppSelect v-model="month" :options="months.map((m) => ({ value: m.month, label: longMonth(m.month) }))" class="w-40" aria-label="Month" />
           <Button v-if="home.view.downloads" variant="outline" as-child><a :href="`/api${props.api}/time.xlsx?month=${month}`" download><DownloadIcon /><span class="max-sm:sr-only">Excel</span></a></Button>
         </CardAction>
       </CardHeader>
-      <CardContent class="space-y-4">
-        <ErrorNote :message="timeError" />
+      <CardContent v-if="timeError"><ErrorNote :message="timeError" /></CardContent>
+      <CardContent v-else-if="time" class="space-y-4 transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
         <div class="grid gap-x-8 gap-y-3" :class="{ 'sm:grid-cols-2': time.people }">
           <section v-for="[title, rows] in [['Projects', time.projects], ['People', time.people]] as const" v-show="rows?.length" :key="title" :aria-label="title">
             <p class="mb-1 text-xs text-muted-foreground">{{ title }}</p>

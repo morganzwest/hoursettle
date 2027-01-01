@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { FileSpreadsheetIcon, XIcon } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, useLoad } from '../api'
+import { api, useChoice, useLoad } from '../api'
 import AppCombobox from '../components/AppCombobox.vue'
 import AppSelect from '../components/AppSelect.vue'
 import DatePicker from '../components/DatePicker.vue'
@@ -79,17 +79,21 @@ const query = computed(() => {
   if (group.value !== 'entry') for (const key of ['group', 'then', 'across']) if (text(key)) q.set(key, text(key))
   return q.toString()
 })
-const { data: report, error, reload } = useLoad(async () => {
-  switch (kind.value) {
-    case 'time':
-      return { kind: 'time' as const, data: await api.get<Time>('/reports/time?' + query.value) }
-    case 'agreements':
-      return { kind: 'agreements' as const, data: await api.get<Agreements>('/reports/agreements?' + query.value) }
-    case 'invoices':
-      return { kind: 'invoices' as const, data: await api.get<Invoices>('/reports/invoices?' + query.value) }
-  }
-})
-watch([query, kind], reload)
+/** How the time is arranged. */
+const layout = computed(() => ({ group: group.value, then: text('then'), across: text('across') }))
+const { data: report, shown, old, error } = useChoice(
+  () => ({ kind: kind.value, query: query.value, layout: layout.value }),
+  async ({ kind, query }) => {
+    switch (kind) {
+      case 'time':
+        return { kind, data: await api.get<Time>('/reports/time?' + query) }
+      case 'agreements':
+        return { kind, data: await api.get<Agreements>('/reports/agreements?' + query) }
+      case 'invoices':
+        return { kind, data: await api.get<Invoices>('/reports/invoices?' + query) }
+    }
+  },
+)
 
 const exporting = ref(false)
 /** In one order, so that a saved report can tell whether it is the one open. */
@@ -123,10 +127,11 @@ const address = computed(() => new URLSearchParams(Object.entries(route.query as
 
   <ErrorNote :message="error" class="mb-3" />
   <PageLoading v-if="!report && !error" />
-  <template v-if="report && !error">
-    <TimeReport v-if="report.kind === 'time'" :report="report.data" :group="group" :then="text('then')" :across="text('across')" @set="change" />
-    <AgreementReport v-else-if="report.kind === 'agreements'" :report="report.data" />
+  <!-- After an error it has no figures, but another grouping can still be chosen. -->
+  <TimeReport v-if="report?.kind === 'time' && (!error || kind === 'time')" :report="report.data" v-bind="shown!.layout" :chosen="layout" :old="old" :failed="!!error" @set="change" />
+  <div v-else-if="report && report.kind !== 'time' && !error" class="transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
+    <AgreementReport v-if="report.kind === 'agreements'" :report="report.data" />
     <InvoiceReport v-else :report="report.data" />
-  </template>
-  <ExportDialog v-model:open="exporting" :query="query" :sheets="text('sheets')" :columns="text('columns')" :hours="text('hours')" :narrowed="['project', 'user', 'billable'].some(text)" @set="set" />
+  </div>
+  <ExportDialog v-model:open="exporting" :query="query" :sheets="text('sheets')" :columns="text('columns')" :hours="text('hours')" :narrowed="['project', 'user', 'billable'].some(text)" :table="kind === 'time' && group !== 'entry'" :group="group === 'entry' ? 'client' : group" @set="set" />
 </template>

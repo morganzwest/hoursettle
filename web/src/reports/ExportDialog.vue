@@ -8,16 +8,18 @@ import { Label } from '@/components/ui/label'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
 import FormField from '../components/FormField.vue'
+import type { Group } from '../types'
 
 // What goes in the file is kept with the report's other choices, so saving the
 // report saves this too.
-const props = defineProps<{ query: string; sheets: string; columns: string; hours: string; narrowed: boolean }>()
+const props = defineProps<{ query: string; sheets: string; columns: string; hours: string; narrowed: boolean; table: boolean; group: Group }>()
 const emit = defineEmits<{ set: [Record<string, string | null>] }>()
 const open = defineModel<boolean>('open', { required: true })
 
 // These match exportSheets and entryColumns in internal/httpapi/export.go.
-const sheets: [string, string, string][] = [
-  ['report', 'The table on screen', 'Grouped the way you have it now'],
+const sheets = computed<[string, string, string][]>(() => [
+  // Without a table of time on screen, it is still the time in groups.
+  props.table ? ['report', 'The table on screen', 'Grouped the way you have it now'] : ['report', `Time by ${props.group}`, 'Hours for each'],
   ['clients', 'Clients', 'Hours for each'],
   ['projects', 'Projects', 'Hours for each'],
   ['people', 'People', 'Hours for each'],
@@ -30,12 +32,12 @@ const sheets: [string, string, string][] = [
   ['unpaid', 'Unpaid', 'By how late they are'],
   ['entries', 'Time entries', 'Every one of them'],
   ['each-client', 'A sheet for each client', 'Their time entries, ready to send'],
-]
+])
 const columns: [string, string][] = [
   ['date', 'Date'], ['person', 'Person'], ['client', 'Client'], ['project', 'Project'], ['agreement', 'Agreement'], ['description', 'Description'],
   ['hours', 'Hours'], ['billable', 'Billable'], ['counts-in', 'Month it counts in'], ['locked', 'Month closed'],
 ]
-const usual = sheets.map(([k]) => k).filter((k) => k !== 'each-client')
+const usual = sheets.value.map(([k]) => k).filter((k) => k !== 'each-client')
 
 const pickedSheets = computed(() => (props.sheets ? props.sheets.split(',') : usual))
 const pickedColumns = computed(() => (props.columns ? props.columns.split(',') : columns.map(([k]) => k)))
