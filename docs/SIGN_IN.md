@@ -62,6 +62,21 @@ To turn passwords off, an admin first has to sign in with SSO. That proves it wo
 
 Removing or deactivating someone at the identity provider turns their account off here and signs them out. Their time stays.
 
+What they can do when the account comes back depends on how that happens:
+
+| What happens | Role, teams, projects and ways to sign in |
+|---|---|
+| The provider deactivates someone, and activates them again | Kept |
+| The provider deletes someone, and adds the same email address again | Reset |
+| The provider puts a different `externalId` on an account that is off | Reset, as it is for somebody else |
+| An admin turns the account on again under **People** | Kept |
+
+After a reset, the account is like a new one: a member with no password, passkeys, authenticator app, recovery codes or SSO link, and on no projects. They are on a team only once a group puts them there, or you do. Earlier sessions and links do not work. Time, invoices and the activity log stay with the account, and the log says that it was reset. Choose their role, teams and projects again if they need them.
+
+API keys are not reset. They belong to the company, and go on working until you delete them under **Connections**.
+
+Before you turn an account on again yourself, check its role and ways to sign in. They are for the person who had it before.
+
 Groups that arrive are listed on the page. Link one to a team, and the group decides who is on that team. SCIM does not set roles, so choose managers and admins on the People page.
 
 ## Locked out

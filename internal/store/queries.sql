@@ -665,6 +665,18 @@ UPDATE users SET email = $2, name = $3, scim_id = $4, active = $5, scim_deleted 
     session_version = session_version + CASE WHEN active AND NOT $5 THEN 1 ELSE 0 END
 WHERE id = $1;
 
+-- name: ResetAccess :exec
+UPDATE users SET role = 'member', password_hash = NULL, session_version = session_version + 1 WHERE id = $1;
+
+-- name: DeleteIdentitiesOf :exec
+DELETE FROM identities WHERE user_id = $1;
+
+-- name: LeaveTeams :exec
+DELETE FROM team_members WHERE user_id = $1;
+
+-- name: LeaveProjects :exec
+DELETE FROM project_members WHERE user_id = $1;
+
 -- name: ListSCIMGroups :many
 SELECT g.*, coalesce((SELECT array_agg(m.user_id ORDER BY m.user_id) FROM scim_group_members m WHERE m.group_id = g.id), '{}')::bigint[] AS member_ids
 FROM scim_groups g

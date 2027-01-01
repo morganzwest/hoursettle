@@ -1900,6 +1900,15 @@ func (q *Queries) DeleteExpectedHours(ctx context.Context, userID int64) error {
 	return err
 }
 
+const deleteIdentitiesOf = `-- name: DeleteIdentitiesOf :exec
+DELETE FROM identities WHERE user_id = $1
+`
+
+func (q *Queries) DeleteIdentitiesOf(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteIdentitiesOf, userID)
+	return err
+}
+
 const deleteImportedTime = `-- name: DeleteImportedTime :execrows
 DELETE FROM time_entries WHERE import_id = $1
 `
@@ -3927,6 +3936,24 @@ func (q *Queries) LastWorkedOn(ctx context.Context, agreementID *int64) (time.Ti
 	var worked_on time.Time
 	err := row.Scan(&worked_on)
 	return worked_on, err
+}
+
+const leaveProjects = `-- name: LeaveProjects :exec
+DELETE FROM project_members WHERE user_id = $1
+`
+
+func (q *Queries) LeaveProjects(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, leaveProjects, userID)
+	return err
+}
+
+const leaveTeams = `-- name: LeaveTeams :exec
+DELETE FROM team_members WHERE user_id = $1
+`
+
+func (q *Queries) LeaveTeams(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, leaveTeams, userID)
+	return err
 }
 
 const linkSCIMGroup = `-- name: LinkSCIMGroup :execrows
@@ -9100,6 +9127,15 @@ type RequeueForContactParams struct {
 // Those of one client that stopped, once somebody has said who it is there.
 func (q *Queries) RequeueForContact(ctx context.Context, arg RequeueForContactParams) error {
 	_, err := q.db.Exec(ctx, requeueForContact, arg.BookID, arg.ClientID, arg.NextAt)
+	return err
+}
+
+const resetAccess = `-- name: ResetAccess :exec
+UPDATE users SET role = 'member', password_hash = NULL, session_version = session_version + 1 WHERE id = $1
+`
+
+func (q *Queries) ResetAccess(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, resetAccess, id)
 	return err
 }
 

@@ -95,15 +95,19 @@ func (a *App) checkSCIMUser(ctx context.Context, q *store.Queries, u *SCIMUser) 
 
 const emailTaken = "That email already has an account."
 
-// CreateSCIMUser adds a person as a member, or brings back one the provider
-// deleted before.
+// CreateSCIMUser adds a person as a member. If the provider deleted an account
+// with their address before, that one comes back, as a new one would start.
 func (a *App) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) {
 	err := a.tx(ctx, func(q *store.Queries) error {
+		if err := q.LockUsers(ctx); err != nil {
+			return err
+		}
 		if err := a.checkSCIMUser(ctx, q, &u); err != nil {
 			return err
 		}
 		row, err := q.GetUserByEmail(ctx, u.Email)
-		if errors.Is(err, pgx.ErrNoRows) {
+		added := errors.Is(err, pgx.ErrNoRows)
+		if added {
 			row, err = q.CreateUser(ctx, store.CreateUserParams{Email: u.Email, Name: u.Name, Role: Member, CreatedAt: a.now()})
 			err = taken(err, emailTaken)
 		} else if err == nil && !row.ScimDeleted {
@@ -116,9 +120,45 @@ func (a *App) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) 
 		if err := a.saveSCIMUser(ctx, q, u, false); err != nil {
 			return err
 		}
-		return a.record(ctx, q, AreaPeople, "Added %s (%s)", u.Name, u.Email)
+		if added {
+			return a.record(ctx, q, AreaPeople, "Added %s (%s)", u.Name, u.Email)
+		}
+		if row.Active {
+			// An admin has turned it on again since, and decides what it can do.
+			if err := keepAdmin(ctx, q); err != nil {
+				return err
+			}
+			return a.record(ctx, q, AreaPeople, "Started managing the account of %s (%s)", u.Name, u.Email)
+		}
+		if err := startAgain(ctx, q, row); err != nil {
+			return err
+		}
+		return a.record(ctx, q, AreaPeople, "Brought back the earlier account of %s for %s (%s), as a member with its access reset", row.Name, u.Name, u.Email)
 	})
 	return u, err
+}
+
+// startAgain leaves an account that is off with the access of a new one: a
+// member with no way to sign in yet, no projects, and only the teams that the
+// provider's groups put it on. Time, invoices and the activity log stay with it.
+func startAgain(ctx context.Context, q *store.Queries, row store.User) error {
+	for _, reset := range []func(context.Context, int64) error{
+		q.ResetAccess, q.DeletePasskeysOf, q.DeleteAuthenticator, q.DeleteRecoveryCodes, q.DeleteIdentitiesOf, q.LeaveTeams, q.LeaveProjects,
+	} {
+		if err := reset(ctx, row.ID); err != nil {
+			return err
+		}
+	}
+	linked, err := q.ListLinkedTeams(ctx)
+	if err != nil {
+		return err
+	}
+	for _, team := range linked {
+		if err := q.SyncTeamAdditions(ctx, team); err != nil {
+			return err
+		}
+	}
+	return q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: row.Email, UserID: &row.ID})
 }
 
 func (a *App) saveSCIMUser(ctx context.Context, q *store.Queries, u SCIMUser, deleted bool) error {
@@ -133,7 +173,8 @@ func (a *App) saveSCIMUser(ctx context.Context, q *store.Queries, u SCIMUser, de
 }
 
 // ChangeSCIMUser applies a change to a person. Turning them off signs them
-// out at once.
+// out at once. Turning them on again keeps their access, unless the provider
+// gave the account to somebody else while it was off.
 func (a *App) ChangeSCIMUser(ctx context.Context, id int64, change func(*SCIMUser) error) (SCIMUser, error) {
 	var u SCIMUser
 	err := a.tx(ctx, func(q *store.Queries) error {
@@ -167,6 +208,15 @@ func (a *App) ChangeSCIMUser(ctx context.Context, id int64, change func(*SCIMUse
 			// Whoever has the old address must not get in with a link sent to it,
 			// nor with an old link once the account is back on.
 			if err := q.DeleteLinksFor(ctx, store.DeleteLinksForParams{Lower: row.Email, UserID: &id}); err != nil {
+				return err
+			}
+		}
+		if !row.Active && row.ScimID != nil && u.ExternalID != nil && *row.ScimID != *u.ExternalID {
+			// The provider's own ID for a person stays the same, so this is another.
+			if err := startAgain(ctx, q, row); err != nil {
+				return err
+			}
+			if err := a.record(ctx, q, AreaPeople, "Gave the earlier account of %s to %s (%s), as a member with its access reset", row.Name, u.Name, u.Email); err != nil {
 				return err
 			}
 		}
