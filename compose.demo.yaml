@@ -21,5 +21,5 @@ services:
     tmpfs: ["/var/lib/postgresql"]
   # Catches every email instead of sending it. Read them at localhost:8025.
   mail:
-    image: axllent/mailpit:v1.34
+    image: axllent/mailpit:v1.35
     ports: ["127.0.0.1:8025:8025"]
