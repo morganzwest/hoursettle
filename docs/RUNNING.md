@@ -120,7 +120,7 @@ docker compose run --rm app signout
 docker compose up -d --wait
 ```
 
-On a new computer, install Hoursettle with the same `.env` first. A backup from an older version is brought up to date when the app starts. Try a restore once before you need one.
+On a new computer, install Hoursettle with the same `.env` first. A backup from an older version is brought up to date when the app starts. One from a newer version is [refused](#update-it). Try a restore once before you need one.
 
 In Windows PowerShell, `>` and `<` do not work with these files. Use a Bash shell such as Git Bash.
 
@@ -133,6 +133,11 @@ git pull
 docker compose pull
 docker compose up -d --wait
 ```
+
+If the app does not start, and `docker compose logs app` says **this database was last used by a newer version of Hoursettle**, an older version is running on a database that a newer one has updated. That happens after going back to an older version, or restoring a newer backup. The older version stops without touching your data, and so do its `unlock` and `signout` commands. Version 1.0.0 does not check this, so never go back to it without restoring. The message gives the numbers of the database migrations it does not have, and of the newest one that it has. Either:
+
+- go forward again: set `HOURSETTLE_VERSION` in `.env` to the version you used last, or a later one, or remove it for the latest, and run the last two commands above; or
+- stay on the older version, and [restore](#restore-it) the backup from before the update. Everything entered since is lost.
 
 ## Check on it
 
