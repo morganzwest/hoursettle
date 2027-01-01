@@ -27,7 +27,7 @@ import SettlementChart from '../components/SettlementChart.vue'
 import TermsDialog from '../components/TermsDialog.vue'
 import TextField from '../components/TextField.vue'
 import TopUpDialog from '../components/TopUpDialog.vue'
-import { addDays, clock, describe, hasAllowance, longDate, longMonth, money, monthName, parseTime, period, short, signed, today, words } from '../format'
+import { addDays, clock, describe, hasAllowance, longDate, longMonth, money, monthName, parseTime, period, short, signed, timeHint, today, words } from '../format'
 import { can } from '../session'
 import type { AgreementDetail, ExtraRequest, InvoiceRef, MonthLine, Window } from '../types'
 
@@ -91,7 +91,7 @@ const act = (action: () => Promise<unknown>) =>
 
 function saveAllowance() {
   const minutes = parseTime(form.hours)
-  if (minutes === null) error.value = 'Enter hours like 10 or 7:30.'
+  if (minutes === null) error.value = 'Enter hours like 10 or 7:30.' + timeHint(form.hours)
   else void act(() => api.put(path + '/allowance', { month: form.month, minutes }))
 }
 const invoiceNow = () =>

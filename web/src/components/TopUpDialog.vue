@@ -4,7 +4,7 @@ import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { api, ApiError, useAction } from '../api'
-import { lastsUntil, longDate, parseMoney, parseTime, short, today, words } from '../format'
+import { lastsUntil, longDate, moneyHint, parseMoney, parseTime, short, timeHint, today, words } from '../format'
 import type { AgreementDetail } from '../types'
 import AppDialog from './AppDialog.vue'
 import AppSelect from './AppSelect.vue'
@@ -57,8 +57,8 @@ const left = computed(() => (props.agreement.balance?.allowedMinutes ?? 0) - (pr
 const over = computed(() => Math.max(0, -left.value))
 const save = () =>
   run(async () => {
-    const minutes = need(parseTime(form.hours), 'Enter the hours bought, like 50.')
-    const pricePence = need(parseMoney(form.price), 'Enter the price in pounds, like 4250, or 0 for no invoice.')
+    const minutes = need(parseTime(form.hours), 'Enter the hours bought, like 50.' + timeHint(form.hours))
+    const pricePence = need(parseMoney(form.price), 'Enter the price in pounds, like 4250, or 0 for no invoice.' + moneyHint(form.price))
     try {
       await api.post(`/agreements/${props.agreement.id}/top-ups`, { minutes, pricePence, from: form.from, months: form.months, latest: props.agreement.prepaid!.latest })
     } catch (e) {

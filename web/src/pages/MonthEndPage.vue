@@ -14,8 +14,9 @@ import MonthWeeks from '../components/MonthWeeks.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PageLoading from '../components/PageLoading.vue'
 import SettlementChart from '../components/SettlementChart.vue'
+import { need } from '../components/terms'
 import TextField from '../components/TextField.vue'
-import { addMonths, clock, dayMonth, describe, hasAllowance, invoiceNumber, listed, longMonth, money, monthName, parseTime, short, waive as without, words } from '../format'
+import { addMonths, clock, dayMonth, describe, hasAllowance, invoiceNumber, listed, longMonth, money, monthName, parseTime, short, timeHint, waive as without, words } from '../format'
 import type { InvoiceRef, MonthEnd, MonthEndItem } from '../types'
 
 const { data, error: loadError, reload } = useLoad(async () => {
@@ -111,6 +112,8 @@ const said = useTemplateRef<HTMLElement>('said')
 
 const close = (i: MonthEndItem) =>
   i.blocked || busy.value || run(async () => {
+    // Or all of it would be charged.
+    if (waive.on) need(parseTime(waive.time), 'Enter the time to waive, like 1:30 or 2.' + timeHint(waive.time))
     const { invoice } = await api
       .post<{ invoice: Drafted | null }>(`/agreements/${i.agreement.id}/close`, {
         month: i.month,

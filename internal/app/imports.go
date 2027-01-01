@@ -982,6 +982,9 @@ func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, 
 func (r *reading) length(row csvfile.Row) (m billing.Minutes, note string, err error) {
 	hours, minutes := r.cell(row, "hours"), r.cell(row, "minutes")
 	bad := func(typed string) error {
+		if thousands, fraction, ok := csvfile.Unclear(typed); ok {
+			return invalid("%s could mean %s or %s. Write the one you mean, without a comma.", typed, thousands, fraction)
+		}
 		return invalid("%s is not a length of time. Use 1.5 or 1:30.", orNothing(typed))
 	}
 	of, ok := csvfile.Minutes(hours, false)

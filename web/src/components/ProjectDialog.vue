@@ -6,7 +6,7 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, useAction, useLoad } from '../api'
-import { longDate, parseMoney, parseTime, today } from '../format'
+import { longDate, moneyHint, parseMoney, parseTime, timeHint, today } from '../format'
 import type { Agreement, ClientCard, People, Project } from '../types'
 import AppCombobox from './AppCombobox.vue'
 import AppDialog from './AppDialog.vue'
@@ -72,8 +72,8 @@ function save() {
   const fee = parseMoney(form.price)
   const estimate = form.estimate ? parseTime(form.estimate) : null
   const fixed = !!form.clientId && form.billing === 'fixed'
-  if (fixed && !fee) return void (error.value = 'Enter the price in pounds, like 3500.')
-  if (fixed && form.estimate && estimate === null) return void (error.value = 'Enter the estimate in hours, like 40.')
+  if (fixed && !fee) return void (error.value = 'Enter the price in pounds, like 3500.' + moneyHint(form.price))
+  if (fixed && form.estimate && estimate === null) return void (error.value = 'Enter the estimate in hours, like 40.' + timeHint(form.estimate))
   void run(async () => {
     const body = {
       name: form.name, clientId: form.clientId, active: form.active, memberIds: form.memberIds,

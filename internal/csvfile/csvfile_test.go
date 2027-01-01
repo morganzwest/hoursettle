@@ -88,7 +88,9 @@ func TestDay(t *testing.T) {
 func TestMinutes(t *testing.T) {
 	for s, want := range map[string]billing.Minutes{
 		"1.5": 90, "1,5": 90, "1:30": 90, "01:30:00": 90, "1h 30m": 90, "1h30": -1, "90m": 90, "90 mins": 90, "1.5h": 90, "1.5 hours": 90, "2 hrs": 120,
-		".25": 15, "0.33": 20, "0:00:20": 1, "0.001": 1, "0": 0, "8": 480, "": -1, "-1": -1, "x": -1, "1:75": -1, "1,234.5": -1, "0.0083": 1,
+		".25": 15, "0.33": 20, "0:00:20": 1, "0.001": 1, "0": 0, "8": 480, "": -1, "-1": -1, "x": -1, "1:75": -1, "0.0083": 1,
+		"12,50": 750, "1,2345": 74, "0,250": 15, ",5": 30, "1.250": 75, "1.000": 60, "1000": 60000, "1,234.5": 74070, "1,234.56 hours": 74074, "1,234,567": 74074020,
+		"1,000": -1, "1,250": -1, "12,500 hours": -1, "1 000": -1, "1.234,56": -1, "1.234.567": -1, "1,23,456": -1, "12,34.5": -1, "1,000:30": -1, "1,000m": -1,
 	} {
 		got, ok := Minutes(s, false)
 		if want == -1 && ok || want != -1 && (!ok || got != want) {
@@ -100,6 +102,24 @@ func TestMinutes(t *testing.T) {
 	}
 	if got, _ := Minutes("1:30", true); got != 90 {
 		t.Errorf("a clock in a column of minutes: got %d", got)
+	}
+	if got, ok := Minutes("1,000", true); ok {
+		t.Errorf("1,000 in a column of minutes was read as %d", got)
+	}
+}
+
+func TestUnclear(t *testing.T) {
+	for s, want := range map[string][2]string{
+		"1,000": {"1000", "1"}, "1,250": {"1250", "1.25"}, " 12,500 Hours ": {"12500", "12.5"}, "100,000h": {"100000", "100"},
+	} {
+		if thousands, fraction, ok := Unclear(s); !ok || thousands != want[0] || fraction != want[1] {
+			t.Errorf("%q: got %s, %s, %v", s, thousands, fraction, ok)
+		}
+	}
+	for _, s := range []string{"", "1,5", "12,50", "0,250", "1.250", "1,2345", "1234,567", "1,234.5", "1,234,567", "1:30"} {
+		if _, _, ok := Unclear(s); ok {
+			t.Errorf("%q has one meaning", s)
+		}
 	}
 }
 

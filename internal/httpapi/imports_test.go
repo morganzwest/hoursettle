@@ -251,6 +251,12 @@ func TestImportTimeAsOthersWriteIt(t *testing.T) {
 	w.expect("empty headings", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Notes,,\n02/03/2026,Priya,Harbour,Website,1,5,Call,\n", "", 200)), []string{
 		"Line 2: There is something in a column without a heading. Put quotation marks around text with commas in it, or give the column a heading.",
 	})
+	// A comma before three digits could be either kind, so nobody guesses.
+	w.expect("commas", problems(priya.upload("time", "Date,Person,Client,Project,Hours,Minutes,Notes,Billable\n02/03/2026,Priya,Harbour,Website,\"1,250\",,Call,No\n"+
+		"02/03/2026,Priya,Harbour,Website,,\"1,000\",Call,No\n02/03/2026,Priya,Harbour,Website,\"1,25\",,Call,No\n02/03/2026,Priya,Harbour,Website,1.250,,Call,No\n", "", 200)), []string{
+		"Line 2: 1,250 could mean 1250 or 1.25. Write the one you mean, without a comma.",
+		"Line 3: 1,000 could mean 1000 or 1. Write the one you mean, without a comma.",
+	})
 	// Time may be when it started.
 	preview = priya.upload("time", "Date,Time,Duration,Person,Client,Project,Notes,Billable\n02/03/2026,09:30,1:00,Priya,Harbour,Website,x,No\n", "", 200)
 	w.expect("how long", []any{at(preview, "minutes"), at(preview, "unused", 0)}, []any{60, "Time"})

@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api, useAction, useLoad } from '../api'
-import { clock, listed, monday, moment, parseTime, today, words } from '../format'
+import { clock, listed, monday, moment, parseTime, timeHint, today, words } from '../format'
 import { features, loadTodo, timeLogged } from '../time'
 import type { Project, Timer, WeekView } from '../types'
 import AppCombobox from './AppCombobox.vue'
@@ -121,7 +121,7 @@ const keepPlace = () =>
 
 const missing = computed(() => {
   const list = [!form.projectId && 'choose a project', !form.description.trim() && 'say what you were doing', long.value && !parseTime(form.time) && 'say how long you worked, like 1:30 or 45m'].filter((s) => s !== false)
-  return list.length ? `To add this, ${listed(list)}.` : ''
+  return list.length ? `To add this, ${listed(list)}.${long.value ? timeHint(form.time) : ''}` : ''
 })
 const pressed = ref(false)
 watch(open, () => (pressed.value = false))

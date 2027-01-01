@@ -215,14 +215,33 @@ func Day(s string) (billing.Date, bool) {
 var (
 	clock   = regexp.MustCompile(`^(\d{1,3}):([0-5]\d)(?::([0-5]\d))?$`)
 	inWords = regexp.MustCompile(`^(?:(\d{1,3}) *h(?:rs?|ours?)?)? *(?:(\d{1,4}) *m(?:ins?|inutes?)?)?$`)
-	decimal = regexp.MustCompile(`^(\d{0,5}[.,]?\d+)( *h(?:rs?|ours?)?)?$`)
+	decimal = regexp.MustCompile(`^(\d{0,5}[.,]?\d+|[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?)( *h(?:rs?|ours?)?)?$`)
+	unclear = regexp.MustCompile(`^([1-9]\d{0,2}),(\d{3})(?: *h(?:rs?|ours?)?)?$`)
 )
 
+// Unclear reports whether a length of time could mean two things, and which:
+// 1,250 is 1250 to some people and 1.25 to others.
+func Unclear(s string) (thousands, fraction string, ok bool) {
+	m := unclear.FindStringSubmatch(strings.ToLower(strings.TrimSpace(s)))
+	if m == nil {
+		return "", "", false
+	}
+	return m[1] + m[2], strings.TrimRight(strings.TrimRight(m[1]+"."+m[2], "0"), "."), true
+}
+
 // Minutes reads a length of time: 1.5, 1,5, 1:30, 1:30:00, 1h 30m or 90m. A
-// plain number is hours, unless the column is of minutes.
+// plain number is hours, unless the column is of minutes. It refuses what is
+// Unclear. The web app reads commas the same way, in parseTime.
 func Minutes(s string, ofMinutes bool) (billing.Minutes, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
+	if _, _, ok := Unclear(s); ok {
+		return 0, false
+	}
 	number := func(s string) float64 {
+		// Beside a dot, or another comma, it can only separate thousands.
+		if strings.Contains(s, ".") || strings.Count(s, ",") > 1 {
+			s = strings.ReplaceAll(s, ",", "")
+		}
 		n, _ := strconv.ParseFloat("0"+strings.Replace(s, ",", ".", 1), 64)
 		return n
 	}
