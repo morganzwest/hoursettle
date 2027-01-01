@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { type DateValue, parseDate } from '@internationalized/date'
 import { CalendarIcon, XIcon } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, useAttrs, useId } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -11,6 +11,13 @@ import { mediumDate } from '../format'
 const props = defineProps<{ min?: string; max?: string; optional?: boolean; placeholder?: string }>()
 const model = defineModel<string>({ required: true })
 defineOptions({ inheritAttrs: false })
+
+// A label takes the place of what is in a button, so name both: the label,
+// which is FormField's or the button's own aria-label, and then the date.
+const attrs = useAttrs()
+const own = useId()
+const id = computed(() => (attrs.id as string | undefined) ?? own)
+const labelledBy = computed(() => `${attrs['aria-label'] ? id.value : `${id.value}-label`} ${id.value}-date`)
 
 const open = ref(false)
 const parse = (text?: string) => (text ? parseDate(text) : undefined)
@@ -27,9 +34,9 @@ function choose(d?: DateValue) {
   <div class="flex gap-1">
     <Popover v-model:open="open">
       <PopoverTrigger as-child>
-        <Button variant="outline" class="min-w-0 flex-1 justify-start px-3 font-normal" :class="{ 'text-muted-foreground': !model }" v-bind="$attrs">
+        <Button variant="outline" class="min-w-0 flex-1 justify-start px-3 font-normal" :class="{ 'text-muted-foreground': !model }" v-bind="$attrs" :id="id" :aria-labelledby="labelledBy">
           <CalendarIcon class="text-muted-foreground" />
-          <span class="truncate">{{ model ? mediumDate(model) : (placeholder ?? 'Choose a date') }}</span>
+          <span :id="`${id}-date`" class="truncate">{{ model ? mediumDate(model) : (placeholder ?? 'Choose a date') }}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" class="w-auto p-0">
