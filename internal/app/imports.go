@@ -202,6 +202,7 @@ var errNoImport = &Error{NotFound, "Choose clients, projects or time."}
 type reading struct {
 	out      *ImportPreview
 	column   map[string]int
+	exported bool           // from Hoursettle, going by its headings
 	problems map[string]int // where each message is in out.Problems
 	hidden   int
 	shown    map[bool]int
@@ -238,6 +239,7 @@ func read(kind, file string, raw []byte) (*reading, []csvfile.Row, error) {
 	has := func(names ...string) bool {
 		return slices.ContainsFunc(names, func(name string) bool { _, ok := at[name]; return ok })
 	}
+	r.exported = has("counts in") // which no other program has
 	if kind != ImportTime && has("date") && has("hours", "minutes", "time", "duration") {
 		return nil, nil, invalid("This looks like a file of time, as it has dates and hours. Choose Time first.")
 	} else if kind == ImportClients && has("project", "project name") {
@@ -977,7 +979,9 @@ func (a *App) readTime(r *reading, d *directory, row csvfile.Row) (*lineOfTime, 
 }
 
 // length reads how long a line was. Some programs put the hours in one column
-// and the minutes left over in another, and some put the same in both.
+// and the minutes left over in another, and some put the same in both, as
+// Hoursettle does. In its own files, the two are never added together: if they
+// differ, somebody has changed one of them.
 // The note says so if they were added together.
 func (r *reading) length(row csvfile.Row) (m billing.Minutes, note string, err error) {
 	hours, minutes := r.cell(row, "hours"), r.cell(row, "minutes")
@@ -998,7 +1002,10 @@ func (r *reading) length(row csvfile.Row) (m billing.Minutes, note string, err e
 	switch {
 	case !ok:
 		return 0, "", bad(minutes)
-	case more == of, more == 0, of == 0: // which it is if it is empty
+	case more == of, hours == "":
+		return more, "", nil
+	case r.exported:
+	case more == 0, of == 0:
 		return max(of, more), "", nil
 	case of%60 == 0 && more < 60:
 		return of + more, "Hours and Minutes added together", nil
