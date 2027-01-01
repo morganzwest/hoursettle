@@ -1,6 +1,8 @@
 name: Release
 
-# Builds the public Docker image for a version, such as v1.2.0.
+# Builds the public Docker image for a version, such as v1.2.0. It is published
+# as 1.2.0 and started. Only then can 1.2 and latest move to it.
+# GitHub uses this file as it is in the tagged commit, not as it is on main.
 on:
   push:
     tags: ["v*.*.*"]
@@ -9,18 +11,26 @@ permissions:
   contents: read
   packages: write
 
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   image:
+    needs: ci
     runs-on: ubuntu-latest
-    env:
-      IMAGE: ghcr.io/${{ github.repository }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
       - name: Sign in to the registry
         run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
         env:
           TOKEN: ${{ github.token }}
-      - name: Build it for Intel and Arm, and publish it
+      - name: Build it for Intel and Arm, and publish it under its exact version
+        id: build
         run: |
           version=${GITHUB_REF_NAME#v}
           docker buildx create --use
@@ -30,10 +40,62 @@ jobs:
             --annotation "index:org.opencontainers.image.licenses=MIT" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$version" \
-            --tag "$IMAGE:$version" --tag "$IMAGE:${version%.*}" --tag "$IMAGE:latest" .
+            --metadata-file "$RUNNER_TEMP/build.json" --tag "$IMAGE:$version" .
+          digest=$(jq --exit-status --raw-output '."containerimage.digest"' "$RUNNER_TEMP/build.json")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Start what was published
-        run: HOURSETTLE_VERSION=${GITHUB_REF_NAME#v} POSTGRES_PASSWORD=test docker compose up --no-build --detach --wait
+        run: |
+          # By digest, so that this is the image that the next job gives its tags to.
+          docker pull "$IMAGE@$DIGEST"
+          docker tag "$IMAGE@$DIGEST" "$IMAGE:$HOURSETTLE_VERSION"
+          docker compose up --no-build --detach --wait
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          HOURSETTLE_VERSION: ${{ steps.build.outputs.version }}
+          POSTGRES_PASSWORD: test
       - if: failure()
         run: docker compose logs
         env:
           POSTGRES_PASSWORD: test
+
+  tags:
+    needs: image
+    runs-on: ubuntu-latest
+    # One release at a time, so that each sees where the last one left the tags.
+    concurrency:
+      group: release-tags
+      queue: max
+    steps:
+      - name: Sign in to the registry
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Move the shared tags to it, unless they are at a later version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          stable='^[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ ! $version =~ $stable ]]; then
+            echo "$version is not a stable version, so it has only its exact tag."
+            exit
+          fi
+          for tag in "${version%.*}" latest; do
+            if current=$(docker buildx imagetools inspect "$IMAGE:$tag" 2> "$RUNNER_TEMP/error" --format \
+              '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.version"}}'); then
+              if [[ ! $current =~ $stable ]]; then
+                echo "::error::$tag is at '$current', which is not a stable version. Move it by hand."
+                exit 1
+              fi
+              if ! printf '%s\n' "$current" "$version" | sort --version-sort --check=quiet; then
+                echo "$tag stays at $current."
+                continue
+              fi
+            elif ! grep --quiet --fixed-strings "$IMAGE:$tag: not found" "$RUNNER_TEMP/error"; then
+              cat "$RUNNER_TEMP/error"
+              exit 1
+            fi
+            docker buildx imagetools create --tag "$IMAGE:$tag" "$IMAGE@$DIGEST"
+            echo "$tag is now $version."
+          done
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
