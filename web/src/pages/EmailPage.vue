@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, keepFocus, useAction, useLoad } from '../api'
+import { api, keepFocus, useAction, useChoice, useLoad } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import AppSelect from '../components/AppSelect.vue'
 import ErrorNote from '../components/ErrorNote.vue'
@@ -99,17 +99,17 @@ const previewAlerts = () =>
 const status = ref<'' | EmailState>('')
 const older = ref<SentEmail[]>([])
 const more = ref(false)
-const list = useLoad(async () => {
-  const page = await api.get<SentPage>('/email/sent' + (status.value && `?status=${status.value}`))
+const list = useChoice(() => status.value, (chosen) => api.get<SentPage>('/email/sent' + (chosen && `?status=${chosen}`)))
+watch(list.data, (page) => {
   older.value = []
-  more.value = page.more
-  return page
+  more.value = page!.more
 })
-watch(status, list.reload)
 const emails = computed(() => [...(list.data.value?.emails ?? []), ...older.value])
 const showMore = () =>
   run(async () => {
-    const page = await api.get<SentPage>(`/email/sent?before=${emails.value.at(-1)!.id}${status.value && `&status=${status.value}`}`)
+    const chosen = status.value
+    const page = await api.get<SentPage>(`/email/sent?before=${emails.value.at(-1)!.id}${chosen && `&status=${chosen}`}`)
+    if (chosen !== status.value) return
     older.value.push(...page.emails)
     more.value = page.more
   })
@@ -211,6 +211,7 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
             <TabsTrigger value="failed">Failed {{ list.data.value.failed }}</TabsTrigger>
           </TabsList>
         </Tabs>
+        <div v-if="!(list.old.value && list.error.value)" class="transition-opacity" :class="{ 'opacity-50': list.old.value }" :aria-busy="list.old.value">
         <Table v-if="emails.length">
           <TableHeader><TableRow><TableHead>What</TableHead><TableHead class="max-sm:hidden">To</TableHead><TableHead class="max-md:hidden">When</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
           <TableBody>
@@ -232,7 +233,8 @@ const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1)
           </TableBody>
         </Table>
         <p v-else class="text-muted-foreground">{{ status ? 'None.' : 'Nothing yet.' }}</p>
-        <Button v-if="more" variant="ghost" class="w-full" :disabled="busy" @click="showMore">Show earlier</Button>
+        <Button v-if="more" variant="ghost" class="w-full" :disabled="busy || list.old.value" @click="showMore">Show earlier</Button>
+        </div>
       </CardContent>
     </Card>
   </template>

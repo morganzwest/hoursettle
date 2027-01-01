@@ -11,7 +11,10 @@ import { clock, longMonth, mediumDate, monthRange, shortDate, shortMonth, shortW
 import type { Group, ReportRow, TimeReport } from '../types'
 import TrendChart from './TrendChart.vue'
 
-const props = defineProps<{ report: TimeReport; group: Group | 'entry'; then: string; across: string }>()
+interface Layout { group: Group | 'entry'; then: string; across: string }
+// The rows are in the layout they were loaded with. The one just chosen is only
+// for the fields, until its own rows come.
+const props = defineProps<Layout & { report: TimeReport; chosen: Layout; old?: boolean; failed?: boolean }>()
 const emit = defineEmits<{ set: [Record<string, string | null>] }>()
 
 const groups = [
@@ -19,7 +22,7 @@ const groups = [
   { value: 'month', label: 'Month' }, { value: 'week', label: 'Week' }, { value: 'day', label: 'Day' },
 ]
 const firsts = [...groups, { value: 'entry', label: 'Each entry' }]
-const thens = computed(() => [{ value: '', label: 'Nothing else' }, ...groups.filter((g) => g.value !== props.group)])
+const thens = computed(() => [{ value: '', label: 'Nothing else' }, ...groups.filter((g) => g.value !== props.chosen.group)])
 const acrosses = [{ value: '', label: 'Totals only' }, { value: 'month', label: 'Months' }, { value: 'week', label: 'Weeks' }]
 
 const naming: Record<string, string> = { client: 'Internal', project: 'Internal', person: 'Nobody', agreement: 'Not billable' }
@@ -53,8 +56,9 @@ const change = computed(() => {
 </script>
 
 <template>
-  <EmptyState v-if="!report.count" title="No time matches" description="Try other dates, or fewer choices." />
+  <template v-if="!report.count"><EmptyState v-if="!failed" title="No time matches" description="Try other dates, or fewer choices." class="transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old" /></template>
   <div v-else class="space-y-10">
+    <div v-if="!failed" class="space-y-10 transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
     <StatStrip>
       <StatTile label="Hours" :value="clock(report.totalMinutes)" :note="change" />
       <StatTile label="Billable" :value="clock(report.billableMinutes)" :note="percent(report.billableMinutes, report.totalMinutes)" />
@@ -65,19 +69,20 @@ const change = computed(() => {
       <CardHeader><CardTitle>Hours each {{ report.trend.unit }}</CardTitle></CardHeader>
       <CardContent><TrendChart :trend="report.trend" /></CardContent>
     </Card>
+    </div>
 
     <Card>
       <CardHeader class="flex flex-wrap items-center gap-2">
         <span class="text-muted-foreground">Group by</span>
-        <AppSelect :model-value="group" :options="firsts" size="sm" class="w-40" aria-label="Group by" @update:model-value="emit('set', { group: $event!, then: $event === then ? null : then })" />
-        <template v-if="group !== 'entry'">
+        <AppSelect :model-value="chosen.group" :options="firsts" size="sm" class="w-40" aria-label="Group by" @update:model-value="emit('set', { group: $event!, then: $event === chosen.then ? null : chosen.then })" />
+        <template v-if="chosen.group !== 'entry'">
           <span class="text-muted-foreground">then</span>
-          <AppSelect :model-value="then" :options="thens" size="sm" class="w-40" aria-label="Then by" @update:model-value="emit('set', { then: $event! })" />
+          <AppSelect :model-value="chosen.then" :options="thens" size="sm" class="w-40" aria-label="Then by" @update:model-value="emit('set', { then: $event! })" />
           <span class="text-muted-foreground">across</span>
-          <AppSelect :model-value="across" :options="acrosses" size="sm" class="w-40" aria-label="Across the top" @update:model-value="emit('set', { across: $event! })" />
+          <AppSelect :model-value="chosen.across" :options="acrosses" size="sm" class="w-40" aria-label="Across the top" @update:model-value="emit('set', { across: $event! })" />
         </template>
       </CardHeader>
-      <CardContent>
+      <CardContent v-if="!failed" class="transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
         <Table v-if="group !== 'entry'">
           <TableHeader>
             <TableRow>

@@ -1,4 +1,4 @@
-import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 
 /** A refusal from the server, with a message written for the reader. */
 export class ApiError extends Error {
@@ -99,6 +99,27 @@ export function useLoad<T>(load: () => Promise<T>) {
   }
   void reload()
   return { data, error, reload }
+}
+
+/**
+ * Loads what was chosen, such as a month, and loads again when that changes.
+ * Until the next answer comes, or if none does, `data` is still for the choice
+ * in `shown`. So name what is on the page by `shown`, and mark it while `old`.
+ */
+export function useChoice<C, T>(choice: () => C, load: (chosen: C) => Promise<T>) {
+  const { data: answer, error, reload } = useLoad(async () => {
+    const chosen = choice()
+    return { chosen, data: await load(chosen) }
+  })
+  const key = () => JSON.stringify(choice())
+  watch(key, reload)
+  return {
+    data: computed(() => answer.value?.data ?? null),
+    shown: computed(() => answer.value?.chosen),
+    old: computed(() => !!answer.value && JSON.stringify(answer.value.chosen) !== key()),
+    error,
+    reload,
+  }
 }
 
 /**

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, useLoad } from '../api'
+import { api, useChoice, useLoad } from '../api'
 import AppSelect from '../components/AppSelect.vue'
 import ClientAlerts from '../components/ClientAlerts.vue'
 import ClientTable from '../components/ClientTable.vue'
@@ -28,8 +28,7 @@ const router = useRouter()
 // Someone who runs billing starts with every client, and anyone else with their team.
 const teamId = computed(() => Number(route.query.team) || (can('billing') ? 0 : user.value!.teams[0]!.id))
 const { data: teams } = useLoad(() => api.get<Team[]>('/teams'))
-const { data, error, reload } = useLoad(() => api.get<Dashboard>('/dashboard' + (teamId.value ? `?team=${teamId.value}` : '')))
-watch(teamId, reload)
+const { data, old, error, reload } = useChoice(() => teamId.value, (id) => api.get<Dashboard>('/dashboard' + (id ? `?team=${id}` : '')))
 
 const choices = computed(() => [
   ...(can('billing') ? [{ value: 0, label: 'Every client' }] : []),
@@ -37,7 +36,9 @@ const choices = computed(() => [
 ])
 const go = (id?: number) => router.push({ query: id ? { team: id } : {} })
 
-const team = computed(() => data.value?.team ?? null)
+/** The figures are for an earlier choice, and the ones asked for did not come. */
+const failed = computed(() => old.value && !!error.value)
+const team = computed(() => (failed.value ? null : (data.value?.team ?? null)))
 const months = computed(() => data.value?.months ?? [])
 const latest = computed(() => months.value.at(-1))
 
@@ -66,7 +67,7 @@ const unowned = computed(() => data.value?.clients.filter((c) => c.teams.some((t
   <ErrorNote :message="error" />
 
   <Skeleton v-if="!data && !error" class="h-14 rounded-xl" />
-  <div v-else-if="data" class="space-y-8">
+  <div v-else-if="data && !failed" class="space-y-8 transition-opacity" :class="{ 'opacity-50': old }" :aria-busy="old">
     <StatStrip>
       <StatTile label="Clients" :value="data.clients.length" :note="mine.length ? `${mine.length} yours` : undefined" />
       <StatTile label="Need attention" :value="attention.length" :note="attention.slice(0, 2).map((c) => c.name).join(', ') + (attention.length > 2 ? ' and more' : '')" />
