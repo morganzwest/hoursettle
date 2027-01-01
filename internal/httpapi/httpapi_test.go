@@ -447,6 +447,33 @@ func TestChangingAnAgreement(t *testing.T) {
 	priya.call("DELETE", path, nil, 409)
 }
 
+func TestTermsThatChangedMeanwhile(t *testing.T) {
+	w := newWorld(t, "2026-02-10")
+	priya := w.admin()
+	agreement, _ := harbour(priya, nil)
+	path := "/api/agreements/" + agreement
+	seen := at(priya.get(path), "terms")
+
+	// Terms from a later date leave the ones before them alone.
+	later := obj{"from": "2026-03-01", "monthlyFeePence": 1200_00, "allowanceMinutes": 600, "overageRatePence": 100_00, "seen": seen}
+	priya.call("POST", path+"/terms", later, 204)
+	earlier := obj{"from": "2026-02-01", "monthlyFeePence": 1000_00, "allowanceMinutes": 720, "overageRatePence": 100_00, "seen": seen}
+	w.expect("refusal", at(priya.call("POST", path+"/terms", earlier, 409), "error"), "The terms have changed since you opened this. Check the figures, then save again.")
+	now := at(priya.get(path), "terms").([]any)
+	w.expect("terms after a refusal", len(now), 2)
+
+	earlier["seen"] = now
+	priya.call("POST", path+"/terms", earlier, 204)
+	now = at(priya.get(path), "terms").([]any)
+	w.expect("terms", len(now), 3)
+	w.expect("February", []any{at(now, 1, "from"), at(now, 1, "monthlyFeePence"), at(now, 1, "allowanceMinutes")}, []any{"2026-02-01", 1000_00, 720})
+	w.expect("March", []any{at(now, 2, "from"), at(now, 2, "monthlyFeePence"), at(now, 2, "allowanceMinutes")}, []any{"2026-03-01", 1200_00, 600})
+
+	// Without saying what was seen, they are set as before.
+	delete(earlier, "seen")
+	priya.call("POST", path+"/terms", earlier, 204)
+}
+
 func TestMovingAProjectKeepsPastTime(t *testing.T) {
 	w := newWorld(t, "2026-01-20")
 	priya := w.admin()

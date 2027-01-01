@@ -242,6 +242,9 @@ export function forecast(f: Forecast, now = today()): string {
 /** The terms in force on a date. */
 export const termsOn = (a: Agreement, date: string) => a.terms.findLast((t) => t.from <= date) ?? a.terms[0]!
 
+/** The terms that take over from those in force on a date, unless the agreement ends first. */
+export const termsAfter = (a: Agreement, date: string) => a.terms.find((t) => t.from > date && (!a.end || t.from <= a.end))
+
 /** An agreement in one line, such as "10 hours a month, averaged over 3 months". */
 export const describe = (a: Agreement, on = today()) => describeKind({ ...a, allowanceMinutes: termsOn(a, on).allowanceMinutes })
 
