@@ -182,6 +182,25 @@ func TestChangingADraft(t *testing.T) {
 	w.contains("log", log, "Changed the draft invoice for Harbour, Support from £1,000.05 to £926.54 before tax")
 }
 
+func TestTextThePDFCannotShow(t *testing.T) {
+	w := newWorld(t, "2026-02-02")
+	priya := w.admin()
+	priya.call("PUT", "/api/settings", company(obj{"paymentDetails": "支払い"}), 204)
+	d := priya.desk(obj{"name": "Αθήνα Design", "address": "1 Quay Street\n東京"})
+	id := d.close(d.retainer("Support", 1000_00), "2026-01")
+	d.edit(id, 204, "Thank you, שלום", added("Łódź", 100), added("مرحبا", 100), added("مرحبا", 100))
+
+	// Greek is fine. The rest is pointed out, and does not stop it.
+	w.expect("on the draft", at(d.invoice(id), "unprinted"), []obj{
+		{"where": "the client's address", "words": []string{"東京"}},
+		{"where": "the lines", "words": []string{"مرحبا"}},
+		{"where": "the note", "words": []string{"שלום"}},
+		{"where": "the payment details", "words": []string{"支払い"}},
+	})
+	d.issue(id, 204)
+	w.expect("once issued", at(d.invoice(id), "unprinted"), nil)
+}
+
 func TestAnInvoiceForNothing(t *testing.T) {
 	w := newWorld(t, "2026-02-02")
 	priya := w.admin()

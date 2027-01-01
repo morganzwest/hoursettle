@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -96,7 +97,7 @@ func (a *App) invoicePDF(ctx context.Context, inv Invoice) ([]byte, error) {
 	}
 	out.Details = addressLines(inv.SellerAddress)
 	if inv.TaxNumber != "" {
-		out.Details = append(out.Details, inv.TaxLabel+" number "+inv.TaxNumber)
+		out.Details = append(out.Details, inv.taxNumber())
 	}
 	if inv.CompanyNumber != "" {
 		out.Details = append(out.Details, "Company number "+inv.CompanyNumber)
@@ -154,6 +155,71 @@ func (inv Invoice) rows() []invoicepdf.Row {
 	}
 	return out
 }
+
+// Unprinted is text that the PDF does not show properly.
+type Unprinted struct {
+	Where string   `json:"where"`
+	Words []string `json:"words"`
+}
+
+// unprinted finds what the PDF of an invoice does not show properly, such as a
+// name in a script that it has no letters for. Each text is given here as it is
+// printed, because that decides its font.
+func (inv Invoice) unprinted() []Unprinted {
+	var tax, lines, names, payment []string
+	if inv.TaxRate != 0 {
+		tax = append(tax, inv.TaxLabel)
+	}
+	if inv.TaxNumber != "" {
+		tax = append(tax, inv.taxNumber())
+	}
+	if inv.Total != 0 {
+		payment = append(payment, inv.PaymentDetails)
+	}
+	for _, l := range inv.Lines {
+		lines = append(lines, l.label())
+	}
+	if len(inv.Parts) > 1 {
+		for _, p := range inv.Parts {
+			if p.Month != nil || p.Statement != nil { // above its lines or hours
+				names = append(names, p.label())
+			}
+		}
+	}
+	var out []Unprinted
+	for _, place := range []struct {
+		where string
+		texts []string
+	}{
+		{"your company's name", []string{inv.SellerName}},
+		{"your address", addressLines(inv.SellerAddress)},
+		{"your tax details", tax},
+		{"your company number", []string{inv.CompanyNumber}},
+		{"the client's name", []string{inv.BuyerName}},
+		{"the contact's name", addressLines(inv.BuyerContact)},
+		{"the client's address", addressLines(inv.BuyerAddress)},
+		{"the client's reference", []string{inv.Reference}},
+		{"the names of agreements", names},
+		{"the lines", lines},
+		{"the note", []string{inv.Note}},
+		{"the payment details", payment},
+	} {
+		var words []string
+		for _, text := range place.texts {
+			for _, word := range invoicepdf.Lost(text) {
+				if !slices.Contains(words, word) {
+					words = append(words, word)
+				}
+			}
+		}
+		if words != nil {
+			out = append(out, Unprinted{place.where, words})
+		}
+	}
+	return out
+}
+
+func (inv Invoice) taxNumber() string { return inv.TaxLabel + " number " + inv.TaxNumber }
 
 // formatPercent writes basis points as 20% or 12.5%.
 func formatPercent(basisPoints int32) string {

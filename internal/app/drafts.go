@@ -883,11 +883,13 @@ type InvoiceDesk struct {
 	PortalOpen bool `json:"portalOpen"`
 	// For a draft: why it cannot be issued, the client's other drafts and, if
 	// they get one invoice for everything, whether more can join it and what
-	// has not been closed yet.
-	Problem  string       `json:"problem,omitempty"`
-	Others   []OtherDraft `json:"others,omitempty"`
-	Joins    *bool        `json:"joins,omitempty"`
-	Unclosed []string     `json:"unclosed,omitempty"`
+	// has not been closed yet. Unprinted is what its PDF could not show, which
+	// does not stop it.
+	Problem   string       `json:"problem,omitempty"`
+	Unprinted []Unprinted  `json:"unprinted,omitempty"`
+	Others    []OtherDraft `json:"others,omitempty"`
+	Joins     *bool        `json:"joins,omitempty"`
+	Unclosed  []string     `json:"unclosed,omitempty"`
 	// CanRedraft is for a void invoice.
 	CanRedraft bool `json:"canRedraft,omitempty"`
 	// TopUp is the prepaid hours it is for. Voiding it takes them back.

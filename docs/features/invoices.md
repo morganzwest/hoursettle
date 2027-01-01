@@ -69,7 +69,7 @@ It works if:
 
 **A draft** has two buttons: "Edit" and "Issue invoice". Edit opens a dialog with the added lines, the discounts, the note, and the new total before tax as you type.
 
-**The box above a draft** says first what needs doing, then what is on it, then has the switches. If the client has other drafts, it says "Harbour has 2 other drafts, for £4,130.00 before VAT" with "Combine", which opens a list of them, all ticked. On a combined draft it lists what is on it, each with "Move out". On a phone that list is folded away.
+**The box above a draft** says first what needs doing, and which words the PDF cannot show, then what is on it, then has the switches. If the client has other drafts, it says "Harbour has 2 other drafts, for £4,130.00 before VAT" with "Combine", which opens a list of them, all ticked. On a combined draft it lists what is on it, each with "Move out". On a phone that list is folded away.
 
 **The switch.** "Show in portal" sits in the box above an invoice, beside what was emailed. It is there only for a client that has the portal, or when the invoice is hidden. If the client cannot see invoices there at present, it says so. It takes effect at once.
 

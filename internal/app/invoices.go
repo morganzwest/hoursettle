@@ -301,7 +301,9 @@ func (a *App) Invoice(ctx context.Context, u User, id int64) (Invoice, error) {
 	if err != nil {
 		return inv, err
 	}
-	inv.InvoiceDesk, err = a.desk(ctx, r)
+	if inv.InvoiceDesk, err = a.desk(ctx, r); err == nil && inv.Status == Draft {
+		inv.Unprinted = inv.unprinted()
+	}
 	return inv, err
 }
 

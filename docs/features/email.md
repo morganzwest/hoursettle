@@ -53,7 +53,7 @@ It works if:
 26. Voiding an invoice stops any email about it that is still waiting.
 27. The invoice shows when it was emailed, to whom, and whether it failed. The page that lists invoices names any that did not reach everybody. A reminder that arrives later does not hide that. "Email again" offers only the addresses that failed.
 28. An email about a paid invoice says when it was paid, not that money is due. The company's copy says that it is one, and who the original is for.
-29. The same PDF can be downloaded by staff, and by clients in the portal. Once an invoice is paid or void, it no longer says that money is due or how to pay.
+29. The same PDF can be downloaded by staff, and by clients in the portal. Once an invoice is paid or void, it no longer says that money is due or how to pay. It can show the Latin, Greek and Cyrillic alphabets. It cannot show others, such as Arabic, Hebrew, Chinese, Japanese and Korean, and has a question mark for each letter it lacks. A draft says which words those are and where, before it is issued. That does not stop it.
 
 ### Late payment reminders
 
