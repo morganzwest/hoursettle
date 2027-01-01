@@ -45,6 +45,8 @@ For Microsoft Entra ID, use the issuer with your tenant ID in it, `https://login
 
 People have to start from the Hoursettle sign-in page. Encrypted assertions, and starting from the identity provider, are not supported.
 
+Hoursettle accepts an answer of up to 256 KB, which is far more than most providers send. If yours lists a very large number of groups, leave them out: Hoursettle does not read them.
+
 ## Who gets an account
 
 SSO signs in anyone who already has an account with the same email address. With **Create accounts on first sign-in** on, new people from your domains become members with no team. With it off, invite them or add them over SCIM.

@@ -444,7 +444,7 @@ func TestSAML(t *testing.T) {
 		NameID: "u-1", UserEmail: "maya@example.com", UserCommonName: "Maya Lind",
 	}
 	// The provider's page posts from its own site, so without the cookie.
-	post := func(form url.Values) {
+	send := func(form url.Values) *http.Response {
 		t.Helper()
 		req, _ := http.NewRequest("POST", address+"/api/sso/saml/acs", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -456,6 +456,11 @@ func TestSAML(t *testing.T) {
 			t.Fatal(err)
 		}
 		res.Body.Close()
+		return res
+	}
+	post := func(form url.Values) {
+		t.Helper()
+		res := send(form)
 		if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/api/sso/saml/finish" {
 			t.Fatalf("got %d to %q", res.StatusCode, res.Header.Get("Location"))
 		}
@@ -464,6 +469,11 @@ func TestSAML(t *testing.T) {
 
 	maya := w.visitor()
 	form := provider.answer(maya.visit(address + "/api/sso/saml?next=/clients"))
+
+	// A form of more than 256 KB is not read, and does not use up the request.
+	form.Set("padding", strings.Repeat("a", 256<<10))
+	w.expect("a form that is too large", send(form).StatusCode, http.StatusBadRequest)
+	form.Del("padding")
 	post(form)
 
 	// Only the browser that asked can collect the answer, and only once.
