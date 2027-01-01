@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { api } from './api'
 import { addDays, clock, dayMonth, monday, today, weekRange } from './format'
 import { session } from './session'
-import type { Project, Session, TimeEntry, TimeFeatures, WeekPart, WeekRef, WeekView } from './types'
+import type { Meeting, Project, Session, TimeEntry, TimeFeatures, WeekPart, WeekRef, WeekView } from './types'
 
 const none: TimeFeatures = { approval: false, expected: false, timer: false, calendar: false, approver: false }
 
@@ -65,6 +65,23 @@ export interface TimeForm {
 export const formOf = (e: TimeEntry): TimeForm => ({
   id: e.id, old: e, date: e.workedOn, time: clock(e.minutes), description: e.description, projectId: e.projectId, billable: e.billable, meeting: '',
 })
+
+/** Whether two forms hold the same. */
+export const sameForm = (a: TimeForm, b: TimeForm) =>
+  (['id', 'date', 'time', 'description', 'projectId', 'billable', 'meeting'] as const).every((key) => a[key] === b[key])
+
+/** Whether the form holds something that would be lost. New time starts empty, or as the meeting it is for. */
+export function unsaved(form: TimeForm, meeting?: Meeting) {
+  if (form.old) return !sameForm(form, formOf(form.old))
+  return form.time !== (meeting ? clock(meeting.minutes) : '') || form.description !== (meeting?.description ?? '')
+}
+
+/** What was changed in the form, on top of the entry as it is now. The rest of it may have been saved differently since. */
+export function changesOn(now: TimeEntry, form: TimeForm): TimeForm {
+  const was = formOf(form.old!)
+  const changed = Object.entries(form).filter(([key, value]) => value !== was[key as keyof TimeForm])
+  return { ...formOf(now), ...Object.fromEntries(changed) }
+}
 
 /** What the form sends. Whether it is billable is what the box on screen says, even if nothing is known about the project. */
 export const sentBy = (form: TimeForm, minutes: number) => ({
