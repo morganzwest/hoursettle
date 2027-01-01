@@ -26,6 +26,16 @@ cd web && npm run check && npm test
 
 After changing `internal/store/queries.sql` or a migration, run [sqlc](https://sqlc.dev) 1.32 with `sqlc generate`.
 
+## Update dependencies
+
+[Dependabot](../.github/dependabot.yml) opens pull requests once a week for Go and npm packages, GitHub Actions, the base images in the `Dockerfile` and the images in the Compose files. Actions are pinned to a commit and base images to a digest, so that the same commit always builds from the same ones.
+
+Dependabot does not cover these, so check them by hand:
+
+- The version of `govulncheck` in [ci.yml](../.github/workflows/ci.yml). It still fetches the latest vulnerability data each time it runs.
+- A new Debian version of the image that Hoursettle runs in, because `static-debian13` is part of that image's name.
+- A new major version of Postgres, because existing data has to be moved to it first.
+
 ## Release a version
 
 Push a tag such as `v1.2.0`. [The release workflow](../.github/workflows/release.yml) runs the CI checks on that commit, publishes the image as `1.2.0` and starts it. If all of that works, it moves `1.2` and `latest` to the same image.
