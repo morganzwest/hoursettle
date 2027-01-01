@@ -15,7 +15,7 @@ COPY . .
 COPY --from=web /src/web/dist web/dist
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /hoursettle ./cmd/hoursettle
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /hoursettle /hoursettle
 # The fonts inside it have to come with their licences.
 COPY --from=build /src/internal/invoicepdf/fonts/*.txt /licences/
