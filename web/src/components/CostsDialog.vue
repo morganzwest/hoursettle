@@ -5,7 +5,7 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, useAction, useLoad } from '../api'
-import { mediumDate, money, monthRange, parseMoney, today } from '../format'
+import { mediumDate, money, moneyHint, monthRange, parseMoney, today } from '../format'
 import type { PersonCost } from '../types'
 import AppDialog from './AppDialog.vue'
 import DatePicker from './DatePicker.vue'
@@ -51,7 +51,7 @@ const changed = async () => {
 }
 function save() {
   const hourPence = parseMoney(amount.value)
-  if (hourPence === null) error.value = 'Enter money in pounds, like 40 or 41.50.'
+  if (hourPence === null) error.value = 'Enter money in pounds, like 40 or 41.50.' + moneyHint(amount.value)
   else
     void run(async () => {
       await api.put(`/costs/${chosen.value}`, { from: (person.value?.costs.length && from.value) || null, hourPence })

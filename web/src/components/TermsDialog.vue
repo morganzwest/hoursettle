@@ -3,7 +3,7 @@ import { computed, reactive, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { api, useAction } from '../api'
-import { hasAllowance, parseMoney, parseTime, short, termsOn, today } from '../format'
+import { hasAllowance, moneyHint, parseMoney, parseTime, short, termsOn, timeHint, today } from '../format'
 import type { Agreement, OtherTerms } from '../types'
 import AppDialog from './AppDialog.vue'
 import DatePicker from './DatePicker.vue'
@@ -36,9 +36,9 @@ const save = () =>
     const pounds = 'Enter money in pounds, like 1000 or 99.50.'
     await api.post(`/agreements/${props.agreement.id}/terms`, {
       from: form.from,
-      monthlyFeePence: need(parseMoney(form.fee), pounds),
-      allowanceMinutes: need(parseTime(form.hours), 'Enter hours like 10 or 7:30.'),
-      overageRatePence: need(parseMoney(form.rate), pounds),
+      monthlyFeePence: need(parseMoney(form.fee), pounds + moneyHint(form.fee)),
+      allowanceMinutes: need(parseTime(form.hours), 'Enter hours like 10 or 7:30.' + timeHint(form.hours)),
+      overageRatePence: need(parseMoney(form.rate), pounds + moneyHint(form.rate)),
     })
     open.value = false
     emit('saved')

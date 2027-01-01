@@ -6,7 +6,7 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { api, ApiError, keepFocus, useAction } from '../api'
-import { money, parseMoney, parsePercent, percent } from '../format'
+import { money, moneyHint, parseMoney, parsePercent, percent } from '../format'
 import { takeOff, type Discount } from '../invoices'
 import type { Invoice } from '../types'
 import AppDialog from './AppDialog.vue'
@@ -108,7 +108,7 @@ function save() {
   wrong.value = bad?.r.id ?? 0
   if (bad) {
     const which = bad.kind === 'added' ? `Line ${lines.value.indexOf(bad.r) + 1}` : `Discount ${discounts.value.indexOf(bad.r) + 1}`
-    error.value = `${which}: enter ${bad.r.unit === '%' ? 'a percentage like 10 or 12.5' : 'money in pounds, like 1000 or 99.50'}.`
+    error.value = `${which}: enter ${bad.r.unit === '%' ? 'a percentage like 10 or 12.5' : 'money in pounds, like 1000 or 99.50'}.${bad.r.unit === '%' ? '' : moneyHint(bad.r.amount)}`
     document.getElementById(`amount-${bad.r.id}`)?.focus()
     return
   }

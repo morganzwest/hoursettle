@@ -20,7 +20,7 @@ import OverdueWeeks from '../components/OverdueWeeks.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TextField from '../components/TextField.vue'
 import WeekLine from '../components/WeekLine.vue'
-import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortDate, shortMonth, shortWeekday, shortWeekRange, today, weekRange } from '../format'
+import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortDate, shortMonth, shortWeekday, shortWeekRange, timeHint, today, weekRange } from '../format'
 import { can, user } from '../session'
 import { canBill, features, formOf, loadTodo, nearlyOver, projectChoices, sentBy, timeLogged, timeZone, type TimeForm } from '../time'
 import type { Meeting, Meetings, People, Project, Standing, TimeEntry, WeekView } from '../types'
@@ -264,7 +264,7 @@ const ignoreMeeting = (m: Meeting, series: boolean) =>
 const save = () => {
   const minutes = parseTime(form.time)
   if (!minutes) {
-    error.value = 'Enter a time like 1:30, 1.5 or 45m.'
+    error.value = 'Enter a time like 1:30, 1.5 or 45m.' + timeHint(form.time)
     timeInput.value?.focus()
     return
   }

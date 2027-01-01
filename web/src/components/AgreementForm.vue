@@ -5,7 +5,7 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { FieldLegend, FieldSet } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, useAction } from '../api'
-import { addDays, addMonths, lastsUntil, longDate, longMonth, money, parseMoney, parseTime, today, words } from '../format'
+import { addDays, addMonths, lastsUntil, longDate, longMonth, money, moneyHint, parseMoney, parseTime, timeHint, today, words } from '../format'
 import type { Ending, OtherTerms } from '../types'
 import AppSelect from './AppSelect.vue'
 import DatePicker from './DatePicker.vue'
@@ -81,8 +81,8 @@ const submit = () =>
     const common = { clientId: props.client.id, name: form.name, kind: form.kind, start: form.start, end: form.end || null, replaces: props.replaces?.id ?? null }
     let body: object
     if (prepaid.value) {
-      const minutes = need(parseTime(form.hours), 'Enter the hours bought, like 50.')
-      const pricePence = need(parseMoney(form.price), 'Enter the price in pounds, like 4250, or 0 for no invoice.')
+      const minutes = need(parseTime(form.hours), 'Enter the hours bought, like 50.' + timeHint(form.hours))
+      const pricePence = need(parseMoney(form.price), 'Enter the price in pounds, like 4250, or 0 for no invoice.' + moneyHint(form.price))
       body = { ...common, block: { minutes, pricePence, from: form.start, months: form.months } }
     } else {
       const { kind: _, monthlyFeePence, allowanceMinutes, overageRatePence, ...rest } = readTerms(form)

@@ -38,12 +38,19 @@ export function words(minutes: number): string {
   return count(h, 'hour') + (m ? ' ' + count(m, 'minute') : '')
 }
 
+/** Hours that could be a thousand or so, or one and a bit: 1,250. */
+const unclear = /^([1-9]\d{0,2}),(\d{3})(?:\s*h(?:rs?|ours?)?)?$/
+
 /**
- * Reads a length of time the way people type it: 1:30, 1.5, 1h 30m, 90m, 2.
- * Returns whole minutes, or null if it makes no sense.
+ * Reads a length of time the way people type it: 1:30, 1.5, 1,5, 1h 30m, 90m, 2.
+ * Returns whole minutes, or null if it makes no sense or could mean two things.
+ * The import reads commas the same way, in internal/csvfile.
  */
 export function parseTime(text: string): number | null {
-  const t = text.trim().toLowerCase().replace(',', '.')
+  let t = text.trim().toLowerCase()
+  if (unclear.test(t)) return null
+  // Beside a dot, or another comma, it can only separate thousands.
+  t = /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?\s*(h(rs?|ours?)?)?$/.test(t) ? t.replaceAll(',', '') : t.replace(',', '.')
   let minutes: number
   let m: RegExpMatchArray | null
   if ((m = t.match(/^(\d*):([0-5]\d)$/))) minutes = Number(m[1]) * 60 + Number(m[2])
@@ -55,12 +62,26 @@ export function parseTime(text: string): number | null {
   return Math.round(minutes)
 }
 
-/** Reads pounds as typed, with or without £ and commas. Returns pence or null. */
-export function parseMoney(text: string): number | null {
-  const t = text.trim().replace(/[£,\s]/g, '')
-  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null
-  return Math.round(Number(t) * 100)
+/** What to add to a message about a time, if it could mean two things. */
+export function timeHint(text: string): string {
+  const t = text.trim()
+  const m = t.toLowerCase().match(unclear)
+  return m ? ` ${t} could mean ${m[1]}${m[2]} or ${Number(`${m[1]}.${m[2]}`)}. Write the one you mean, without a comma.` : ''
 }
+
+/**
+ * Reads pounds as typed, with or without £, and with commas or spaces only
+ * where they separate thousands. Returns pence or null.
+ */
+export function parseMoney(text: string): number | null {
+  const t = text.trim().replace(/^£\s*|\s*£$/g, '')
+  if (!/^(\d+|[1-9]\d{0,2}((,\d{3})+|(\s\d{3})+))(\.\d{1,2})?$/.test(t)) return null
+  return Math.round(Number(t.replace(/[,\s]/g, '')) * 100)
+}
+
+/** What to add to a message about money, if it was refused for its commas, dots or spaces. */
+export const moneyHint = (text: string) =>
+  parseMoney(text) === null && /[.,\s]\d|\d£\d/.test(text.trim()) ? ' Use commas only between thousands, and a dot before the pence, like 1,234.56.' : ''
 
 // Dates stay as text, and are only ever handled in UTC, so that no time zone
 // can move one to a different day.

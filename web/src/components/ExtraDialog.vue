@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, useAction, useLoad } from '../api'
-import { extra, listed, money, noAnswer, parseTime, period, short, words } from '../format'
+import { extra, listed, money, noAnswer, parseTime, period, short, timeHint, words } from '../format'
 import { can } from '../session'
 import type { ExtraQuote } from '../types'
 import AppDialog from './AppDialog.vue'
@@ -50,7 +50,7 @@ const intro = computed(() => {
 })
 async function ask() {
   if (!minutes.value) {
-    error.value = 'Enter hours like 8 or 7:30.'
+    error.value = 'Enter hours like 8 or 7:30.' + timeHint(hours.value)
     return
   }
   const asked = await run(() => api.post(path.value, { month: quote.value!.first, minutes: minutes.value, message: message.value, email: email.value, ratePence: quote.value!.ratePence }))

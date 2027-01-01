@@ -1,5 +1,5 @@
 import { ApiError } from '../api'
-import { parseMoney, parseTime, short, termsOn, today } from '../format'
+import { moneyHint, parseMoney, parseTime, short, termsOn, timeHint, today } from '../format'
 import type { Agreement, Kind, OtherTerms } from '../types'
 import type { Option } from './options'
 
@@ -56,10 +56,10 @@ export function readTerms(f: TermsForm): OtherTerms {
     windowMonths: f.kind === 'averaged' ? f.windowMonths : 1,
     billOverage: f.billOverage,
     carryUnused: carrying,
-    carryCapMinutes: carrying && f.unused === 'cap' ? need(parseTime(f.cap), 'Enter the cap in hours, like 5.') : null,
-    monthlyFeePence: has.fee ? need(parseMoney(f.fee), 'Enter the monthly fee in pounds, like 1000.') : 0,
-    allowanceMinutes: has.hours ? need(parseTime(f.hours), 'Enter the hours a month, like 10.') : 0,
-    overageRatePence: has.rate ? need(parseMoney(f.rate), 'Enter the hourly rate in pounds, like 100.') : 0,
+    carryCapMinutes: carrying && f.unused === 'cap' ? need(parseTime(f.cap), 'Enter the cap in hours, like 5.' + timeHint(f.cap)) : null,
+    monthlyFeePence: has.fee ? need(parseMoney(f.fee), 'Enter the monthly fee in pounds, like 1000.' + moneyHint(f.fee)) : 0,
+    allowanceMinutes: has.hours ? need(parseTime(f.hours), 'Enter the hours a month, like 10.' + timeHint(f.hours)) : 0,
+    overageRatePence: has.rate ? need(parseMoney(f.rate), 'Enter the hourly rate in pounds, like 100.' + moneyHint(f.rate)) : 0,
   }
 }
 

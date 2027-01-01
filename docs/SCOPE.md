@@ -74,6 +74,7 @@ Every type with a monthly cycle is a preset over the same settings, so there is 
 - **Closing a month locks its time entries.** Time added late counts in the next open month and is labelled with its real date. Issued invoices never change.
 - **Only billable time counts** towards the allowance.
 - Time is stored in whole minutes and money in whole pence.
+- **A typed figure that could mean two things is refused, with a message that says how to write it.** For hours, 1,5 is 1.5, but 1,250 could be 1250 or 1.25. For money, commas and spaces only separate thousands, so 12,50 is refused. A dot is always a decimal point.
 
 ### Looking ahead
 

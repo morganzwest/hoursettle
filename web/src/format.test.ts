@@ -1,6 +1,6 @@
 import { describe as suite, expect, test } from 'vitest'
 import {
-  addDays, addMonths, clock, describe, exactly, extra, forecast, lastsUntil, listed, moment, monday, money, parseMoney, parseTime, period, sendings, short, signed, waive, weekRange, words,
+  addDays, addMonths, clock, describe, exactly, extra, forecast, lastsUntil, listed, moment, monday, money, moneyHint, parseMoney, parseTime, period, sendings, short, signed, timeHint, waive, weekRange, words,
 } from './format'
 import type { Agreement, Forecast, SentEmail } from './types'
 
@@ -11,6 +11,19 @@ suite('parseTime', () => {
     ['0:05', 5],
     ['1.5', 90],
     ['1,5', 90],
+    ['7,25', 435],
+    ['12,50', 750],
+    ['12,50 hours', 750],
+    ['1,2345', 74],
+    ['0,250', 15],
+    [',5', 30],
+    ['1.250', 75],
+    ['1.000', 60],
+    ['1000', 60000],
+    ['1,234.5', 74070],
+    ['1,234.56', 74074],
+    ['1,234.5 hours', 74070],
+    ['1,234,567', 74074020],
     ['.25', 15],
     ['2', 120],
     ['2h', 120],
@@ -24,16 +37,51 @@ suite('parseTime', () => {
   test('reads what it shows', () => {
     for (const minutes of [0, 30, 90, 6030, 60000]) expect(parseTime(short(minutes))).toBe(minutes)
   })
-  test.each(['', 'abc', '1:75', '-1', '1:3', '1h 75m'])('rejects "%s"', (text) => expect(parseTime(text)).toBeNull())
+  test.each(['', 'abc', '1:75', '-1', '1:3', '1h 75m', '1 000', '1.234,56', '1.234.567', '1,23,456', '12,34.5', '1,000:30', '1,000m'])('rejects "%s"', (text) => {
+    expect(parseTime(text)).toBeNull()
+    expect(timeHint(text)).toBe('')
+  })
+
+  // One reading bills a thousand times the other, so nobody guesses.
+  test.each([
+    ['1,000', '1000 or 1'],
+    ['1,250', '1250 or 1.25'],
+    [' 12,500 Hours ', '12500 or 12.5'],
+    ['1,000h', '1000 or 1'],
+  ])('asks which "%s" means', (text, either) => {
+    expect(parseTime(text)).toBeNull()
+    expect(timeHint(text)).toBe(` ${text.trim()} could mean ${either}. Write the one you mean, without a comma.`)
+  })
+  test('says nothing about the rest', () => {
+    for (const text of ['', '1,5', '1:30', '1,234.5']) expect(timeHint(text)).toBe('')
+  })
 })
 
 test('parseMoney', () => {
   expect(parseMoney('£1,000')).toBe(100000)
+  expect(parseMoney('1,250')).toBe(125000)
+  expect(parseMoney('85,000')).toBe(8500000)
+  expect(parseMoney('12,500.00')).toBe(1250000)
+  expect(parseMoney('1,234.56')).toBe(123456)
+  expect(parseMoney('1,234,567')).toBe(123456700)
+  expect(parseMoney('1 000')).toBe(100000)
+  expect(parseMoney('1\u00a0234\u00a0567.5')).toBe(123456750)
+  expect(parseMoney(' £ 1000 ')).toBe(100000)
+  expect(parseMoney('1000£')).toBe(100000)
   expect(parseMoney('19.99')).toBe(1999)
   expect(parseMoney('0.1')).toBe(10)
   expect(parseMoney('1.999')).toBeNull()
   expect(parseMoney('')).toBeNull()
   expect(parseMoney('-5')).toBeNull()
+})
+
+test.each(['1,5', '12,50', ',50', '1000,00', '1.234,56', '1 234,56', '1.000', '1.999', '12 50', '1,50,000', '1,000 000', '0,500', '1234,567', '1£50'])('money written as "%s" is refused', (text) => {
+  expect(parseMoney(text)).toBeNull()
+  expect(moneyHint(text)).toContain('like 1,234.56.')
+})
+
+test('moneyHint says nothing about the rest', () => {
+  for (const text of ['', 'abc', '-5', '0', '1,000', '1 000', '19.99']) expect(moneyHint(text)).toBe('')
 })
 
 test('lengths of time', () => {

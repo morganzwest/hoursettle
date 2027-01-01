@@ -17,7 +17,7 @@ import PageHeader from '../components/PageHeader.vue'
 import PageLoading from '../components/PageLoading.vue'
 import SwitchField from '../components/SwitchField.vue'
 import TextField from '../components/TextField.vue'
-import { clock, dayMonth, monday, parseTime } from '../format'
+import { clock, dayMonth, monday, parseTime, timeHint } from '../format'
 import { loadTodo, reloadFeatures } from '../time'
 import type { People, TimePanel, TimeSettings } from '../types'
 
@@ -72,7 +72,7 @@ const save = async () => {
   const weekMinutes = form.hours.trim() ? parseTime(form.hours) : null
   const people = form.people.map((p) => ({ userId: p.userId, weekMinutes: p.hours.trim() ? parseTime(p.hours) : 0 }))
   if ((form.hours.trim() && weekMinutes === null) || people.some((p) => p.weekMinutes === null)) {
-    hoursError.value = 'Enter hours like 37:30, 37.5 or 40.'
+    hoursError.value = 'Enter hours like 37:30, 37.5 or 40.' + timeHint([form.hours, ...form.people.map((p) => p.hours)].find(wrong) ?? '')
     await nextTick()
     document.querySelector<HTMLElement>('#time-settings [aria-invalid=true]')?.focus()
     document.getElementById('hours-error')?.scrollIntoView({ block: 'nearest' })
