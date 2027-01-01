@@ -463,6 +463,64 @@ func TestMovingAProjectKeepsPastTime(t *testing.T) {
 	w.expect("time on the second agreement", at(priya.get("/api/agreements/"+second), "usedMinutes"), 30)
 }
 
+// Somebody who has left a project can correct what they logged on it, whether
+// it is billable or not, and that stays as it was unless they change it.
+func TestCorrectingTimeAfterLeavingAProject(t *testing.T) {
+	w := newWorld(t, "2026-01-20")
+	priya := w.admin()
+	sam := w.join(priya, "sam@example.com", "member")
+	agreement, project := harbour(priya, nil, sam)
+	internal := priya.add("/api/projects", obj{"name": "Internal", "memberIds": []int64{sam.id}})
+	with := func(e obj, changes obj) obj {
+		for k, v := range changes {
+			e[k] = v
+		}
+		return e
+	}
+	billed := sam.add("/api/time", entry(project, "2026-01-05", 120))
+	free := sam.add("/api/time", with(entry(project, "2026-01-06", 60), obj{"billable": false}))
+	other := sam.add("/api/time", with(entry(internal, "2026-01-07", 30), obj{"billable": false}))
+	priya.call("PUT", "/api/projects/"+project, obj{"name": "Website", "agreementId": json.RawMessage(agreement), "active": true, "memberIds": []int64{}}, 204)
+	w.expect("Sam's projects", len(sam.get("/api/projects").([]any)), 1)
+
+	// stand is what the entries on the project say, oldest first, and the time billed.
+	stand := func(what string, want ...any) {
+		t.Helper()
+		got := []any{}
+		for _, day := range []string{"2026-01-05", "2026-01-06"} {
+			e := at(sam.times(day, day), 0)
+			got = append(got, at(e, "description"), at(e, "billable"))
+		}
+		w.expect(what, append(got, at(priya.get("/api/agreements/"+agreement), "usedMinutes")), want)
+	}
+	sam.call("PUT", "/api/time/"+billed, with(entry(project, "2026-01-05", 120), obj{"description": "Design"}), 204)
+	sam.call("PUT", "/api/time/"+free, with(entry(project, "2026-01-06", 60), obj{"description": "Travel", "billable": false}), 204)
+	stand("corrected", "Design", true, "Travel", false, 120)
+
+	// By a key, which leaves out whatever stays the same.
+	p := priya.key("Tracker", "time:change")
+	p.call("PATCH", "/v1/time/"+billed, obj{"description": "Designs"}, 204)
+	p.call("PATCH", "/v1/time/"+free, obj{"description": "Travelling"}, 204)
+	stand("corrected by a key", "Designs", true, "Travelling", false, 120)
+
+	// A mistake about what is billable can be put right.
+	sam.call("PUT", "/api/time/"+billed, with(entry(project, "2026-01-05", 120), obj{"billable": false}), 204)
+	stand("not billable", "Work", false, "Travelling", false, 0)
+	sam.call("PUT", "/api/time/"+billed, entry(project, "2026-01-05", 120), 204)
+	stand("billable again", "Work", true, "Travelling", false, 120)
+
+	// That is all they can do there.
+	sam.call("POST", "/api/time", entry(project, "2026-01-08", 60), 404)
+	sam.call("PUT", "/api/time/"+other, entry(project, "2026-01-07", 30), 404)
+	p.call("PATCH", "/v1/time/"+other, obj{"projectId": json.RawMessage(project)}, 404)
+
+	// After the agreement ends, either kind can still be moved to a later day.
+	priya.call("PUT", "/api/agreements/"+agreement+"/end", obj{"end": "2026-01-10"}, 204)
+	sam.call("PUT", "/api/time/"+billed, entry(project, "2026-01-12", 120), 422) // it cannot be billed
+	sam.call("PUT", "/api/time/"+billed, with(entry(project, "2026-01-12", 120), obj{"billable": false}), 204)
+	sam.call("PUT", "/api/time/"+free, with(entry(project, "2026-01-13", 60), obj{"billable": false}), 204)
+}
+
 func TestFixedPriceProject(t *testing.T) {
 	w := newWorld(t, "2026-01-20")
 	priya := w.admin()

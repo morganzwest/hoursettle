@@ -22,7 +22,7 @@ import TextField from '../components/TextField.vue'
 import WeekLine from '../components/WeekLine.vue'
 import { addDays, clock, dayNumber, longDate, monday, monthName, parseTime, shortDate, shortMonth, shortWeekday, shortWeekRange, today, weekRange } from '../format'
 import { can, user } from '../session'
-import { features, loadTodo, nearlyOver, timeLogged, timeZone } from '../time'
+import { canBill, features, formOf, loadTodo, nearlyOver, projectChoices, sentBy, timeLogged, timeZone, type TimeForm } from '../time'
 import type { Meeting, Meetings, People, Project, Standing, TimeEntry, WeekView } from '../types'
 
 const route = useRoute()
@@ -43,7 +43,7 @@ const { data: entries, error: loadError, reload } = useLoad(() =>
   api.get<TimeEntry[]>(`/time?from=${addDays(from.value, -28)}&to=${addDays(from.value, 6)}&user=${personId.value}`),
 )
 const { data: balances, reload: reloadBalances } = useLoad(() => api.get<Standing[]>('/balances'))
-const { data: projects } = useLoad(() => api.get<Project[]>('/projects'))
+const { data: projects, error: projectsError } = useLoad(() => api.get<Project[]>('/projects'))
 const { data: users } = useLoad(async () => (can('billing') ? (await api.get<People>('/people')).users : null))
 
 // Where the week stands, and how many hours it should have.
@@ -77,11 +77,11 @@ const total = computed(() => days.value.reduce((sum, d) => sum + d.total, 0))
 const columns = computed(() => days.value.map((d) => (d.slim ? '3.5rem' : 'minmax(0,1fr)')).join(' '))
 
 const startOn = () => (today() >= from.value && today() <= addDays(from.value, 6) ? today() : from.value)
-/** `was` is the day that an entry being changed is on now. */
-const form = reactive({ id: 0, was: '', date: startOn(), time: '', description: '', projectId: 0, billable: true, meeting: '' })
+const form = reactive<TimeForm>({ id: 0, old: null, date: startOn(), time: '', description: '', projectId: 0, billable: true, meeting: '' })
 const options = computed(() => (projects.value ?? []).filter((p) => p.active || p.id === form.projectId))
 const project = computed(() => projects.value?.find((p) => p.id === form.projectId))
-const projectOptions = computed(() => options.value.map((p) => ({ value: p.id, label: p.name, hint: p.clientName || 'Internal' })))
+const projectOptions = computed(() => projectChoices(projects.value, form))
+const billing = computed(() => canBill(projects.value, form))
 
 watch(from, () => {
   void reload()
@@ -97,7 +97,8 @@ watch(personId, () => {
   clear()
 })
 // Start with the project used most recently, preferring billable work.
-watch([projects, entries], () => {
+watch([projects, entries], suggestProject)
+function suggestProject() {
   if (form.projectId || !entries.value) return
   const recent = entries.value.filter((e) => options.value.some((p) => p.id === e.projectId))
   form.projectId =
@@ -105,9 +106,9 @@ watch([projects, entries], () => {
     (options.value.find((p) => p.agreementId) ?? options.value[0])?.id ??
     0
   suggestBillable()
-})
-/** Time is billable by default whenever it can be. */
-const suggestBillable = () => (form.billable = !!project.value?.agreementId)
+}
+/** Time is billable by default whenever it can be. An entry on a project that is not in the list stays as it was. */
+const suggestBillable = () => (form.billable = !project.value && form.old?.projectId === form.projectId ? form.old.billable : billing.value)
 
 const again = computed(() => {
   const seen = new Set<string>()
@@ -128,8 +129,10 @@ async function focusTime() {
 }
 
 function clear(date = form.date) {
-  Object.assign(form, { id: 0, was: '', date, time: '', description: '', meeting: '' })
+  Object.assign(form, { id: 0, old: null, date, time: '', description: '', meeting: '' })
+  if (!project.value) form.projectId = 0 // new time cannot go there
   suggestBillable()
+  suggestProject()
   error.value = ''
 }
 function cancel() {
@@ -146,13 +149,13 @@ function addTo(date: string) {
 }
 function edit(e: TimeEntry) {
   offerUndo()
-  Object.assign(form, { id: e.id, was: e.workedOn, date: e.workedOn, time: clock(e.minutes), description: e.description, projectId: e.projectId, billable: e.billable, meeting: '' })
+  Object.assign(form, formOf(e))
   error.value = ''
   void focusTime()
 }
 function repeat(e: TimeEntry) {
   if (form.id || form.meeting || form.description) offerUndo()
-  Object.assign(form, { id: 0, was: '', meeting: '', description: e.description, projectId: e.projectId, billable: e.billable })
+  Object.assign(form, { id: 0, old: null, meeting: '', description: e.description, projectId: e.projectId, billable: e.billable })
   void focusTime()
 }
 
@@ -183,7 +186,7 @@ watch([entries, () => route.query.entry], () => {
 })
 
 /** Changing time in an approved week sends it back, if somebody else approves it. */
-const reopens = computed(() => own.value && [form.was, form.date].some((day) => day && approvedOn(day)))
+const reopens = computed(() => own.value && [form.old?.workedOn, form.date].some((day) => day && approvedOn(day)))
 function approvedOn(day: string) {
   const w = monday(day) === from.value ? week.value : elsewhere.value[monday(day)]
   return !!w?.parts.some((p) => p.status === 'approved' && p.first <= day && day <= p.last && p.approvers.length)
@@ -266,14 +269,7 @@ const save = () => {
     return
   }
   return run(async () => {
-    const body = {
-      projectId: form.projectId,
-      workedOn: form.date,
-      minutes,
-      description: form.description,
-      billable: form.billable && !!project.value,
-      ...(form.meeting && { meeting: form.meeting }),
-    }
+    const body = sentBy(form, minutes)
     await (form.id ? api.put(`/time/${form.id}`, body) : api.post('/time', body))
     clear()
     await refresh()
@@ -299,6 +295,7 @@ const remove = () =>
     </div>
   </PageHeader>
   <ErrorNote class="mb-3" :message="loadError" />
+  <ErrorNote class="mb-3" :message="projectsError && `The list of projects could not be loaded. ${projectsError}`" />
 
   <!-- On a phone the form comes first, so it is not below a whole week. -->
   <div class="flex flex-col gap-6">
@@ -383,10 +380,10 @@ const remove = () =>
             <AppCombobox :id="id" v-model="form.projectId" :options="projectOptions" placeholder="Choose a project" search="Search projects" @update:model-value="suggestBillable" />
           </FormField>
           <FormField v-slot="{ id }" label="Day" class="max-lg:col-span-full"><DatePicker :id="id" v-model="form.date" /></FormField>
-          <label class="flex h-10 items-center gap-2 text-sm" :class="{ 'text-muted-foreground': !project?.agreementId && !form.billable }">
-            <Checkbox v-model="form.billable" :disabled="!project?.agreementId && !form.billable" />Billable
+          <label class="flex h-10 items-center gap-2 text-sm" :class="{ 'text-muted-foreground': !billing && !form.billable }">
+            <Checkbox v-model="form.billable" :disabled="!billing && !form.billable" />Billable
           </label>
-          <Button class="max-lg:justify-self-end" :disabled="!options.length" :aria-disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
+          <Button class="max-lg:justify-self-end" :disabled="!projectOptions.length" :aria-disabled="busy" :aria-describedby="reopens ? 'reopens' : undefined">{{ form.id ? 'Save changes' : 'Add time' }}</Button>
           <p v-if="reopens" id="reopens" class="col-span-full text-xs text-muted-foreground">This week is approved. Changing its time sends it back for approval.</p>
           <div v-if="form.id || form.meeting || (projects && !options.length)" class="col-span-full flex flex-wrap items-center gap-2 text-muted-foreground">
             <template v-if="form.id">

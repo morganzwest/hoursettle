@@ -50,7 +50,7 @@ curl https://hours.example.com/v1/clients -H "Authorization: Bearer hsk_…"
 | `GET /v1/invoices/{id}` | One invoice, with its lines and what it is for |
 | `PUT /v1/invoices/{id}/status` | Marks it: `{"status": "paid"}`, `issued` for not paid, or `void`. If it is that already, nothing happens. |
 
-Time logged with a key follows the same rules as time a person logs. Members have to be on the project, and if the month is closed, it counts in the next open one. Look at `countsIn`. If an agreement has been replaced by another, time from before that is billed under the old one. If a company approves weeks, time that changes in an approved week sends it back for approval, as it does when the person changes it.
+Time logged with a key follows the same rules as time a person logs. Members have to be on the project, except to change time that is on it already. If the month is closed, it counts in the next open one. Look at `countsIn`. If an agreement has been replaced by another, time from before that is billed under the old one. If a company approves weeks, time that changes in an approved week sends it back for approval, as it does when the person changes it.
 
 Alerts about hours are sent for time from a key too, but only about the period an agreement is in now. Old time does not send one for each period that is over.
 

@@ -1,8 +1,8 @@
 import { computed, ref } from 'vue'
 import { api } from './api'
-import { addDays, dayMonth, monday, today, weekRange } from './format'
+import { addDays, clock, dayMonth, monday, today, weekRange } from './format'
 import { session } from './session'
-import type { Session, TimeFeatures, WeekPart, WeekRef, WeekView } from './types'
+import type { Project, Session, TimeEntry, TimeFeatures, WeekPart, WeekRef, WeekView } from './types'
 
 const none: TimeFeatures = { approval: false, expected: false, timer: false, calendar: false, approver: false }
 
@@ -48,6 +48,48 @@ export const isPart = (w: WeekRef) => w.last !== addDays(w.first, 6)
 export function range(w: { first: string; last: string }): string {
   if (w.first === w.last) return dayMonth(w.first)
   return w.first.slice(0, 7) === w.last.slice(0, 7) ? `${Number(w.first.slice(8))} to ${dayMonth(w.last)}` : weekRange(w.first)
+}
+
+/** What the form on the board holds. `old` is the entry being changed, or null for new time. */
+export interface TimeForm {
+  id: number
+  old: TimeEntry | null
+  date: string
+  time: string
+  description: string
+  projectId: number
+  billable: boolean
+  meeting: string
+}
+
+export const formOf = (e: TimeEntry): TimeForm => ({
+  id: e.id, old: e, date: e.workedOn, time: clock(e.minutes), description: e.description, projectId: e.projectId, billable: e.billable, meeting: '',
+})
+
+/** What the form sends. Whether it is billable is what the box on screen says, even if nothing is known about the project. */
+export const sentBy = (form: TimeForm, minutes: number) => ({
+  projectId: form.projectId,
+  workedOn: form.date,
+  minutes,
+  description: form.description,
+  billable: form.billable,
+  ...(form.meeting && { meeting: form.meeting }),
+})
+
+/**
+ * The projects to choose from. The one that an entry is on is always there,
+ * though the person may have left it, or the list may not have loaded.
+ */
+export function projectChoices(projects: Project[] | null, { old, projectId }: Pick<TimeForm, 'old' | 'projectId'>) {
+  const choices = (projects ?? []).filter((p) => p.active || p.id === projectId).map((p) => ({ value: p.id, label: p.name, hint: p.clientName || 'Internal' }))
+  if (old && !projects?.some((p) => p.id === old.projectId)) choices.unshift({ value: old.projectId, label: old.projectName, hint: old.clientName || 'Internal' })
+  return choices
+}
+
+/** Whether time on the project in the form can be billed, as far as is known here. The server has the last word. */
+export function canBill(projects: Project[] | null, { old, projectId }: Pick<TimeForm, 'old' | 'projectId'>) {
+  const project = projects?.find((p) => p.id === projectId)
+  return project ? !!project.agreementId : old?.projectId === projectId && !!old.clientId
 }
 
 export const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
