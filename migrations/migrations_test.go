@@ -3,11 +3,15 @@ package migrations_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 
 	"github.com/morganzwest/hoursettle/internal/testdb"
 	"github.com/morganzwest/hoursettle/migrations"
@@ -31,12 +35,9 @@ func TestInvoicesBecomeParts(t *testing.T) {
 			(1, 2, NULL, 'draft', NULL, '', '', '', 'Harbour', '', '', 'VAT', 0, NULL);
 		INSERT INTO invoice_lines VALUES (1, 0, 'Fee', 900), (2, 0, 'Fee', 1000), (2, 1, 'Extra', 200), (3, 0, 'Site', 5000)`)
 
-	// Others may have been applied first.
-	run(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (99, true)`)
 	if err := migrations.Up(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	run(`DELETE FROM goose_db_version WHERE version_id = 99`)
 	parts := `SELECT string_agg(concat_ws(' ', p.invoice_id, p.name, p.month, p.live, p.statement->>'settled', (SELECT sum(amount_pence) FROM invoice_lines WHERE part_id = p.id)), ', ' ORDER BY p.id) FROM invoice_parts p`
 	is(parts, "1 Support 2026-01-01 f 900, 2 Support 2026-01-01 t true 1200, 3 Site t 5000")
 	is(`SELECT bool_and(in_portal AND joins AND note = '' AND revision = 0) FROM invoices`, "true")
@@ -152,4 +153,83 @@ func TestConnectionsArrive(t *testing.T) {
 	if err := migrations.Up(ctx, db); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A database that a newer version has changed is refused and left alone, also
+// when there is something to add to it.
+func TestNewerDatabaseIsRefused(t *testing.T) {
+	ctx, db, p, run, is := begin(t)
+	versions := `SELECT string_agg(version_id::text, ' ' ORDER BY id) FROM goose_db_version`
+	refused := func() {
+		t.Helper()
+		var before string
+		if err := db.QueryRowContext(ctx, versions).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		err := migrations.Up(ctx, db)
+		if newer, ok := errors.AsType[*migrations.NewerError](err); !ok {
+			t.Fatalf("got %v, want a NewerError", err)
+		} else if len(newer.Unknown) != 2 || newer.Unknown[0] != 98 || newer.Unknown[1] != 99 {
+			t.Errorf("unknown migrations are %v, want 98 and 99", newer.Unknown)
+		}
+		if !strings.HasPrefix(err.Error(), "this database was last used by a newer version") || !strings.Contains(err.Error(), "migrations 98, 99,") {
+			t.Errorf("the message is %q", err)
+		}
+		is(versions, before)
+	}
+
+	run(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (99, true), (98, true)`)
+	refused()
+	if _, err := p.ApplyVersion(ctx, 5, false); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+	is(`SELECT to_regclass('saved_reports') IS NULL`, "true")
+
+	run(`DELETE FROM goose_db_version WHERE version_id > 90`)
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	is(`SELECT to_regclass('saved_reports') IS NULL`, "false")
+}
+
+// A newer version can be changing the database while this one starts.
+func TestNewerVersionStartsAtOnce(t *testing.T) {
+	ctx, db, p, _, is := begin(t)
+	if _, err := p.ApplyVersion(ctx, 5, false); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newer.Close()
+	if _, err := newer.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lock.DefaultLockID); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- migrations.Up(ctx, db) }()
+
+	// Once it waits for the lock, it has seen a database that is not newer.
+	for waiting, tries := false, 0; !waiting; tries++ {
+		if tries == 200 {
+			t.Fatal("it does not wait for the newer version")
+		}
+		time.Sleep(50 * time.Millisecond)
+		if err := newer.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+			WHERE datname = current_database() AND query LIKE 'SELECT pg_try_advisory_lock%')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := newer.ExecContext(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (99, true)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newer.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, lock.DefaultLockID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := errors.AsType[*migrations.NewerError](<-result); !ok {
+		t.Error("it did not refuse the newer database")
+	}
+	is(`SELECT to_regclass('saved_reports') IS NULL`, "true")
+	is(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, "0")
 }
